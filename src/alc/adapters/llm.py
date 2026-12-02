@@ -25,7 +25,7 @@ from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
 from alc.domain.directory import Candidate, is_order_number
-from alc.domain.knowledge import Kind, KnowledgeEntry, render_section
+from alc.domain.knowledge import Kind, KnowledgeEntry, defang_marks, render_section
 from alc.domain.orders import (
     BERLIN,
     Hints,
@@ -104,7 +104,8 @@ def with_knowledge(system: str, knowledge: Sequence[KnowledgeEntry] = ()) -> str
 
 
 def _defang(text: str) -> str:
-    return text.replace(OPEN_MARK, "<<< MAIL").replace(CLOSE_MARK, "MAIL >>>")
+    """Mail text loses every section marker: MAIL, KNOWLEDGE and REQUEST alike."""
+    return defang_marks(text)
 
 
 def render_mail(subject: str, body_text: str) -> str:
@@ -263,7 +264,7 @@ def _field(value: str | None) -> str | None:
 
 
 def _defang_request(text: str) -> str:
-    return _defang(text).replace(REQUEST_OPEN, "<<< REQUEST").replace(REQUEST_CLOSE, "REQUEST >>>")
+    return _defang(text)
 
 
 class OpenAIAgentModel:
