@@ -1,11 +1,11 @@
-{# confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None)
+{# confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None, open=False)
    The inline glass confirmation dialog for destructive or outward actions (approve a
    Knowledge Proposal, …). A <details> element: the summary is the trigger button; the
    open dialog states exactly what will happen and holds the form that does it. Works
    without JavaScript; Escape and "Cancel" close it (static/js/app.js). Extra form fields
-   come from the caller ({% call %}). #}
-{% macro confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None) -%}
-<details class="confirm"{% if id %} id="{{ id }}"{% endif %}>
+   come from the caller ({% call %}). `open=True` shows it open (a rejected input). #}
+{% macro confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None, open=False) -%}
+<details class="confirm"{% if id %} id="{{ id }}"{% endif %}{% if open %} open{% endif %}>
   <summary class="button button--{{ kind }}">{{ label }}</summary>
   <div class="confirm__dialog glass glass--strong" role="group" aria-label="{{ label }}">
     <p class="confirm__message">{{ message }}</p>

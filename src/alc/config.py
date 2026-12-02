@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     # cosine similarity an entry needs to be included in a prompt.
     openai_embedding_model: str = "text-embedding-3-small"
     knowledge_min_similarity: float = 0.3
+    # Overrides or additions to alc.llm_prices.DEFAULT_PRICES (USD per 1M tokens), JSON.
+    llm_prices_json: str = ""
     # LLM calls per Inbound Mail before it is left Unclassified for good.
     classify_max_attempts: int = 5
 

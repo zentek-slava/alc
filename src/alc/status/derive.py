@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Any
 
 from alc.queue import QueueDepth
 from alc.status import components as c
@@ -44,6 +45,8 @@ class StatusInputs:
     directory_refreshed_at: datetime | None = None
     # Recorded (Stubbed) Outbound Requests per target key (None: unknown).
     outbound_counts: dict[str, int] | None = None
+    # Today's language-model spend against the daily budget (alc.llm_usage.BudgetState).
+    llm_budget: Any = None
 
 
 @dataclass(frozen=True)
@@ -330,7 +333,32 @@ EMBEDDINGS_INSTANCE = "embeddings"
 EMBEDDINGS_FRESH = timedelta(minutes=15)
 
 
+BUDGET_REACHED = "Daily budget reached — paused until tomorrow or until the limit is raised"
+
+
 def _openai(inp: StatusInputs) -> ComponentView:
+    return _with_budget(_openai_calls(inp), inp.llm_budget)
+
+
+def _with_budget(view: ComponentView, budget) -> ComponentView:
+    """'Today ≈ $x of $y'; a warning from 80 %; degraded once the budget is reached."""
+    if budget is None:
+        return view
+    today = f"Today ≈ ${budget.today.cost_usd:,.2f} of ${budget.budget.limit_usd:,.2f}"
+    if budget.token_share > budget.money_share:
+        today += f" · {budget.today.tokens:,} of {budget.budget.token_cap:,} tokens"
+    notes = (*view.notes, today)
+    if budget.reached:
+        if view.state in ("online", "unknown", "degraded"):
+            return replace(view, state="degraded", label=BUDGET_REACHED, notes=notes)
+        return replace(view, notes=(*notes, BUDGET_REACHED))
+    if budget.warning:
+        share = int(budget.share * 100)
+        notes = (*notes, f"{share} % of today's language-model budget used")
+    return replace(view, notes=notes)
+
+
+def _openai_calls(inp: StatusInputs) -> ComponentView:
     calls = [
         r for r in inp.rows if not (r.component == c.OPENAI and r.instance == EMBEDDINGS_INSTANCE)
     ]

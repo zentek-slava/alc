@@ -63,3 +63,5 @@ class WebServices:
     agent: Any = None
     # Knowledge Entries and Knowledge Proposals (alc.db.knowledge.SqlKnowledgeStore).
     knowledge: Any = None
+    # Language-model cost and the daily limit (alc.llm_usage.CostService); None: hidden.
+    costs: Any = None

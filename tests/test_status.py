@@ -316,3 +316,42 @@ def test_a_url_without_https_reads_as_not_configured():
         "Last refresh failed",
         "Not configured (URL must use https)",
     )
+
+
+def _budget(spent: str, limit: str = "5.00", tokens: int = 0):
+    from decimal import Decimal
+
+    from alc.llm_usage import Budget, BudgetState, Spend
+
+    return BudgetState(Budget(Decimal(limit)), Spend(Decimal(spent), tokens, 1))
+
+
+def test_openai_shows_todays_spend_against_the_daily_limit():
+    inp = replace(inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("1.234"))
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "online"
+    assert "Today ≈ $1.23 of $5.00" in v.notes
+
+
+def test_openai_warns_from_80_percent_of_the_daily_limit():
+    inp = replace(inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("4.10"))
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "online"
+    assert "82 % of today's language-model budget used" in v.notes
+
+
+def test_a_reached_budget_degrades_openai_with_a_plain_reason():
+    inp = replace(inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("5.01"))
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "degraded"
+    assert v.label == "Daily budget reached — paused until tomorrow or until the limit is raised"
+    assert "Today ≈ $5.01 of $5.00" in v.notes
+
+
+def test_a_reached_token_cap_also_pauses():
+    inp = replace(
+        inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("0.10", tokens=2_000_000)
+    )
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "degraded" and v.label.startswith("Daily budget reached")
+    assert "Today ≈ $0.10 of $5.00 · 2,000,000 of 2,000,000 tokens" in v.notes

@@ -23,7 +23,8 @@ async def test_readiness_and_components_with_real_services(migrated, nats_url, s
     assert views["nats"].queue_depth is not None
     assert views["web"].state == "online"  # the web heartbeat ran on start
     assert views["web"].replicas is None  # not in a cluster
-    assert views["openai"].notes == ()  # the unclassifiable count was read (zero)
+    # the unclassifiable count was read (zero) and the daily budget too (issue #12)
+    assert views["openai"].notes == ("Today ≈ $0.00 of $5.00",)
 
 
 async def test_the_agent_page_reads_the_step_log_and_checkpoints(migrated, nats_url, sessions):

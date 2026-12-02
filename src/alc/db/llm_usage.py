@@ -225,6 +225,26 @@ class SqlAppSettings:
             )
             return {k: v for k, v in rows}
 
+    async def changes(self, limit: int = 5) -> list[dict[str, Any]]:
+        """The latest audited changes, newest first."""
+        async with self._sessions() as s:
+            rows = await s.scalars(
+                select(AuditLogRow)
+                .where(AuditLogRow.action == "app_setting_changed")
+                .order_by(AuditLogRow.id.desc())
+                .limit(limit)
+            )
+            return [
+                {
+                    "actor": r.actor,
+                    "at": r.at,
+                    "key": (r.detail or {}).get("key"),
+                    "from": (r.detail or {}).get("from"),
+                    "to": (r.detail or {}).get("to"),
+                }
+                for r in rows
+            ]
+
     async def set(self, key: str, value: Any, actor: str, previous: Any = None) -> None:
         """Store `value` and write an audit row {key, from, to}; `previous` is the value
         the person saw (the effective default when nothing was stored yet)."""

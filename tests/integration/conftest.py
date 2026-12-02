@@ -66,7 +66,7 @@ async def sessions(migrated):
                 "directory_entry, directory_scan_state, conversation, order_draft, "
                 "agent_reply, outbound_request, checkpoints, checkpoint_blobs, "
                 "checkpoint_writes, knowledge_use, knowledge_entry_version, "
-                "knowledge_proposal, knowledge_entry CASCADE"
+                "knowledge_proposal, knowledge_entry, llm_usage, app_setting CASCADE"
             )
         )
     await engine.dispose()

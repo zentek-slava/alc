@@ -14,6 +14,7 @@ from alc.db.agent_steps import SqlAgentLog
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
 from alc.db.knowledge import SqlKnowledgeStore
+from alc.db.llm_usage import SqlAppSettings, SqlUsageStore
 from alc.db.repositories import (
     SqlAuditLog,
     SqlLoginThrottle,
@@ -23,6 +24,8 @@ from alc.db.repositories import (
     ping,
 )
 from alc.db.session import make_engine, make_sessionmaker
+from alc.llm_prices import load_prices
+from alc.llm_usage import CostService, LlmMeter
 from alc.runtime import instance_name, run_heartbeat
 from alc.status import components as c
 from alc.status.collect import PROBE_TIMEOUT, LazyQueue, StatusCollector
@@ -39,6 +42,9 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
     replicas = KubernetesReplicas(namespace=settings.k8s_namespace)
     mails = SqlMailStore(sessions)
     conversations = SqlConversationStore(sessions)
+    usage, app_settings = SqlUsageStore(sessions), SqlAppSettings(sessions)
+    prices = load_prices(settings.llm_prices_json)
+    budget = LlmMeter(usage=usage, settings=app_settings, prices=prices)
     collector = StatusCollector(
         status=status,
         queue=queue,
@@ -47,6 +53,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
         unclassifiable=lambda: mails.count_exhausted(settings.classify_max_attempts),
         directory_stats=SqlLocationDirectory(sessions).stats,
         outbound_counts=conversations.outbound_counts,
+        llm_budget=budget.state,
     )
 
     async def readiness() -> dict[str, bool]:
@@ -78,6 +85,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 publisher=queue.get,
                 agent=agent,
                 knowledge=SqlKnowledgeStore(sessions),
+                costs=CostService(usage=usage, settings=app_settings, prices=prices),
             )
     finally:
         stop.set()

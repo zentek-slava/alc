@@ -40,6 +40,7 @@ from alc.domain.orders import (
     hand_over_words,
     reply_state_tone,
 )
+from alc.llm_usage import PURPOSE_NAMES
 from alc.logging import get_logger
 from alc.queue import dedup_id
 from alc.status import components as c
@@ -205,6 +206,13 @@ class _PlainRow:
     draft_state: DraftState | None = None
     thread_token: str | None = None
 
+
+AGENT_NOTICES = {
+    "budget": (
+        "Daily limit changed. Every worker uses it within 10 seconds; the change is recorded.",
+        "green",
+    ),
+}
 
 AGENT_MAX_DOTS = 40
 AGENT_DOT_GAP = 0.3  # seconds between dots that start in the same refresh
@@ -638,13 +646,57 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             context["available"] = False
         return context
 
+    async def _costs(request: Request):
+        """The cost panel's numbers (None: not wired or unreadable just now)."""
+        costs = svc(request).costs
+        if costs is None:
+            return None
+        try:
+            async with asyncio.timeout(5):
+                return await costs.overview()
+        except Exception as exc:
+            log.warning("llm_cost_overview_failed", error=type(exc).__name__)
+            return None
+
+    async def _agent_overview(request: Request, conversation: str | None) -> dict:
+        context = await _agent_context(request, conversation, None, full=True)
+        context["cost_wired"] = svc(request).costs is not None and context["run"] is None
+        context["costs"] = await _costs(request) if context["cost_wired"] else None
+        context["purpose_names"] = PURPOSE_NAMES
+        context["limit_value"] = ""
+        context["limit_error"] = None
+        return context
+
     @app.get("/agent", response_class=HTMLResponse)
     async def agent_page(
-        request: Request, conversation: str | None = None, user: str = Depends(require_user)
+        request: Request,
+        conversation: str | None = None,
+        done: str = "",
+        user: str = Depends(require_user),
     ) -> Response:
-        context = await _agent_context(request, conversation, None, full=True)
+        context = await _agent_overview(request, conversation)
+        context["notice"] = AGENT_NOTICES.get(done)
         status_code = 404 if context["missing"] else 200
         return render(request, "agent.html", status_code=status_code, **context)
+
+    @app.post("/agent/budget")
+    async def change_budget(request: Request, user: str = Depends(require_user)) -> Response:
+        """The daily language-model limit (issue #12): audited, effective within seconds."""
+        form = await request.form()
+        check_csrf(request, form)
+        costs = svc(request).costs
+        if costs is None:
+            return Response(status_code=404)
+        text = str(form.get("limit") or "")[:32]
+        try:
+            await costs.set_limit(text, user)
+        except ValueError as exc:
+            context = await _agent_overview(request, None)
+            context["limit_error"] = str(exc)  # a fixed message, never the input
+            context["limit_value"] = text
+            context["notice"] = None
+            return render(request, "agent.html", status_code=400, **context)
+        return RedirectResponse("/agent?done=budget", status_code=303)
 
     @app.get("/agent/live", response_class=HTMLResponse)
     async def agent_live(

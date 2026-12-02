@@ -1,0 +1,38 @@
+{# Language-model cost (Agent page, issue #12). Amounts are estimates from token counts.
+
+   budget_meter(spent, limit, share, reached, warning) — today's spend against the daily
+   limit: a wide bar (green; amber from 80 %; red once reached) and "$x of $y". The bar is
+   decorative, the words carry the value.
+
+   bar_list(days, label) — one row per day (oldest first): the day, a bar relative to the
+   highest day, the amount. Native <progress> bars, so no inline style (strict CSP).
+
+   stat(label, value, sub=None) — one figure with its label above and a secondary line. #}
+{% macro budget_meter(spent, limit, share, reached, warning) -%}
+{%- set pct = [(share * 100)|round(0, "floor")|int, 100]|min -%}
+<div class="budget{% if reached %} budget--reached{% elif warning %} budget--warning{% endif %}">
+  <progress class="budget__bar" max="100" value="{{ pct }}" aria-hidden="true"></progress>
+  <p class="budget__value tabular"><strong>≈ {{ spent|usd }}</strong> of {{ limit|usd }} today <span class="muted">({{ pct }} %)</span></p>
+</div>
+{%- endmacro %}
+
+{% macro bar_list(days, label) -%}
+{%- set top = days|map(attribute="spend.cost_usd")|max if days else 0 -%}
+<ol class="barlist" aria-label="{{ label }}">
+  {%- for d in days %}
+  <li class="barlist__row{% if loop.last %} barlist__row--today{% endif %}">
+    <span class="barlist__day tabular">{{ d.day.strftime("%a %d.%m.") }}</span>
+    <progress class="barlist__bar" max="{{ top if top > 0 else 1 }}" value="{{ d.spend.cost_usd }}" aria-hidden="true"></progress>
+    <span class="barlist__value tabular">{{ d.spend.cost_usd|usd if d.spend.calls else "–" }}</span>
+  </li>
+  {%- endfor %}
+</ol>
+{%- endmacro %}
+
+{% macro stat(label, value, sub=None) -%}
+<div class="stat">
+  <dt class="stat__label">{{ label }}</dt>
+  <dd class="stat__value tabular">{{ value }}</dd>
+  {%- if sub %}<dd class="stat__sub tabular">{{ sub }}</dd>{% endif %}
+</div>
+{%- endmacro %}

@@ -278,3 +278,58 @@ def usage_numbers(usage) -> tuple[int, int, int]:
     details = get(usage, "prompt_tokens_details") or get(usage, "input_tokens_details")
     cached = int(get(details, "cached_tokens") or 0)
     return prompt, cached, output
+
+
+# --- the Agent page's cost panel -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CostOverview:
+    summary: object  # alc.db.llm_usage.UsageSummary
+    state: BudgetState
+    prices: dict[str, Price]
+    changes: list[dict]  # recent limit changes: actor, at, key, from, to
+
+
+class CostService:
+    """What the Agent page shows about language-model cost, and the limit editor.
+
+    A change is stored in `app_setting` and audited (who, from, to); workers read it
+    within SETTINGS_CACHE_SECONDS, so it takes effect without a restart."""
+
+    def __init__(
+        self,
+        *,
+        usage,  # alc.db.llm_usage.SqlUsageStore
+        settings,  # alc.db.llm_usage.SqlAppSettings
+        prices: dict[str, Price],
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._usage = usage
+        self._settings = settings
+        self._prices = prices
+        self._clock = clock
+
+    async def overview(self) -> CostOverview:
+        summary = await self._usage.summary(self._clock())
+        budget = await read_budget(self._settings)
+        return CostOverview(
+            summary=summary,
+            state=BudgetState(budget, summary.today),
+            prices=self._prices,
+            changes=await self._settings.changes(limit=5),
+        )
+
+    async def set_limit(self, text: str, actor: str) -> Decimal:
+        value = validate_limit(text)
+        current = (await read_budget(self._settings)).limit_usd
+        await self._settings.set(LIMIT_KEY, str(value), actor, previous=str(current))
+        log.info("llm_budget_changed", key=LIMIT_KEY)
+        return value
+
+    async def set_token_cap(self, text: str, actor: str) -> int:
+        value = validate_token_cap(text)
+        current = (await read_budget(self._settings)).token_cap
+        await self._settings.set(TOKEN_CAP_KEY, value, actor, previous=current)
+        log.info("llm_budget_changed", key=TOKEN_CAP_KEY)
+        return value

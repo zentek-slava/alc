@@ -92,6 +92,10 @@ _Avoid_: Document, article, RAG chunk
 A suggested new or changed Knowledge Entry awaiting a person's approval.
 _Avoid_: Suggestion, draft entry
 
+**Daily budget**:
+The most the language model may cost per day (Europe/Berlin), in estimated US dollars, plus a daily token cap; set on the Agent page. When reached, the agent pauses: mail waits and continues the next day or once the limit is raised.
+_Avoid_: Quota, spending cap, rate limit
+
 **Feedback Case**:
 An Inbound Mail that a person marked as wrongly handled, with what the agent did and the correction, stored pseudonymised.
 _Avoid_: Bug, flag, incorrect email

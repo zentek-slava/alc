@@ -8,7 +8,7 @@ Each item is answered **pass**, **fail**, or **n/a** with a one-line reason. Any
 
 - **A1 Data minimisation (Art. 5(1)(c))** — The change stores or forwards no personal data beyond what the feature needs. New fields holding names, addresses, phone numbers or mail content are justified.
 - **A2 Purpose limitation (Art. 5(1)(b))** — Personal data is used only for handling the Conversation it arrived in, or pseudonymised for Feedback Cases.
-- **A3 Storage limitation (Art. 5(1)(e))** — Every new store of mail content or Sender data is covered by the retention purge (default 90 days). Nothing bypasses it.
+- **A3 Storage limitation (Art. 5(1)(e))** — Every new store of mail content or Sender data is covered by the retention purge (default 90 days). Nothing bypasses it. Rows kept beyond it hold no personal data: language-model usage rows (`llm_usage`: purpose, model, token counts, estimated cost) survive the purge with their Conversation and Inbound Mail links set to null.
 - **A4 Pseudonymisation (Art. 25, 32)** — Feedback Cases and the Benchmark contain only pseudonymised text. No raw mail content is copied into them.
 - **A5 Processors and transfers (Art. 28, 44 ff.)** — No new external recipient of personal data is introduced without being added to `docs/compliance/processors.md`. Data sent to the LLM provider is limited to what the step needs.
 - **A6 Data subject rights (Art. 15–17)** — Personal data of one Sender remains findable and deletable: new tables holding it reference the Inbound Mail or Conversation they came from.

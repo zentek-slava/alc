@@ -234,9 +234,12 @@ async def _run() -> None:
     from alc.db.conversations import SqlConversationStore
     from alc.db.directory import SqlLocationDirectory
     from alc.db.knowledge import SqlKnowledgeStore
+    from alc.db.llm_usage import SqlAppSettings, SqlUsageStore
     from alc.db.repositories import SqlMailStore, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
     from alc.knowledge import KnowledgeBase
+    from alc.llm_prices import load_prices
+    from alc.llm_usage import LlmMeter
     from alc.queue import JetStreamQueue
     from alc.runtime import WAITING_FOR_QUEUE, Health, instance_name, run_heartbeat, stop_event
 
@@ -254,6 +257,11 @@ async def _run() -> None:
     queue = JetStreamQueue(settings.nats_url)
     mails = SqlMailStore(sessions)
     conversations = SqlConversationStore(sessions)
+    meter = LlmMeter(
+        usage=SqlUsageStore(sessions),
+        settings=SqlAppSettings(sessions),
+        prices=load_prices(settings.llm_prices_json),
+    )
     history = HttpOrderHistory(
         url=settings.snowflake_api_url, api_key=settings.snowflake_api_key.get_secret_value()
     )
@@ -272,7 +280,7 @@ async def _run() -> None:
     )
     knowledge = KnowledgeBase(
         store=SqlKnowledgeStore(sessions),
-        embedder=OpenAIEmbedder.from_settings(settings),
+        embedder=OpenAIEmbedder.from_settings(settings, meter=meter),
         status=status,
         min_similarity=settings.knowledge_min_similarity,
     )
@@ -294,7 +302,7 @@ async def _run() -> None:
                     mails=mails,
                     directory=SqlLocationDirectory(sessions),
                     history=history,
-                    model=OpenAIAgentModel.from_settings(settings),
+                    model=OpenAIAgentModel.from_settings(settings, meter=meter),
                     sender=sender,
                     zentek=zentek,
                     status=status,
@@ -312,7 +320,7 @@ async def _run() -> None:
             health.set("online", "Heartbeat")
             worker = Worker(
                 store=mails,
-                classifier=OpenAIClassifier.from_settings(settings),
+                classifier=OpenAIClassifier.from_settings(settings, meter=meter),
                 status=status,
                 instance=instance,
                 max_attempts=settings.classify_max_attempts,

@@ -6,7 +6,9 @@
 {% from "components/table.html" import table %}
 {% from "components/icon.html" import icon %}
 {% block title %}Agent{% endblock %}
+{% from "components/toast.html" import toast %}
 {% block content %}
+{% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
 <header class="glass panel page-head">
   <div>
     <h1>{% if run %}How the agent handled {{ run.conversation.thread_token }}{% else %}Agent{% endif %}</h1>
@@ -46,6 +48,8 @@
   </section>
 
   {% if run %}{% with oob = False %}{% include "_agent_run.html" %}{% endwith %}{% endif %}
+
+  {% if cost_wired %}{% include "_agent_cost.html" %}{% endif %}
 
   <section class="glass panel glass--strong" aria-labelledby="recent-title">
     <div class="panel__head">

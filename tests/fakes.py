@@ -1014,3 +1014,123 @@ class FakeKnowledge:
         if chosen:
             self.uses.append((mail.id, applies_to.value, [(e.id, e.version) for e in chosen]))
         return chosen
+
+
+# --- language-model usage (issue #12) --------------------------------------------------
+
+
+class FakeAppSettings:
+    """Mirrors alc.db.llm_usage.SqlAppSettings; `audit` holds the audit rows."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+        self.audit: list[dict[str, Any]] = []
+
+    async def get_many(self, keys):
+        return {k: self.values[k] for k in keys if k in self.values}
+
+    async def set(self, key, value, actor, previous=None):
+        before = self.values.get(key, previous)
+        self.values[key] = value
+        self.audit.append(
+            {"actor": actor, "at": datetime.now(UTC), "key": key, "from": before, "to": value}
+        )
+
+    async def changes(self, limit=5):
+        return list(reversed(self.audit))[:limit]
+
+
+class FakeUsageStore:
+    """Mirrors alc.db.llm_usage.SqlUsageStore over a list of rows."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self.thread_tokens: dict[uuid.UUID, str] = {}
+
+    def add(self, at, purpose="classification", cost="0.001", tokens=(1000, 100), **links):
+        self.rows.append(
+            {
+                "at": at,
+                "purpose": purpose,
+                "model": "gpt-5.4",
+                "input_tokens": tokens[0],
+                "cached_input_tokens": 0,
+                "output_tokens": tokens[1],
+                "estimated_cost_usd": Decimal(cost) if cost is not None else None,
+                "conversation_id": links.get("conversation_id"),
+                "inbound_mail_id": links.get("inbound_mail_id"),
+                "agent_step_key": links.get("agent_step_key"),
+                "outcome": "ok",
+            }
+        )
+
+    async def record(self, **values):
+        self.rows.append({"at": self.clock(), **values})
+
+    @staticmethod
+    def _spend(rows):
+        from alc.llm_usage import Spend
+
+        return Spend(
+            cost_usd=sum((r["estimated_cost_usd"] or Decimal(0) for r in rows), Decimal(0)),
+            tokens=sum(r["input_tokens"] + r["output_tokens"] for r in rows),
+            calls=len(rows),
+            unpriced_calls=sum(1 for r in rows if r["estimated_cost_usd"] is None),
+        )
+
+    async def spend_since(self, since):
+        return self._spend([r for r in self.rows if r["at"] >= since])
+
+    async def summary(self, now, days=14):
+        from datetime import timedelta as td
+
+        from alc.db.llm_usage import ConversationCost, DaySpend, UsageSummary
+        from alc.domain.orders import berlin_date
+        from alc.llm_usage import berlin_day_start
+
+        start = berlin_day_start(now)
+
+        def since(d):
+            return self._spend([r for r in self.rows if r["at"] >= d])
+
+        first = berlin_date(now) - td(days=days - 1)
+        filled = [
+            DaySpend(
+                first + td(days=i),
+                self._spend([r for r in self.rows if berlin_date(r["at"]) == first + td(days=i)]),
+            )
+            for i in range(days)
+        ]
+        month = [r for r in self.rows if r["at"] >= start - td(days=29)]
+        purposes = {r["purpose"] for r in month}
+        per: dict[uuid.UUID, list] = {}
+        for r in self.rows:
+            if r["conversation_id"] is not None:
+                per.setdefault(r["conversation_id"], []).append(r)
+        costs = {cid: self._spend(rs) for cid, rs in per.items()}
+        top = max(costs.items(), key=lambda kv: (kv[1].cost_usd, kv[1].tokens), default=None)
+        return UsageSummary(
+            today=since(start),
+            last_7_days=since(start - td(days=6)),
+            last_30_days=since(start - td(days=29)),
+            total=self._spend(self.rows),
+            since=min((r["at"] for r in self.rows), default=None),
+            days=filled,
+            by_purpose={p: self._spend([r for r in month if r["purpose"] == p]) for p in purposes},
+            conversations=len(costs),
+            average_per_conversation=(
+                (sum((s.cost_usd for s in costs.values()), Decimal(0)) / len(costs)).quantize(
+                    Decimal("0.000001")
+                )
+                if costs
+                else None
+            ),
+            most_expensive=(
+                ConversationCost(
+                    top[0], self.thread_tokens.get(top[0]), top[1].cost_usd, top[1].tokens
+                )
+                if top
+                else None
+            ),
+        )
