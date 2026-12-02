@@ -193,6 +193,31 @@ async def test_a_case_is_pseudonymised_and_no_raw_value_is_stored(sessions):
     assert all("Kranzhuber" not in str(a.detail) for a in audit)
 
 
+async def test_candidates_with_waste_catalogue_codes_are_pseudonymised_not_blocked(sessions):
+    """Directory entries from order history carry AVV codes ("17 09 04") and their
+    descriptions, which hold more codes; they are kept, and must not block the case."""
+    feedback, case_id, _, _ = await _resolution_case(sessions)
+    avv = {
+        "avv_code": "17 09 04",
+        "avv_description": "gemischte Bau- und Abbruchabfälle mit Ausnahme derjenigen, "
+        "die unter 17 09 01, 17 09 02 und 17 09 03 fallen",
+    }
+    await SqlLocationDirectory(sessions).upsert(
+        [
+            _entry("100001", "L1", COMPANY, "Ahornweg 3", **avv),
+            _entry("100002", "L7", "Lindner Tiefbau", "Birkenallee 9", service_point="2", **avv),
+        ],
+        datetime.now(UTC),
+    )
+    assert await _builder(sessions).process(case_id) == "done"
+    case = await feedback.get_case(case_id)
+    assert {e["avv_code"] for e in case.input["candidates"]} == {"17 09 04"}
+    assert all("17 09 03" in e["avv_description"] for e in case.input["candidates"])
+    stored = str(case.input)
+    for raw in RAW_VALUES:
+        assert raw not in stored, raw
+
+
 async def test_without_a_model_or_when_the_verifier_objects_nothing_is_stored(sessions):
     feedback, case_id, _, _ = await _resolution_case(sessions)
     assert await _builder(sessions, FakeSpans(configured=False)).process(case_id) == "blocked"

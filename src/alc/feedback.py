@@ -42,6 +42,9 @@ _COMPANY_FIELDS = (
     "commissioned_disposer_name",
     "performing_disposer_name",
 )
+# Public catalogue values kept as they are; the verifier must not read their digit
+# groups ("17 09 04") as a personal number.
+_KEPT_FIELDS = ("avv_code", "avv_description")
 _NUMBER_FIELDS = (
     "service_point",
     "customer_number",
@@ -306,6 +309,8 @@ class CaseBuilder:
                 value = p.postcode(value)
             elif f.name == "location_city":
                 value = p.city(value)
+            elif f.name in _KEPT_FIELDS:
+                value = p.keep(value)
             elif f.name == "last_order_number":
                 value = p.order_number(value) if value else None
             elif f.name == "last_seen_at":
