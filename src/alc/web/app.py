@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -164,6 +165,21 @@ def _timeline(view) -> list[TimelineItem]:
     return sorted(items, key=lambda i: i.at)
 
 
+def _usd(value) -> str:
+    """Estimated US dollars: cents for amounts from $1, four decimals below."""
+    if value is None:
+        return "unknown"
+    amount = Decimal(str(value))
+    if amount == 0:
+        return "$0.00"
+    places = Decimal("0.01") if abs(amount) >= 1 else Decimal("0.0001")
+    return f"${amount.quantize(places, rounding=ROUND_HALF_UP):,}"
+
+
+def _thousands(value) -> str:
+    return f"{int(value or 0):,}"
+
+
 def _pretty_json(value) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=False, default=str)
 
@@ -222,6 +238,8 @@ def make_templates() -> Jinja2Templates:
     env.filters["duration"] = _duration
     env.filters["percent"] = _percent
     env.filters["pretty_json"] = _pretty_json
+    env.filters["usd"] = _usd
+    env.filters["thousands"] = _thousands
     env.globals["category_tone"] = category_tone
     env.globals["draft_state_tone"] = draft_state_tone
     env.globals["needs_person_states"] = NEEDS_A_PERSON

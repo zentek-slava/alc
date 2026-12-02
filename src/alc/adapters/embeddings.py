@@ -12,22 +12,24 @@ from collections.abc import Sequence
 import openai
 from openai import AsyncOpenAI
 
-from alc.adapters.llm import LLM_MAX_RETRIES, LLMUnavailable, LLMUnusableAnswer
+from alc.adapters.llm import LLM_MAX_RETRIES, LLMUnavailable, LLMUnusableAnswer, metered
 from alc.domain.knowledge import EMBEDDING_DIMS
+from alc.llm_usage import Purpose
 
 EMBED_TIMEOUT_SECONDS = 10
 MAX_INPUT_CHARS = 8000
 
 
 class OpenAIEmbedder:
-    def __init__(self, *, client: AsyncOpenAI | None, model: str) -> None:
+    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
         self._client = client
         self._model = model
+        self._meter = meter  # alc.llm_usage.LlmMeter, or None (not recorded)
 
     @classmethod
-    def from_settings(cls, settings) -> OpenAIEmbedder:
+    def from_settings(cls, settings, meter=None) -> OpenAIEmbedder:
         if not settings.openai_configured:
-            return cls(client=None, model=settings.openai_embedding_model)
+            return cls(client=None, model=settings.openai_embedding_model, meter=meter)
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             organization=settings.openai_org or None,
@@ -36,7 +38,7 @@ class OpenAIEmbedder:
             timeout=float(EMBED_TIMEOUT_SECONDS),
             max_retries=LLM_MAX_RETRIES,
         )
-        return cls(client=client, model=settings.openai_embedding_model)
+        return cls(client=client, model=settings.openai_embedding_model, meter=meter)
 
     @property
     def configured(self) -> bool:
@@ -48,11 +50,16 @@ class OpenAIEmbedder:
         if not texts:
             return []
         try:
-            response = await self._client.embeddings.create(
-                model=self._model,
-                input=[t[:MAX_INPUT_CHARS] or " " for t in texts],
-                dimensions=EMBEDDING_DIMS,
-                encoding_format="float",
+            response = await metered(
+                self._meter,
+                Purpose.EMBEDDING,
+                self._model,
+                lambda: self._client.embeddings.create(
+                    model=self._model,
+                    input=[t[:MAX_INPUT_CHARS] or " " for t in texts],
+                    dimensions=EMBEDDING_DIMS,
+                    encoding_format="float",
+                ),
             )
         except openai.OpenAIError as exc:
             raise LLMUnavailable(type(exc).__name__) from None

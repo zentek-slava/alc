@@ -147,6 +147,19 @@ class SqlMailStore:
                 .values(claimed_at=func.now() - claim_ttl + retry_in)
             )
 
+    async def defer(self, mail_id: uuid.UUID, claim_ttl: timedelta, retry_in: timedelta) -> None:
+        """Give back a claim's attempt and keep the mail out of the sweep for `retry_in`
+        (the daily language-model budget is used up: not the mail's fault)."""
+        async with self._sessions.begin() as s:
+            await s.execute(
+                update(InboundMailRow)
+                .where(InboundMailRow.id == mail_id, InboundMailRow.category.is_(None))
+                .values(
+                    claimed_at=func.now() - claim_ttl + retry_in,
+                    classify_attempts=func.greatest(InboundMailRow.classify_attempts - 1, 0),
+                )
+            )
+
     async def recoverable(
         self, max_attempts: int, min_age: timedelta, stale_after: timedelta, limit: int = 500
     ) -> list[tuple[uuid.UUID, int]]:

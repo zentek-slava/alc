@@ -176,3 +176,32 @@ async def test_unexpected_error_releases_the_claim_and_propagates():
 def test_worker_no_longer_requeues_on_start():
     """The scheduler sweep replaced the worker-start requeue pass."""
     assert not hasattr(Worker, "requeue_unclassified")
+
+
+async def test_budget_reached_counts_no_attempt_and_holds_the_mail_for_later():
+    from alc.llm_usage import BUDGET_RETRY, BudgetExceeded
+
+    store, status = FakeMailStore(), FakeStatusStore()
+    mail_id = await stored_mail(store)
+    classifier = FakeClassifier(error=BudgetExceeded("classification"))
+    worker = make_worker(store, classifier, status, max_attempts=2)
+
+    for _ in range(3):  # more often than max_attempts: nothing is used up
+        store.expire_claim(mail_id)
+        assert await worker.handle(mail_id, delivery=1) == Ack()
+
+    row = store.rows[mail_id]
+    assert row.category is None
+    assert row.classify_attempts == 0
+    assert store.deferred == [mail_id] * 3
+    # the sweep leaves it alone until BUDGET_RETRY has passed
+    held = store.claimed_at[mail_id]
+    assert held is not None and held > store.now() - worker._claim_ttl + BUDGET_RETRY - timedelta(
+        seconds=5
+    )
+    assert status.last("openai") is None or status.last("openai")["state"] != "offline"
+
+    classifier.error = None
+    store.expire_claim(mail_id)
+    assert await worker.handle(mail_id, delivery=1) == Ack()
+    assert store.rows[mail_id].category is not None

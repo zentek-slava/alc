@@ -31,6 +31,7 @@ from alc.domain.orders import (
     plausible_requested_date,
     resolve_german_date,
 )
+from alc.llm_usage import Purpose, usage_numbers
 
 MAX_BODY_CHARS = 12_000
 # Worst-case time of one classify call is LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES);
@@ -102,15 +103,49 @@ def render_mail(subject: str, body_text: str) -> str:
     return f"{OPEN_MARK}\nSubject: {_defang(subject)}\n\n{_defang(body)}\n{CLOSE_MARK}"
 
 
+async def metered(meter, purpose: Purpose, model: str, call):
+    """Run one provider call behind the budget guard and record its usage (issue #12).
+
+    The guard raises BudgetExceeded before anything is sent. The usage row holds token
+    counts only; a failed call is recorded as an error (with the tokens the provider
+    reports for it, if any)."""
+    if meter is None:
+        return await call()
+    await meter.guard(purpose)
+    try:
+        result = await call()
+    except Exception as exc:
+        tokens = usage_numbers(getattr(getattr(exc, "completion", None), "usage", None))
+        await meter.record(
+            purpose,
+            model,
+            input_tokens=tokens[0],
+            cached_input_tokens=tokens[1],
+            output_tokens=tokens[2],
+            outcome="error",
+        )
+        raise
+    tokens = usage_numbers(getattr(result, "usage", None))
+    await meter.record(
+        purpose,
+        model,
+        input_tokens=tokens[0],
+        cached_input_tokens=tokens[1],
+        output_tokens=tokens[2],
+    )
+    return result
+
+
 class OpenAIClassifier:
-    def __init__(self, *, client: AsyncOpenAI | None, model: str) -> None:
+    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
         self._client = client
         self._model = model
+        self._meter = meter  # alc.llm_usage.LlmMeter, or None (not recorded)
 
     @classmethod
-    def from_settings(cls, settings) -> OpenAIClassifier:
+    def from_settings(cls, settings, meter=None) -> OpenAIClassifier:
         if not settings.openai_configured:
-            return cls(client=None, model=settings.openai_model)
+            return cls(client=None, model=settings.openai_model, meter=meter)
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             organization=settings.openai_org or None,
@@ -119,7 +154,7 @@ class OpenAIClassifier:
             timeout=float(LLM_TIMEOUT_SECONDS),
             max_retries=LLM_MAX_RETRIES,
         )
-        return cls(client=client, model=settings.openai_model)
+        return cls(client=client, model=settings.openai_model, meter=meter)
 
     @property
     def configured(self) -> bool:
@@ -131,13 +166,18 @@ class OpenAIClassifier:
         if self._client is None:
             raise LLMUnavailable("not configured")
         try:
-            completion = await self._client.chat.completions.parse(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": with_knowledge(load_prompt(), knowledge)},
-                    {"role": "user", "content": render_mail(subject, body_text)},
-                ],
-                response_format=_CategoryOutput,
+            completion = await metered(
+                self._meter,
+                Purpose.CLASSIFICATION,
+                self._model,
+                lambda: self._client.chat.completions.parse(
+                    model=self._model,
+                    messages=[
+                        {"role": "system", "content": with_knowledge(load_prompt(), knowledge)},
+                        {"role": "user", "content": render_mail(subject, body_text)},
+                    ],
+                    response_format=_CategoryOutput,
+                ),
             )
         except _PER_MAIL_ERRORS as exc:
             raise LLMUnusableAnswer(type(exc).__name__) from None
@@ -210,30 +250,36 @@ class OpenAIAgentModel:
     Sender's address or name.
     """
 
-    def __init__(self, *, client: AsyncOpenAI | None, model: str) -> None:
+    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
         self._client = client
         self._model = model
+        self._meter = meter
 
     @classmethod
-    def from_settings(cls, settings) -> OpenAIAgentModel:
+    def from_settings(cls, settings, meter=None) -> OpenAIAgentModel:
         classifier = OpenAIClassifier.from_settings(settings)
-        return cls(client=classifier._client, model=settings.openai_model)
+        return cls(client=classifier._client, model=settings.openai_model, meter=meter)
 
     @property
     def configured(self) -> bool:
         return self._client is not None
 
-    async def _parse(self, system: str, user: str, response_format):
+    async def _parse(self, purpose: Purpose, system: str, user: str, response_format):
         if self._client is None:
             raise LLMUnavailable("not configured")
         try:
-            completion = await self._client.chat.completions.parse(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                response_format=response_format,
+            completion = await metered(
+                self._meter,
+                purpose,
+                self._model,
+                lambda: self._client.chat.completions.parse(
+                    model=self._model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    response_format=response_format,
+                ),
             )
         except _PER_MAIL_ERRORS as exc:
             raise LLMUnusableAnswer(type(exc).__name__) from None
@@ -258,7 +304,10 @@ class OpenAIAgentModel:
             subject, body_text
         )
         out: _ExtractionOutput = await self._parse(
-            with_knowledge(load_named_prompt("extract"), knowledge), user, _ExtractionOutput
+            Purpose.EXTRACTION,
+            with_knowledge(load_named_prompt("extract"), knowledge),
+            user,
+            _ExtractionOutput,
         )
         requested = resolve_german_date(
             out.requested_date_text, received_at
@@ -315,7 +364,10 @@ class OpenAIAgentModel:
         )
         choice_model = create_model("_Choice", choice=(Literal[tuple([*ids, "unclear"])], ...))
         out = await self._parse(
-            with_knowledge(load_named_prompt("resolve"), knowledge), user, choice_model
+            Purpose.RESOLUTION_TIEBREAK,
+            with_knowledge(load_named_prompt("resolve"), knowledge),
+            user,
+            choice_model,
         )
         return ids.index(out.choice) if out.choice in ids else None
 
@@ -323,6 +375,7 @@ class OpenAIAgentModel:
         self, subject: str, body_text: str, knowledge: Sequence[KnowledgeEntry] = ()
     ) -> str:
         out: _IntentOutput = await self._parse(
+            Purpose.REPLY_INTERPRETATION,
             with_knowledge(load_named_prompt("reply"), knowledge),
             render_mail(subject, body_text),
             _IntentOutput,

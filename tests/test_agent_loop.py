@@ -818,3 +818,28 @@ async def test_a_requested_date_that_has_passed_is_asked_for_again(h):
     draft = await h.store.draft(conversation.id)
     assert draft.requested_date is None and draft.state == DraftState.COLLECTING_DETAILS
     assert h.kinds() == [ReplyKind.DETAILS] and "Datum" in h.sender.sent[0].body
+
+
+async def test_budget_reached_pauses_without_attempts_hand_over_or_reply_and_resumes(h):
+    from alc.llm_usage import BudgetExceeded
+
+    await h.known(entry("900001"))
+    h.model.fail = BudgetExceeded("extraction")
+    conversation, mail_id, outcome = await h.request(CLEAR)
+    assert outcome == Ack()
+    for _ in range(5):  # more than max_attempts=3: no attempt is used up
+        h.store.agent_claimed[mail_id] = None
+        assert await h.agent.advance(mail_id) == Ack()
+    assert h.mails.rows[mail_id].agent_attempts == 0
+    assert h.mails.rows[mail_id].agent_handled_at is None
+    assert h.store.deferred == [mail_id] * 6
+    assert h.kinds() == []
+    draft = await h.store.draft(conversation.id)
+    assert draft.state != DraftState.HANDED_TO_HUMAN
+    assert draft.handed_over_reason is None
+
+    h.model.fail = None  # the limit was raised or the day changed
+    h.store.agent_claimed[mail_id] = None
+    assert await h.agent.advance(mail_id) == Ack()
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+    assert h.kinds() == ["confirmation_request"]

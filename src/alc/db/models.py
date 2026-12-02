@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -21,6 +22,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -391,6 +393,7 @@ class AgentStepRow(Base):
         CheckConstraint("outcome IN ('done', 'parked')", name="ck_agent_step_outcome"),
         Index("ix_agent_step_conversation", "conversation_id", "id"),
         Index("ix_agent_step_finished_at", "finished_at"),
+        Index("ix_agent_step_step_key", "step_key"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -407,6 +410,9 @@ class AgentStepRow(Base):
     draft: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
+    # Ties model calls and knowledge use made during this step to it (llm_usage,
+    # knowledge_use); null for steps logged before it existed.
+    step_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 # --- Knowledge Entries and Knowledge Proposals (ADR-0002) -----------------------------
@@ -560,3 +566,62 @@ class KnowledgeUseRow(Base):
         UUID(as_uuid=True), ForeignKey("knowledge_entry.id", ondelete="CASCADE"), nullable=False
     )
     entry_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The agent step (agent_step.step_key) the call belonged to; null for classification.
+    agent_step_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
+# --- language-model usage and settings (issue #12) ----------------------------------------
+
+LLM_PURPOSE_CHECK = (
+    "purpose IN ('classification', 'extraction', 'resolution_tiebreak', "
+    "'reply_interpretation', 'embedding')"
+)
+
+
+class LlmUsageRow(Base):
+    """One language-model call: tokens and estimated cost, no prompt or response text.
+
+    Kept after its Conversation and Inbound Mail are purged (the links become null): the
+    row then holds no personal data."""
+
+    __tablename__ = "llm_usage"
+    __table_args__ = (
+        CheckConstraint(LLM_PURPOSE_CHECK, name="ck_llm_usage_purpose"),
+        CheckConstraint("outcome IN ('ok', 'error')", name="ck_llm_usage_outcome"),
+        Index("ix_llm_usage_at", "at"),
+        Index("ix_llm_usage_conversation", "conversation_id"),
+        Index("ix_llm_usage_mail", "inbound_mail_id"),
+        Index("ix_llm_usage_step", "agent_step_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    cached_input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL")
+    )
+    inbound_mail_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("inbound_mail.id", ondelete="SET NULL")
+    )
+    agent_step_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    outcome: Mapped[str] = mapped_column(String(8), nullable=False)
+
+
+class AppSettingRow(Base):
+    """A setting changed in the UI (e.g. the daily language-model budget)."""
+
+    __tablename__ = "app_setting"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(150), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

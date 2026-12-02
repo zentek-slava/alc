@@ -1,7 +1,9 @@
 {# state_timeline(steps, labels) — one Conversation's run through the Order Draft loop
    (Agent page). Each step is an alc.agent.inspect.TimelineStep: the node's label, when it
    ran, what started the run, how long it took or waited, and what changed (field: old →
-   new). Only structured values reach it; mail text is shown as "hidden" with a length. #}
+   new). Only structured values reach it; mail text is shown as "hidden" with a length.
+   Where the step called the language model: its tokens and estimated cost, and the
+   Knowledge Entries (title and version) given to those calls. #}
 {% from "components/chip.html" import chip %}
 {% from "components/icon.html" import icon %}
 {% macro state_timeline(steps, labels) -%}
@@ -23,6 +25,13 @@
         {%- else %}Took {{ s.duration|duration }}{% endif %}
         {%- if s.next %} · then {{ labels.get(s.next, s.next) }}{% endif %}
       </p>
+      {%- if s.cost %}
+      <p class="stimeline__usage tabular">{{ icon("coins") }} {{ s.cost.tokens|thousands }} tokens · ≈ {{ s.cost.cost_usd|usd }}{% if s.cost.calls > 1 %} · {{ s.cost.calls }} calls{% endif %}{% if s.cost.unpriced_calls %} <span class="muted">({{ s.cost.unpriced_calls }} without a price)</span>{% endif %}</p>
+      {%- endif %}
+      {%- if s.knowledge %}
+      <p class="stimeline__knowledge">{{ icon("knowledge") }} Knowledge used:
+        {%- for k in s.knowledge %} <span class="stimeline__entry">{{ k.title }} <span class="muted tabular">v{{ k.version }}</span></span>{% if not loop.last %},{% endif %}{% endfor %}</p>
+      {%- endif %}
       {%- if s.changes %}
       <dl class="stimeline__changes">
         {%- for c in s.changes %}

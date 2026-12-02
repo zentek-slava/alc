@@ -69,6 +69,7 @@ from alc.domain.replies import (
     details_reply,
     handed_over_reply,
 )
+from alc.llm_usage import attributed
 from alc.logging import get_logger
 from alc.status import components as c
 
@@ -720,17 +721,31 @@ def _route(state: AgentState) -> str:
     return state.get("route", "end")
 
 
+def _uuid(value: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(value)) if value else None
+    except ValueError:
+        return None
+
+
 def _logged(name: str, step: Callable, steps: OrderDraftSteps) -> Callable:
     """Run a node and add a row to the step log: done, or parked at an interrupt."""
 
     async def node(state: AgentState) -> dict:
         started = datetime.now(UTC)
-        try:
-            out = await step(state)
-        except GraphInterrupt:
-            await _record_step(steps, state, name, started, "parked", None)
-            raise
-        await _record_step(steps, state, name, started, "done", out.get("route"))
+        # Model calls and knowledge use inside the step are recorded under this key.
+        key = uuid.uuid4()
+        with attributed(
+            conversation_id=_uuid(state.get("conversation_id")),
+            inbound_mail_id=_uuid(state.get("mail_id")),
+            agent_step_key=key,
+        ):
+            try:
+                out = await step(state)
+            except GraphInterrupt:
+                await _record_step(steps, state, name, started, "parked", None, key)
+                raise
+        await _record_step(steps, state, name, started, "done", out.get("route"), key)
         return out
 
     node.__name__ = name
@@ -744,6 +759,7 @@ async def _record_step(
     started: datetime,
     outcome: str,
     route: str | None,
+    key: uuid.UUID | None = None,
 ) -> None:
     """Best effort: the Agent page is an observer; a failed write never stops the loop."""
     try:
@@ -760,6 +776,7 @@ async def _record_step(
             started_at=started,
             finished_at=datetime.now(UTC),
             draft=draft_snapshot(draft),
+            step_key=key,
         )
     except Exception as exc:
         log.warning("agent_step_not_recorded", node=name, error=type(exc).__name__)

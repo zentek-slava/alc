@@ -32,6 +32,7 @@ from alc.adapters.llm import LLMError, LLMUnavailable
 from alc.domain import Category
 from alc.domain.knowledge import AppliesTo
 from alc.domain.orders import FINAL_STATES, parse_thread_token
+from alc.llm_usage import BUDGET_RETRY, BudgetExceeded, attributed
 from alc.logging import get_logger
 from alc.ports import Classifier, MailStore, StatusStore
 from alc.queue import Ack, Nak, Outcome
@@ -151,13 +152,19 @@ class Worker:
             return Ack()
         attempt = mail.classify_attempts
         try:
-            if self._knowledge is None:
-                result = await self._classifier.classify(mail.subject, mail.body_text)
-            else:
-                entries = await self._knowledge.for_mail(mail, AppliesTo.CLASSIFICATION)
-                result = await self._classifier.classify(
-                    mail.subject, mail.body_text, knowledge=entries
-                )
+            with attributed(inbound_mail_id=mail_id):
+                if self._knowledge is None:
+                    result = await self._classifier.classify(mail.subject, mail.body_text)
+                else:
+                    entries = await self._knowledge.for_mail(mail, AppliesTo.CLASSIFICATION)
+                    result = await self._classifier.classify(
+                        mail.subject, mail.body_text, knowledge=entries
+                    )
+        except BudgetExceeded:
+            # Not the mail's fault: no attempt is counted; the sweep brings it back.
+            await self._store.defer(mail_id, self._claim_ttl, BUDGET_RETRY)
+            log.info("classification_paused", inbound_mail_id=str(mail_id), reason="budget")
+            return Ack()
         except LLMUnavailable as exc:
             await self._status.report(
                 c.OPENAI, c.SINGLETON, "offline", f"Last call failed ({exc})", ok=False

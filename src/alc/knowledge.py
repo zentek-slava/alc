@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from alc.adapters.llm import LLMError
 from alc.domain import InboundMail
 from alc.domain.knowledge import AppliesTo, KnowledgeEntry, embedding_text, query_text
+from alc.llm_usage import BudgetExceeded
 from alc.logging import get_logger
 from alc.status import components as c
 
@@ -112,6 +113,8 @@ class KnowledgeBase:
             try:
                 async with asyncio.timeout(EMBED_QUERY_SECONDS):
                     (vector,) = await self._embedder.embed([query])
+            except BudgetExceeded:
+                pass  # the daily budget is used up: title matches only, no back-off
             except Exception as exc:
                 log.warning("knowledge_query_embedding_failed", error=_reason(exc))
                 await self._embedding_failed("Knowledge search by title only", exc)
@@ -156,6 +159,8 @@ class KnowledgeBase:
             return 0
         try:
             vectors = await self._embedder.embed([embedding_text(e.title, e.body) for e in pending])
+        except BudgetExceeded:
+            return 0  # tried again once the budget allows
         except Exception as exc:
             log.warning("knowledge_embedding_failed", entries=len(pending), error=_reason(exc))
             await self._embedding_failed("Embedding Knowledge Entries failed", exc)

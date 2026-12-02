@@ -8,8 +8,15 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from alc.agent.inspect import ConversationRef, StepRecord
-from alc.db.models import AgentStepRow, ConversationRow, OrderDraftRow
+from alc.agent.inspect import ConversationRef, KnowledgeUsed, StepRecord, StepUsage
+from alc.db.llm_usage import SqlUsageStore
+from alc.db.models import (
+    AgentStepRow,
+    ConversationRow,
+    KnowledgeEntryVersionRow,
+    KnowledgeUseRow,
+    OrderDraftRow,
+)
 from alc.domain.orders import FINAL_STATES, DraftState
 
 _ENDED = [s.value for s in (*FINAL_STATES, DraftState.STALLED)]
@@ -27,6 +34,7 @@ def _record(row: AgentStepRow) -> StepRecord:
         finished_at=row.finished_at,
         draft=row.draft or {},
         id=row.id,
+        step_key=row.step_key,
     )
 
 
@@ -64,6 +72,47 @@ class SqlAgentLog:
                 .order_by(AgentStepRow.id)
             )
             return [_record(r) for r in rows]
+
+    async def step_usage(
+        self, conversation_id: uuid.UUID
+    ) -> tuple[dict[uuid.UUID, StepUsage], StepUsage]:
+        """Language-model tokens and estimated cost per agent step, and the total."""
+        usage = await SqlUsageStore(self._sessions).for_conversation(conversation_id)
+        by_step = {
+            key: StepUsage(c.tokens, c.cost_usd, c.calls, c.unpriced_calls)
+            for key, c in usage.by_step.items()
+        }
+        t = usage.total
+        return by_step, StepUsage(t.tokens, t.cost_usd, t.calls, t.unpriced_calls)
+
+    async def step_knowledge(
+        self, conversation_id: uuid.UUID
+    ) -> dict[uuid.UUID, list[KnowledgeUsed]]:
+        """The Knowledge Entry versions (title at that version) given to each step's calls."""
+        keys = select(AgentStepRow.step_key).where(
+            AgentStepRow.conversation_id == conversation_id, AgentStepRow.step_key.is_not(None)
+        )
+        async with self._sessions() as s:
+            rows = await s.execute(
+                select(
+                    KnowledgeUseRow.agent_step_key,
+                    KnowledgeEntryVersionRow.title,
+                    KnowledgeUseRow.entry_version,
+                )
+                .join(
+                    KnowledgeEntryVersionRow,
+                    (KnowledgeEntryVersionRow.entry_id == KnowledgeUseRow.entry_id)
+                    & (KnowledgeEntryVersionRow.version == KnowledgeUseRow.entry_version),
+                )
+                .where(KnowledgeUseRow.agent_step_key.in_(keys))
+                .order_by(KnowledgeUseRow.id)
+            )
+            out: dict[uuid.UUID, list[KnowledgeUsed]] = {}
+            for key, title, version in rows:
+                item = KnowledgeUsed(title, version)
+                if item not in out.setdefault(key, []):
+                    out[key].append(item)
+            return out
 
     async def end_state_counts(self) -> dict[str, int]:
         async with self._sessions() as s:

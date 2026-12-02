@@ -18,6 +18,7 @@ from langgraph.types import Command
 from alc.adapters.llm import LLMError, LLMUnavailable
 from alc.agent.graph import RUN_ID, RUN_TRIGGER, ReplyNotSent
 from alc.domain.orders import FINAL_STATES, DraftState, HandOverReason
+from alc.llm_usage import BUDGET_RETRY, BudgetExceeded
 from alc.logging import get_logger
 from alc.queue import Ack, Nak, Outcome
 from alc.status import components as c
@@ -90,6 +91,12 @@ class ConversationAgent:
                 # Shutting down: free the claim for the next worker, then stop.
                 await self._store.release_agent(mail_id, self._claim_ttl, timedelta(0))
                 raise
+            except BudgetExceeded:
+                # The daily budget is used up: no attempt is counted, nothing is flagged;
+                # the sweep brings the mail back and the run continues where it stopped.
+                await self._store.defer_agent(mail_id, self._claim_ttl, BUDGET_RETRY)
+                log.info("agent_paused", inbound_mail_id=str(mail_id), reason="budget")
+                return Ack()
             except Exception as exc:
                 if isinstance(exc, LLMUnavailable):
                     await self._status.report(

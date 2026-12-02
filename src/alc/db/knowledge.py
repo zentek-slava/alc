@@ -35,6 +35,7 @@ from alc.domain.knowledge import (
     ProposalSource,
     ProposalStatus,
 )
+from alc.llm_usage import current_attribution
 
 USE_WINDOW = timedelta(days=30)
 LIST_LIMIT = 500
@@ -393,6 +394,7 @@ class SqlKnowledgeStore:
         if not entries:
             return
         call_id = uuid.uuid4()
+        step_key = current_attribution().agent_step_key  # the agent step, if any
         async with self._sessions.begin() as s:
             s.add_all(
                 KnowledgeUseRow(
@@ -401,6 +403,7 @@ class SqlKnowledgeStore:
                     step=step.value,
                     entry_id=e.id,
                     entry_version=e.version,
+                    agent_step_key=step_key,
                 )
                 for e in entries
             )

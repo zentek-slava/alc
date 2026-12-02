@@ -180,3 +180,31 @@ async def test_the_conversation_page_links_to_its_run_and_says_why_it_was_handed
     assert "See how the agent handled this" in html
     assert "Customer still unclear after one clarification" in html
     assert DraftState.HANDED_TO_HUMAN.value in html
+
+
+async def test_a_run_shows_tokens_cost_and_knowledge_per_step_and_a_total(client, a):
+    from decimal import Decimal
+
+    from alc.agent.inspect import KnowledgeUsed, StepUsage
+
+    conversation = await confirmed(a)
+    log = a.env.services.agent._log
+    extract = next(
+        s["step_key"] for s in a.h.store.steps if s["node"] == "extract" and s["outcome"] == "done"
+    )
+    log.usage[conversation.id] = {extract: StepUsage(1834, Decimal("0.006120"), 1)}
+    log.totals[conversation.id] = StepUsage(2950, Decimal("0.009870"), 3)
+    log.knowledge[conversation.id] = {extract: [KnowledgeUsed("Tor 7 heißt Hof B", 3)]}
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert "1,834 tokens" in html and "$0.0061" in html
+    assert "Tor 7 heißt Hof B" in html and "v3" in html
+    assert re.search(r"Language-model cost.*?\$0\.0099.*?2,950 tokens.*?3 calls", html, re.S)
+    assert " style=" not in html
+
+
+async def test_a_run_without_recorded_usage_shows_no_cost(client, a):
+    conversation = await confirmed(a)
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert "Language-model cost" not in html and not re.search(r"\d tokens", html)

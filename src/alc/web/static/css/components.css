@@ -739,6 +739,11 @@ tr.is-selected td { background: var(--tint-active); }
 .stimeline__changes { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--space-4); margin: 0; font-size: var(--text-xs); }
 .stimeline__changes dt { color: var(--zt-ink-600); }
 .stimeline__changes dd { margin: 0; overflow-wrap: anywhere; }
+.stimeline__usage, .stimeline__knowledge {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); margin: 0; font-size: var(--text-xs); color: var(--zt-ink-600);
+}
+.stimeline__usage .icon, .stimeline__knowledge .icon { width: 14px; height: 14px; color: var(--zt-blue-700); }
+.stimeline__entry { color: var(--zt-ink-900); }
 .stimeline__old { color: var(--zt-ink-600); text-decoration: line-through; text-decoration-color: var(--line-arrow); }
 
 /* Position classes: --gx / --gy (× 10 graph units) and tile heights --gh (× 10 units). */

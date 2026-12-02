@@ -627,6 +627,21 @@ class SqlConversationStore:
                 .values(agent_claimed_at=func.now() - claim_ttl + retry_in)
             )
 
+    async def defer_agent(
+        self, mail_id: uuid.UUID, claim_ttl: timedelta, retry_in: timedelta
+    ) -> None:
+        """Give back the attempt and keep the mail away from the sweep for `retry_in`
+        (the daily language-model budget is used up)."""
+        async with self._sessions.begin() as s:
+            await s.execute(
+                update(InboundMailRow)
+                .where(InboundMailRow.id == mail_id, InboundMailRow.agent_handled_at.is_(None))
+                .values(
+                    agent_claimed_at=func.now() - claim_ttl + retry_in,
+                    agent_attempts=func.greatest(InboundMailRow.agent_attempts - 1, 0),
+                )
+            )
+
     async def mark_handled(self, mail_id: uuid.UUID) -> None:
         async with self._sessions.begin() as s:
             await s.execute(

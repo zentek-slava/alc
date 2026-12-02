@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from alc.domain import Category, Classification, FetchedMail, InboundMail
@@ -53,6 +54,7 @@ class FakeMailStore:
         self.audit: list[dict[str, Any]] = []
         self.claimed_at: dict[uuid.UUID, datetime | None] = {}
         self.released: dict[uuid.UUID, timedelta] = {}
+        self.deferred: list[uuid.UUID] = []
         self.fail_insert = False
         self.now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
@@ -123,6 +125,13 @@ class FakeMailStore:
         self.released[mail_id] = retry_in
         if mail_id in self.rows and self.rows[mail_id].category is None:
             self.claimed_at[mail_id] = self.now() - claim_ttl + retry_in
+
+    async def defer(self, mail_id: uuid.UUID, claim_ttl: timedelta, retry_in: timedelta) -> None:
+        row = self.rows.get(mail_id)
+        if row is not None and row.category is None:
+            self.claimed_at[mail_id] = self.now() - claim_ttl + retry_in
+            self.rows[mail_id] = replace(row, classify_attempts=max(row.classify_attempts - 1, 0))
+            self.deferred.append(mail_id)
 
     def expire_claim(self, mail_id: uuid.UUID) -> None:
         self.claimed_at[mail_id] = None
@@ -416,6 +425,7 @@ class FakeConversationStore:
         self.crash_after_update: Callable[[dict], Any] | None = None
         self.steps: list[dict[str, Any]] = []
         self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self.deferred: list[uuid.UUID] = []
 
     async def by_token(self, token):
         return next((c for c in self.conversations.values() if c.thread_token == token), None)
@@ -621,6 +631,12 @@ class FakeConversationStore:
 
     async def release_agent(self, mail_id, claim_ttl, retry_in):
         self.agent_claimed[mail_id] = None
+
+    async def defer_agent(self, mail_id, claim_ttl, retry_in):
+        row = self.mails.rows[mail_id]
+        self.mails.rows[mail_id] = replace(row, agent_attempts=max(row.agent_attempts - 1, 0))
+        self.agent_claimed[mail_id] = datetime.now(UTC) - claim_ttl + retry_in
+        self.deferred.append(mail_id)
 
     async def mark_handled(self, mail_id):
         self.mails.rows[mail_id] = replace(
@@ -863,6 +879,9 @@ class FakeAgentLog:
 
     def __init__(self, store: FakeConversationStore) -> None:
         self.store = store
+        self.usage: dict[uuid.UUID, dict] = {}  # conversation -> step key -> StepUsage
+        self.totals: dict[uuid.UUID, Any] = {}
+        self.knowledge: dict[uuid.UUID, dict] = {}  # conversation -> step key -> [KnowledgeUsed]
 
     def _ref(self, conversation_id):
         from alc.agent.inspect import ConversationRef
@@ -887,6 +906,16 @@ class FakeAgentLog:
 
     async def steps(self, conversation_id):
         return self._records(conversation_id)
+
+    async def step_usage(self, conversation_id):
+        from alc.agent.inspect import StepUsage
+
+        return dict(self.usage.get(conversation_id, {})), self.totals.get(
+            conversation_id, StepUsage(0, Decimal(0), 0)
+        )
+
+    async def step_knowledge(self, conversation_id):
+        return dict(self.knowledge.get(conversation_id, {}))
 
     async def end_state_counts(self):
         from alc.domain.orders import FINAL_STATES, DraftState

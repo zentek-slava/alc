@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import itertools
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from langgraph.graph import START
@@ -29,6 +30,9 @@ from alc.domain.orders import (
     DraftState,
     hand_over_words,
 )
+from alc.logging import get_logger
+
+log = get_logger(__name__)
 
 # Where a hand-over happened, for Order Drafts handed over before the reason was recorded.
 INFERRED_REASONS = {
@@ -101,6 +105,7 @@ class StepRecord:
     finished_at: datetime
     draft: dict[str, Any]
     id: int = 0
+    step_key: uuid.UUID | None = None  # links llm_usage and knowledge_use rows
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,23 @@ class TimelineStep:
     waiting_now: bool = False
     in_progress: bool = False
     next: str | None = None
+    step_key: uuid.UUID | None = None
+    cost: StepUsage | None = None  # language-model calls made in this step
+    knowledge: tuple[KnowledgeUsed, ...] = ()  # entries given to those calls
+
+
+@dataclass(frozen=True)
+class StepUsage:
+    tokens: int
+    cost_usd: Decimal
+    calls: int
+    unpriced_calls: int = 0
+
+
+@dataclass(frozen=True)
+class KnowledgeUsed:
+    title: str
+    version: int
 
 
 @dataclass(frozen=True)
@@ -143,6 +165,7 @@ class AgentRun:
     current: str
     source: str  # "checkpoints" | "step log" | "none"
     hand_over: str | None = None  # the reason in plain words
+    total_cost: StepUsage | None = None  # every model call for the Conversation
 
     @property
     def key(self) -> str:
@@ -353,6 +376,7 @@ def build_run(
                     tuple(changes),
                     waited=duration if node == "wait" else None,
                     next=nxt,
+                    step_key=record.step_key if record is not None else None,
                 )
             )
     elif records:
@@ -381,6 +405,7 @@ def build_run(
                     tuple(draft_changes(prev_draft, r.draft)),
                     waited=waited,
                     next=r.next,
+                    step_key=r.step_key,
                 )
             )
             prev_draft = r.draft
@@ -480,4 +505,27 @@ class AgentInspector:
             except Exception:  # the checkpoints are optional for this page
                 history = []
         history.reverse()
-        return build_run(conversation, history, records, self._clock())
+        run = build_run(conversation, history, records, self._clock())
+        return await self._with_usage(run)
+
+    async def _with_usage(self, run: AgentRun) -> AgentRun:
+        """Tokens, cost and Knowledge Entries per step, from llm_usage and knowledge_use
+        (matched by step key); the page still shows the run when they cannot be read."""
+        conversation_id = run.conversation.id
+        try:
+            costs, total = await self._log.step_usage(conversation_id)
+            used = await self._log.step_knowledge(conversation_id)
+        except Exception as exc:
+            log.warning("agent_run_usage_unavailable", error=type(exc).__name__)
+            return run
+        steps = tuple(
+            replace(
+                step,
+                cost=costs.get(step.step_key),
+                knowledge=tuple(used.get(step.step_key, ())),
+            )
+            if step.step_key is not None
+            else step
+            for step in run.steps
+        )
+        return replace(run, steps=steps, total_cost=total if total.calls else None)
