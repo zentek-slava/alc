@@ -390,3 +390,42 @@ async def test_a_failed_call_is_recorded_as_an_error():
         await classifier.classify("Abholung", "Bitte abholen")
     (row,) = usage.rows
     assert row["outcome"] == "error" and row["estimated_cost_usd"] == Decimal("0.000000")
+
+
+async def test_a_cancelled_call_leaves_an_error_row_and_is_still_cancelled():
+    import asyncio
+
+    from alc.adapters.llm import metered
+
+    m, usage, _ = meter()
+    started = asyncio.Event()
+
+    async def slow():
+        started.set()
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(metered(m, Purpose.EXTRACTION, "gpt-5.4", slow))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (row,) = usage.rows
+    assert row["outcome"] == "error" and row["purpose"] == "extraction"
+    assert row["input_tokens"] == row["output_tokens"] == 0
+
+
+async def test_a_timed_out_call_leaves_an_error_row_and_times_out():
+    import asyncio
+
+    from alc.adapters.llm import metered
+
+    m, usage, _ = meter()
+
+    async def slow():
+        await asyncio.sleep(60)
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.01):
+            await metered(m, Purpose.EMBEDDING, "text-embedding-3-small", slow)
+    (row,) = usage.rows
+    assert row["outcome"] == "error"

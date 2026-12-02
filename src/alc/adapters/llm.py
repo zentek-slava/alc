@@ -11,6 +11,8 @@ staff that informs interpretation only); the mail stays in the untrusted user me
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Sequence
 from datetime import datetime
 from functools import lru_cache
@@ -38,6 +40,8 @@ MAX_BODY_CHARS = 12_000
 # alc.queue.ACK_WAIT_SECONDS must stay comfortably above it.
 LLM_TIMEOUT_SECONDS = 45
 LLM_MAX_RETRIES = 1
+# How long a cancelled call may take to leave its usage row before it gives up.
+RECORD_ON_CANCEL_SECONDS = 2.0
 OPEN_MARK = "<<<MAIL"
 CLOSE_MARK = "MAIL>>>"
 
@@ -114,12 +118,21 @@ async def metered(meter, purpose: Purpose, model: str, call, record_error=None):
     The guard raises BudgetExceeded before anything is sent. The usage row holds token
     counts only; a failed call is recorded as an error (with the tokens the provider
     reports for it, if any), unless `record_error(exc)` says it is not worth a row (a
-    request the provider refused outright: no work done, nothing billed)."""
+    request the provider refused outright: no work done, nothing billed).
+
+    A call cancelled or timed out from outside (asyncio.CancelledError) may already
+    have been billed: it leaves an error row too (no usage is known for it), written
+    within RECORD_ON_CANCEL_SECONDS, and the cancellation goes on."""
     if meter is None:
         return await call()
     await meter.guard(purpose)
     try:
         result = await call()
+    except asyncio.CancelledError:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(RECORD_ON_CANCEL_SECONDS):
+                await meter.record(purpose, model, outcome="error")
+        raise
     except Exception as exc:
         if record_error is not None and not record_error(exc):
             raise
