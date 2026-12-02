@@ -3,6 +3,10 @@ Draft loop (extraction, Customer Resolution tie-break, reply classification).
 
 Only the subject and the plain-text body of a mail are sent (checklist A5); never the
 Sender's address or name.
+
+Knowledge Entries retrieved for a call are appended to its system prompt in a delimited
+Knowledge section (prompts/knowledge.md declares them trusted guidance from Zentek
+staff that informs interpretation only); the mail stays in the untrusted user message.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
 from alc.domain.directory import ORDER_NUMBER, Candidate
+from alc.domain.knowledge import KnowledgeEntry, render_section
 from alc.domain.orders import BERLIN, Hints, parse_iso_date, resolve_german_date
 
 MAX_BODY_CHARS = 12_000
@@ -75,6 +80,13 @@ def load_prompt() -> str:
     return resources.files("alc.prompts").joinpath("classify.md").read_text(encoding="utf-8")
 
 
+def with_knowledge(system: str, knowledge: Sequence[KnowledgeEntry] = ()) -> str:
+    """The system prompt plus, if any entries apply, the delimited Knowledge section."""
+    if not knowledge:
+        return system
+    return system + render_section(load_named_prompt("knowledge"), list(knowledge))
+
+
 def _defang(text: str) -> str:
     return text.replace(OPEN_MARK, "<<< MAIL").replace(CLOSE_MARK, "MAIL >>>")
 
@@ -107,14 +119,16 @@ class OpenAIClassifier:
     def configured(self) -> bool:
         return self._client is not None
 
-    async def classify(self, subject: str, body_text: str) -> Classification:
+    async def classify(
+        self, subject: str, body_text: str, knowledge: Sequence[KnowledgeEntry] = ()
+    ) -> Classification:
         if self._client is None:
             raise LLMUnavailable("not configured")
         try:
             completion = await self._client.chat.completions.parse(
                 model=self._model,
                 messages=[
-                    {"role": "system", "content": load_prompt()},
+                    {"role": "system", "content": with_knowledge(load_prompt(), knowledge)},
                     {"role": "user", "content": render_mail(subject, body_text)},
                 ],
                 response_format=_CategoryOutput,
@@ -226,13 +240,19 @@ class OpenAIAgentModel:
             raise LLMUnusableAnswer("no structured output")
         return message.parsed
 
-    async def extract(self, subject: str, body_text: str, received_at: datetime) -> Hints:
+    async def extract(
+        self,
+        subject: str,
+        body_text: str,
+        received_at: datetime,
+        knowledge: Sequence[KnowledgeEntry] = (),
+    ) -> Hints:
         local = received_at.astimezone(BERLIN)
         user = f"Received (Europe/Berlin): {local:%A, %Y-%m-%d %H:%M}\n\n" + render_mail(
             subject, body_text
         )
         out: _ExtractionOutput = await self._parse(
-            load_named_prompt("extract"), user, _ExtractionOutput
+            with_knowledge(load_named_prompt("extract"), knowledge), user, _ExtractionOutput
         )
         requested = resolve_german_date(out.requested_date_text, received_at) or parse_iso_date(
             out.requested_date
@@ -257,7 +277,12 @@ class OpenAIAgentModel:
             notes=sanitize_reason(out.notes) if out.notes else None,
         )
 
-    async def choose_candidate(self, hints: Hints, candidates: Sequence[Candidate]) -> int | None:
+    async def choose_candidate(
+        self,
+        hints: Hints,
+        candidates: Sequence[Candidate],
+        knowledge: Sequence[KnowledgeEntry] = (),
+    ) -> int | None:
         """Index of the chosen candidate, or None for "unclear". Only listed ids count."""
         if not candidates:
             return None
@@ -283,11 +308,17 @@ class OpenAIAgentModel:
             f"{REQUEST_OPEN}\n{_defang_request(request)}\n{REQUEST_CLOSE}\n\nCandidates:\n{listing}"
         )
         choice_model = create_model("_Choice", choice=(Literal[tuple([*ids, "unclear"])], ...))
-        out = await self._parse(load_named_prompt("resolve"), user, choice_model)
+        out = await self._parse(
+            with_knowledge(load_named_prompt("resolve"), knowledge), user, choice_model
+        )
         return ids.index(out.choice) if out.choice in ids else None
 
-    async def classify_reply(self, subject: str, body_text: str) -> str:
+    async def classify_reply(
+        self, subject: str, body_text: str, knowledge: Sequence[KnowledgeEntry] = ()
+    ) -> str:
         out: _IntentOutput = await self._parse(
-            load_named_prompt("reply"), render_mail(subject, body_text), _IntentOutput
+            with_knowledge(load_named_prompt("reply"), knowledge),
+            render_mail(subject, body_text),
+            _IntentOutput,
         )
         return out.intent

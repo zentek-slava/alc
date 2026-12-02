@@ -544,7 +544,12 @@ def test_navigation_has_only_built_pages(client):
     login(client)
     html = client.get("/inbox").text
     nav = html[html.index("<nav") : html.index("</nav>")]
-    assert re.findall(r'href="([^"]+)"', nav) == ["/inbox", "/outbox", "/architecture"]
+    assert re.findall(r'href="([^"]+)"', nav) == [
+        "/inbox",
+        "/outbox",
+        "/architecture",
+        "/knowledge",
+    ]
     assert "admin" in nav
     assert "Sign out" in nav
 

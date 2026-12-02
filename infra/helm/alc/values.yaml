@@ -26,6 +26,9 @@ secretName: alc-secrets
 secretKeys:
   web:
     - { name: SESSION_SECRET }
+    # Bearer token of the improvement skill's internal API (/api/knowledge); without it
+    # the API answers 404.
+    - { name: SKILL_API_TOKEN, optional: true }
   poller:
     - { name: GRAPH_MAILBOX, optional: true }
     - { name: GRAPH_TENANT_ID, optional: true }

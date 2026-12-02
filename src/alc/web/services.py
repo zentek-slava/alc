@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from alc.db.repositories import StoredUser
 from alc.domain import InboundMail
@@ -57,3 +57,5 @@ class WebServices:
     conversations: ConversationReader | None = None
     # The queue, for the "Simulate Sender reply" dev tool (None while unreachable).
     publisher: Callable[[], Awaitable[Publisher | None]] = _no_publisher
+    # Knowledge Entries and Knowledge Proposals (alc.db.knowledge.SqlKnowledgeStore).
+    knowledge: Any = None

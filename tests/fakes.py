@@ -255,13 +255,16 @@ class FakeClassifier:
         self.error = error
         self._configured = configured
         self.calls: list[tuple[str, str]] = []
+        self.knowledge: list[Any] = []  # the entries passed with each call, if any
 
     @property
     def configured(self) -> bool:
         return self._configured
 
-    async def classify(self, subject: str, body_text: str) -> Classification:
+    async def classify(self, subject: str, body_text: str, knowledge=None) -> Classification:
         self.calls.append((subject, body_text))
+        if knowledge is not None:
+            self.knowledge.append(list(knowledge))
         if self.error:
             raise self.error
         return self.result
@@ -601,17 +604,25 @@ class FakeAgentModel:
         self.choice: int | None = None
         self.tie_breaks = 0
         self.fail: Exception | None = None
+        self.knowledge: list[tuple[str, list[Any]]] = []  # (call, entries) when given
 
-    async def extract(self, subject, body_text, received_at):
+    def _saw(self, call: str, knowledge) -> None:
+        if knowledge is not None:
+            self.knowledge.append((call, list(knowledge)))
+
+    async def extract(self, subject, body_text, received_at, knowledge=None):
+        self._saw("extract", knowledge)
         if self.fail:
             raise self.fail
         return self.extractions.get(subject, self.default)
 
-    async def choose_candidate(self, hints, candidates):
+    async def choose_candidate(self, hints, candidates, knowledge=None):
+        self._saw("choose_candidate", knowledge)
         self.tie_breaks += 1
         return self.choice
 
-    async def classify_reply(self, subject, body_text):
+    async def classify_reply(self, subject, body_text, knowledge=None):
+        self._saw("classify_reply", knowledge)
         if self.fail:
             raise self.fail
         return self.intents.pop(0) if self.intents else "unclear"
@@ -736,3 +747,74 @@ def _fake_web_reads():
 
 
 _fake_web_reads()
+
+
+# --- Knowledge Entries ---------------------------------------------------------------
+
+
+class FakeEmbedder:
+    """Deterministic bag-of-words embedding: texts sharing words are similar."""
+
+    def __init__(self, fail: Exception | None = None, configured: bool = True) -> None:
+        self.fail = fail
+        self._configured = configured
+        self.calls: list[list[str]] = []
+
+    @property
+    def configured(self) -> bool:
+        return self._configured
+
+    @staticmethod
+    def vector(text: str) -> list[float]:
+        import hashlib
+        import math
+        import re
+
+        from alc.domain.knowledge import EMBEDDING_DIMS
+
+        v = [0.0] * EMBEDDING_DIMS
+        for word in re.findall(r"\w+", text.lower()):
+            digest = hashlib.sha256(word.encode()).digest()
+            v[int.from_bytes(digest[:4], "big") % EMBEDDING_DIMS] += 1.0
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        return [x / norm for x in v]
+
+    async def embed(self, texts):
+        self.calls.append(list(texts))
+        if self.fail:
+            raise self.fail
+        return [self.vector(t) for t in texts]
+
+
+def knowledge_entry(title="KX-Tausch", body="Synthetic definition.", **overrides):
+    from alc.domain.knowledge import AppliesTo, EntryStatus, Kind, KnowledgeEntry
+
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "title": title,
+        "body": body,
+        "kind": Kind.DEFINITION,
+        "applies_to": AppliesTo.ALL,
+        "status": EntryStatus.ACTIVE,
+        "version": 1,
+        "created_by": "admin",
+        "created_at": BASE_TIME,
+        "updated_at": BASE_TIME,
+        "searchable": True,
+    }
+    values.update(overrides)
+    return KnowledgeEntry(**values)
+
+
+class FakeKnowledge:
+    """Stands in for alc.knowledge.KnowledgeBase in the worker and the agent graph."""
+
+    def __init__(self, entries=None) -> None:
+        self.entries = list(entries or [])
+        self.uses: list[tuple[uuid.UUID, str, list[tuple[uuid.UUID, int]]]] = []
+
+    async def for_mail(self, mail, applies_to, k: int = 4):
+        chosen = [e for e in self.entries if e.applies_to.value in (applies_to.value, "all")][:k]
+        if chosen:
+            self.uses.append((mail.id, applies_to.value, [(e.id, e.version) for e in chosen]))
+        return chosen

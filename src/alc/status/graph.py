@@ -54,10 +54,15 @@ MAIL_ID_SHAPE = """publish { mail_id: uuid }"""
 QUEUE_WORKER_SHAPE = """deliver { mail_id: uuid }
 one at a time, acknowledged when done"""
 
-OPENAI_SHAPE = """request  { subject: string, body: string }
+OPENAI_SHAPE = """request  { subject: string, body: string,
+           knowledge: [{ title: string, body: string }] }
 response { category: Category,
            confidence: number,
-           reason: string }"""
+           reason: string }
+embeddings request  { input: [string] (subject + first 1500
+                      characters of the body, or a Knowledge
+                      Entry's title + text) }
+embeddings response { data: [{ embedding: [number] (1536) }] }"""
 
 CATEGORY_SHAPE = """update Inbound Mail row
 { category: Category,
@@ -67,11 +72,18 @@ CATEGORY_SHAPE = """update Inbound Mail row
 + audit entry
 { actor: "agent", action: "classify",
   subject_id: uuid,
-  detail: { category, confidence } }"""
+  detail: { category, confidence } }
+read Knowledge Entries (cosine similarity, title match)
++ knowledge use { inbound_mail_id: uuid, step: string,
+                  entry_id: uuid, entry_version: integer }
++ store embedding { entry_id: uuid, version: integer,
+                    embedding: vector(1536) }"""
 
 WEB_READS_SHAPE = """read (select only)
 Inbound Mail rows, component status rows,
-user accounts at sign-in"""
+user accounts at sign-in
+write Knowledge Entries, versions and Knowledge
+Proposal decisions (+ audit entry, ids only)"""
 
 REPLICAS_SHAPE = """GET deployments (read-only)
 → { spec: { replicas: integer },

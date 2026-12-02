@@ -92,7 +92,7 @@ def test_dev_compose_and_integration_tests_use_exactly_the_cluster_images():
 # --- secrets: each component gets only its own keys ---------------------------
 
 EXPECTED_SECRETS = {
-    "web": {"POSTGRES_PASSWORD": False, "SESSION_SECRET": False},
+    "web": {"POSTGRES_PASSWORD": False, "SESSION_SECRET": False, "SKILL_API_TOKEN": True},
     "poller": {
         "POSTGRES_PASSWORD": False,
         "GRAPH_MAILBOX": True,

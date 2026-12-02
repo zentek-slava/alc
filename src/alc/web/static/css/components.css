@@ -443,3 +443,60 @@ a { color: var(--zt-blue-700); }
     scroll-behavior: auto !important;
   }
 }
+
+/* ---- Knowledge ------------------------------------------------------------ */
+
+.chips { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
+.search { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.search__input { flex: 1 1 260px; min-width: 0; }
+.table__sub { display: block; font-size: var(--text-xs); max-width: 60ch; overflow-wrap: anywhere; }
+.form--narrow { max-width: 90ch; }
+.form__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-4); }
+.form__alert { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--tint-amber); border: 1px solid var(--zt-amber-500); }
+.field-group { display: grid; gap: var(--space-1); }
+.field__count { font-size: var(--text-xs); color: var(--zt-ink-600); justify-self: end; }
+.field__count.is-over { color: var(--zt-red-700); font-weight: 500; }
+.field__input--select { padding-right: var(--space-5); }
+.knowledge-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 90ch; }
+
+.proposal { padding-bottom: var(--space-4); border-bottom: 1px solid var(--line-soft); }
+.stack .proposal:last-child { border-bottom: 0; padding-bottom: 0; }
+.proposal__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.proposal__meta, .proposal__text, .proposal__label { margin: 0; }
+.proposal__label { font-weight: 500; font-size: var(--text-xs); color: var(--zt-ink-600); }
+.proposal__text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 90ch; }
+.proposal__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-start; }
+
+/* side-by-side diff: label, current, proposed */
+.diff { display: grid; border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--zt-white); overflow: hidden; }
+.diff__row { display: grid; grid-template-columns: max-content 1fr 1fr; gap: var(--space-4); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line-soft); }
+.diff__row:first-child { border-top: 0; }
+.diff__row--head { font-weight: 500; color: var(--zt-ink-600); font-size: var(--text-xs); }
+.diff__row--same { color: var(--zt-ink-600); }
+.diff__label { min-width: 10ch; font-weight: 500; color: var(--zt-blue-700); }
+.diff__cell { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff__del { background: var(--tint-red); color: var(--zt-red-700); text-decoration: line-through; border-radius: var(--radius-sm); }
+.diff__ins { background: var(--tint-green); color: var(--zt-green-800); text-decoration: underline; border-radius: var(--radius-sm); }
+
+/* inline confirmation dialog (components/confirm.html) */
+.confirm { position: relative; }
+.confirm > summary { list-style: none; }
+.confirm > summary::-webkit-details-marker { display: none; }
+.confirm[open] > summary { box-shadow: none; opacity: 0.8; }
+.confirm__dialog { margin-top: var(--space-2); padding: var(--space-4); display: grid; gap: var(--space-3); max-width: 60ch; }
+.confirm__message { margin: 0; font-weight: 500; }
+.confirm__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.versions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.versions__item { border-bottom: 1px solid var(--line-soft); padding-bottom: var(--space-2); }
+.versions__item:last-child { border-bottom: 0; }
+.versions__summary { cursor: pointer; min-height: var(--target-min); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
+.versions__meta { margin-top: var(--space-2); }
+
+@media (max-width: 860px) {
+  .diff__row { grid-template-columns: 1fr; gap: var(--space-1); }
+  .diff__row--head { display: none; }
+  .diff__cell::before { display: block; font-size: var(--text-xs); color: var(--zt-ink-600); }
+  .diff__cell:nth-child(2)::before { content: "Current"; }
+  .diff__cell:nth-child(3)::before { content: "Proposed"; }
+}

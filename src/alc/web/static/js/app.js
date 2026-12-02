@@ -37,4 +37,33 @@
   }
   document.addEventListener("DOMContentLoaded", function () { scheduleToasts(document); });
   document.addEventListener("htmx:afterSettle", function (e) { scheduleToasts(e.detail.target); });
+
+  // Live character count under a textarea (components/field.html char_count).
+  document.addEventListener("input", function (event) {
+    var input = event.target;
+    if (!input || !input.id) return;
+    document.querySelectorAll('[data-count-for="' + input.id + '"]').forEach(function (count) {
+      var max = parseInt(count.getAttribute("data-count-max"), 10);
+      var n = input.value.length;
+      count.textContent = n + " / " + max + " characters";
+      count.classList.toggle("is-over", n > max);
+    });
+  });
+
+  // Inline confirmation dialogs (components/confirm.html): Cancel and Escape close them.
+  function closeConfirm(details) {
+    details.removeAttribute("open");
+    var summary = details.querySelector("summary");
+    if (summary) summary.focus();
+  }
+  document.addEventListener("click", function (event) {
+    var cancel = event.target.closest ? event.target.closest("[data-confirm-cancel]") : null;
+    if (cancel) closeConfirm(cancel.closest("details.confirm"));
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    var open = document.activeElement && document.activeElement.closest
+      ? document.activeElement.closest("details.confirm[open]") : null;
+    if (open) closeConfirm(open);
+  });
 })();

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/button.html" import button %}
+{% from "components/field.html" import field, textarea_field, select_field, char_count %}
+{% block title %}{% if entry %}Edit Knowledge Entry{% else %}New Knowledge Entry{% endif %}{% endblock %}
+{% block content %}
+<header class="glass panel page-head">
+  <div>
+    <h1>{% if entry %}Edit Knowledge Entry{% else %}New Knowledge Entry{% endif %}</h1>
+    <p class="muted">Write it as you would explain it to a new colleague. The agent reads it as trusted guidance when it interprets a matching mail; it can never change who receives a reply or skip the Sender's confirmation.</p>
+  </div>
+  {{ button("Cancel", "quiet", href=("/knowledge/entries/" ~ entry.id) if entry else "/knowledge") }}
+</header>
+{% call panel("Entry", strong=True, id="entry-form") %}
+{% if stale %}
+<p class="form__alert" role="alert">Someone changed this entry while you were editing. Your text is kept below; it now replaces version {{ entry.version }} when you save again.</p>
+{% endif %}
+<form class="form form--narrow" method="post" action="{% if entry %}/knowledge/entries/{{ entry.id }}/edit{% else %}/knowledge/new{% endif %}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if entry %}<input type="hidden" name="version" value="{{ values.version }}">{% endif %}
+  {{ field("Title", "title", value=values.title or "", error=errors.title, required=True, autofocus=not entry, hint="A short name, e.g. the term it defines (at most " ~ title_max ~ " characters).") }}
+  <div class="field-group">
+    {{ textarea_field("Text", "body", value=values.body or "", error=errors.body, rows=8, maxlength=body_max, required=True, hint="Plain text. What the agent should know, in one or a few sentences.") }}
+    {{ char_count("field-body", (values.body or "")|length, body_max) }}
+  </div>
+  <div class="form__row">
+    {{ select_field("Kind", "kind", kinds, value=values.kind, error=errors.kind, hint="Definition: what a term means. Rule: how a kind of request is handled. Example: a typical mail.") }}
+    {{ select_field("Applies to", "applies_to", applies, value=values.applies_to, error=errors.applies_to, hint="The step of the agent that consults it.") }}
+  </div>
+  <div>{{ button("Save entry" if entry else "Create entry", "primary", type="submit") }}</div>
+</form>
+{% endcall %}
+{% endblock %}

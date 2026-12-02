@@ -171,3 +171,15 @@ class ZentekConnect(Protocol):
     def configured(self) -> bool: ...
 
     async def has_order(self, order_number: str) -> bool: ...
+
+
+# --- Knowledge Entries (ADR-0002) -------------------------------------------------------
+
+
+class Embedder(Protocol):
+    """Turns text into a fixed-width embedding (alc.domain.knowledge.EMBEDDING_DIMS)."""
+
+    @property
+    def configured(self) -> bool: ...
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...

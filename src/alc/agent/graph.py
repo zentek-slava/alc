@@ -35,6 +35,7 @@ from alc.domain.directory import (
     entries_from_rows,
     group_by_location,
 )
+from alc.domain.knowledge import AppliesTo
 from alc.domain.orders import (
     DraftState,
     Hints,
@@ -88,6 +89,8 @@ class AgentDeps:
     zentek: Any  # ZentekConnect reader
     status: Any  # StatusStore
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # alc.knowledge.KnowledgeBase; None: the model is called without knowledge.
+    knowledge: Any = None
 
 
 class OrderDraftSteps:
@@ -133,6 +136,15 @@ class OrderDraftSteps:
         conversation = await self.d.store.get(uuid.UUID(state["conversation_id"]))
         return conversation.thread_token
 
+    async def _knowledge(self, mail, step: AppliesTo) -> dict:
+        """Knowledge Entries for one LLM call about `mail`, as call keyword arguments.
+
+        Knowledge only informs the model's reading of the mail; recipients, the
+        confirmation step and what happens next are decided here, in code."""
+        if self.d.knowledge is None or mail is None:
+            return {}
+        return {"knowledge": await self.d.knowledge.for_mail(mail, step)}
+
     async def _draft(self, state: AgentState) -> OrderDraft:
         return await self.d.store.draft(uuid.UUID(state["conversation_id"]))
 
@@ -152,7 +164,12 @@ class OrderDraftSteps:
 
     async def extract(self, state: AgentState) -> dict:
         mail = await self.d.mails.get(uuid.UUID(state["mail_id"]))
-        new = await self.d.model.extract(mail.subject, mail.body_text, mail.received_at)
+        new = await self.d.model.extract(
+            mail.subject,
+            mail.body_text,
+            mail.received_at,
+            **await self._knowledge(mail, AppliesTo.EXTRACTION),
+        )
         hints = merge_hints(Hints.from_dict(state.get("hints")), new)
         draft = await self._draft(state)
         resolved = draft.customer_number is not None and draft.location_id is not None
@@ -202,7 +219,12 @@ class OrderDraftSteps:
             decision = decide_resolution(candidates)
             chosen = decision.resolved
             if chosen is None and decision.needs_tie_break:
-                pick = await self.d.model.choose_candidate(hints, decision.needs_tie_break)
+                mail = await self.d.mails.get(uuid.UUID(state["mail_id"]))
+                pick = await self.d.model.choose_candidate(
+                    hints,
+                    decision.needs_tie_break,
+                    **await self._knowledge(mail, AppliesTo.RESOLUTION),
+                )
                 if pick is not None:
                     chosen = decision.needs_tie_break[pick]
             log.info(
@@ -298,7 +320,11 @@ class OrderDraftSteps:
     async def interpret(self, state: AgentState) -> dict:
         """Classify the Sender's answer to the summary."""
         mail = await self.d.mails.get(uuid.UUID(state["mail_id"]))
-        intent = await self.d.model.classify_reply(mail.subject, mail.body_text)
+        intent = await self.d.model.classify_reply(
+            mail.subject,
+            mail.body_text,
+            **await self._knowledge(mail, AppliesTo.REPLY_INTERPRETATION),
+        )
         draft = await self._draft(state)
         log.info("confirmation_answer", conversation_id=state["conversation_id"], intent=intent)
         if intent == "confirm":

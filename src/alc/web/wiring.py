@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from alc.config import Settings
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
+from alc.db.knowledge import SqlKnowledgeStore
 from alc.db.repositories import (
     SqlAuditLog,
     SqlLoginThrottle,
@@ -65,6 +66,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
             readiness=readiness,
             conversations=conversations,
             publisher=queue.get,
+            knowledge=SqlKnowledgeStore(sessions),
         )
     finally:
         stop.set()
