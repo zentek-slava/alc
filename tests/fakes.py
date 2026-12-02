@@ -796,18 +796,34 @@ def _fake_web_reads():
     )
 
     def _outbound(self, o):
+        from alc.domain.orders import OutboundState
+
+        o.setdefault("id", uuid.uuid4())
+        o.setdefault("created_at", datetime.now(UTC))
+        for key, value in (
+            ("external_id", None),
+            ("state", OutboundState.RECORDED),
+            ("attempts", 0),
+            ("next_attempt_at", None),
+            ("last_error", None),
+        ):
+            o.setdefault(key, value)
         draft_id = o["draft_id"]
         cid = next(k for k, d in self.drafts.items() if d.id == draft_id)
         return OutboundRequest(
-            id=o.setdefault("id", uuid.uuid4()),
+            id=o["id"],
             order_draft_id=draft_id,
             conversation_id=cid,
             thread_token=self.conversations[cid].thread_token,
             target=OutboundTarget(o["target"]),
             mode=OutboundMode(o["mode"]),
             payload=o["payload"],
-            created_at=o.setdefault("created_at", datetime.now(UTC)),
-            external_id=o.get("external_id"),
+            created_at=o["created_at"],
+            external_id=o["external_id"],
+            state=OutboundState(o["state"]),
+            attempts=o["attempts"],
+            next_attempt_at=o["next_attempt_at"],
+            last_error=o["last_error"],
         )
 
     async def inbox(self, view="all", limit=200):

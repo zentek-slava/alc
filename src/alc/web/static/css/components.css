@@ -356,6 +356,8 @@ tr:hover .row-link { color: var(--zt-blue-700); }
 .list-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-5); margin: 0 0 var(--space-3); color: var(--zt-ink-600); font-size: var(--text-xs); }
 .list-meta strong { color: var(--zt-ink-900); font-size: var(--text-sm); }
 .list-meta__note { margin-left: auto; }
+.list-meta__alert { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--zt-red-700); font-weight: 500; }
+.list-meta__alert .icon { width: 14px; height: 14px; align-self: center; }
 
 /* ---- Field ------------------------------------------------------------- */
 
@@ -566,10 +568,12 @@ tr:hover .row-link { color: var(--zt-blue-700); }
 .gedge--off { stroke: var(--graph-edge-later); }
 .gedge--later { stroke: var(--graph-edge-later); }
 .gedge--stubbed { stroke: var(--graph-edge-stubbed); stroke-dasharray: var(--graph-dash); }
+.gedge--write { stroke: var(--zt-blue-400); }
 .garrow { fill: var(--graph-arrow); }
 .garrow--mail { fill: var(--graph-arrow-mail); }
 .garrow--status, .garrow--later { fill: var(--graph-arrow-later); }
 .garrow--stubbed { fill: var(--zt-amber-500); }
+.garrow--write { fill: var(--zt-blue-400); }
 .gdot { r: var(--graph-dot-r); filter: var(--graph-dot-glow); }
 .gdot--mail { fill: var(--graph-dot-mail); }
 .gdot--read { fill: var(--graph-dot-read); }
@@ -672,6 +676,7 @@ tr:hover .row-link { color: var(--zt-blue-700); }
 .legend-line { border-top: 2px dotted var(--graph-edge-later); }
 .legend-line--solid { border-top: var(--graph-edge-width) solid var(--graph-edge-later); }
 .legend-line--stubbed { border-top: 2px dotted var(--graph-edge-stubbed); }
+.legend-line--write { border-top: var(--graph-edge-width) solid var(--zt-blue-400); }
 
 /* ---- Agent: the Order Draft loop ------------------------------------------- */
 
@@ -864,7 +869,11 @@ tr.is-selected td { background: var(--tint-active); }
 .gh-22{--gh:22} .gh-23{--gh:23} .gh-24{--gh:24} .gh-25{--gh:25} .gh-26{--gh:26} .gh-27{--gh:27} .gh-28{--gh:28} .gh-29{--gh:29} .gh-30{--gh:30} .gh-31{--gh:31} .gh-32{--gh:32} .gh-33{--gh:33}
 .gh-34{--gh:34} .gh-35{--gh:35} .gh-36{--gh:36} .gh-37{--gh:37} .gh-38{--gh:38} .gh-39{--gh:39} .gh-40{--gh:40}
 
-/* ---- Timers: timeline events, inline confirmation, Skip time ----------- */
+/* an Outbound Request someone must check by hand (components/outbound.html) */
+.card--amber { border-left: 3px solid var(--zt-amber-500); }
+.card--red { border-left: 3px solid var(--zt-red-500); }
+
+/* ---- Timers: timeline events, Skip time ---------------------------------- */
 
 .timeline__item--event { justify-content: center; }
 .timeline__event {
@@ -873,16 +882,15 @@ tr.is-selected td { background: var(--tint-active); }
   border-radius: var(--radius-md); border: 1px dashed var(--line-soft); background: var(--glass-bg-strong);
   font-size: var(--text-sm);
 }
+.timeline__event .icon { width: 16px; height: 16px; flex: none; }
+.timeline__event--red { border-color: var(--zt-red-500); }
+.timeline__event--red .icon { color: var(--zt-red-700); }
+.timeline__event--amber .icon { color: var(--zt-amber-800); }
 .glabel--write .glabel__text { border-color: var(--zt-blue-400); }
 
-.confirm { display: inline-grid; gap: var(--space-2); }
-.confirm > summary { list-style: none; cursor: pointer; }
-.confirm > summary::-webkit-details-marker { display: none; }
-.confirm__trigger:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
-.confirm[open] > .confirm__trigger { background: var(--tint-blue); }
-.confirm__dialog { display: grid; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); max-width: 60ch; }
-.confirm__text { margin: 0; }
 .skip-time { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); }
+.skip-time__now { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-3); font-weight: 500; }
+.skip-time__now .icon { width: 16px; height: 16px; color: var(--zt-amber-800); }
 
 /* ---- Responsive -------------------------------------------------------- */
 
@@ -1059,8 +1067,9 @@ tr.is-selected td { background: var(--tint-active); }
 .diff__del { background: var(--tint-red); color: var(--zt-red-700); text-decoration: line-through; border-radius: var(--radius-sm); }
 .diff__ins { background: var(--tint-green); color: var(--zt-green-800); text-decoration: underline; border-radius: var(--radius-sm); }
 
-/* inline confirmation dialog (components/confirm.html) */
+/* the confirmation dialog (components/confirm.html) */
 .confirm { position: relative; }
+.confirm > summary .icon { width: 16px; height: 16px; }
 .confirm > summary { list-style: none; }
 .confirm > summary::-webkit-details-marker { display: none; }
 .confirm[open] > summary { box-shadow: none; opacity: 0.8; }

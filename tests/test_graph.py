@@ -1,5 +1,6 @@
 """The Architecture page's system graph view model and its layout."""
 
+import itertools
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +37,7 @@ def call(component, state="online", detail="Last call succeeded"):
 EMPTY = QueueDepth(0, 0)
 
 
-def views(workers=2, webs=2, worker_desired=None, queue=EMPTY, extra=(), outbound=None):
+def views(workers=2, webs=2, worker_desired=None, queue=EMPTY, extra=(), outbound=None, cases=None):
     rows = [hb("worker", f"alc-worker-6f-w{i}") for i in range(workers)]
     rows += [hb("web", f"alc-web-5c-u{i}") for i in range(webs)]
     rows += [hb("poller", "alc-poller-7b-p0"), hb("scheduler", "alc-scheduler-8c-s0")]
@@ -58,6 +59,7 @@ def views(workers=2, webs=2, worker_desired=None, queue=EMPTY, extra=(), outboun
             queue=queue,
             replicas=replicas,
             outbound_counts=outbound,
+            salesforce_cases=cases,
         )
     )
 
@@ -338,3 +340,114 @@ def test_tile_height_counts_wrapped_lines():
         views(extra=[call("sendgrid", "offline", "Last call failed (HTTP 401)")])
     ).node("sendgrid")
     assert tile_height(long) > tile_height(small)
+
+
+def test_the_scheduler_sends_the_reminder_through_sendgrid():
+    e = edge_map(build_graph(views()))["scheduler--sendgrid"]
+    assert e.kind == MAIL and e.label == "reminder"
+    assert "subject: string" in e.shape and "allowlisted" in e.shape
+    assert "recorded before it is sent" in e.shape
+
+
+def _curve(points: list[tuple[float, float]], t: float) -> tuple[float, float]:
+    while len(points) > 1:  # de Casteljau
+        points = [
+            (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t)
+            for p, q in itertools.pairwise(points)
+        ]
+    return points[0]
+
+
+def _points(d: str) -> list[tuple[float, float]]:
+    """Points along an SVG path of M/H/V/L/Q/C commands (lines and curves sampled)."""
+    tokens = re.findall(r"[MHVLQC]|-?\d+(?:\.\d+)?", d)
+    out: list[tuple[float, float]] = []
+    here = (0.0, 0.0)
+    i = 0
+    while i < len(tokens):
+        cmd, i = tokens[i], i + 1
+        args = {"M": 2, "L": 2, "H": 1, "V": 1, "Q": 4, "C": 6}[cmd]
+        nums = [float(v) for v in tokens[i : i + args]]
+        i += args
+        if cmd == "M":
+            ends = [here, (nums[0], nums[1])]
+        elif cmd == "H":
+            ends = [here, (nums[0], here[1])]
+        elif cmd == "V":
+            ends = [here, (here[0], nums[0])]
+        else:
+            ends = [here, *zip(nums[::2], nums[1::2], strict=True)]
+        if cmd == "M":
+            out.append(ends[1])
+        else:
+            out += [_curve(ends, k / 20) for k in range(1, 21)]
+        here = ends[-1]
+    return out
+
+
+def test_the_scheduler_reaches_the_external_systems_around_every_tile():
+    """Directory refresh, reminder and Case leave the Scheduler's left side on three
+    stubs, rise along the left rim and (reminder, Case) run along lanes inside the
+    External systems zone, above its tiles, into SendGrid's and Salesforce's tops."""
+    degraded = [switch(False), call("sendgrid", "degraded", "Last call failed (HTTP 503)")]
+    for workers in (0, 1, 2, 6):
+        for webs in (1, 3):
+            for cases in (None, {"failed": 1, "unconfirmed": 2, "retrying": 1}):
+                graph = build_graph(views(workers=workers, webs=webs, extra=degraded, cases=cases))
+                laid = layout_graph(graph)
+                placed = {n.node.id: n for n in laid.nodes}
+                external = laid.zones[0]
+                for e in laid.edges:
+                    if e.edge.source != "scheduler" or e.edge.target == "postgres":
+                        continue
+                    points = _points(e.d)
+                    for n in laid.nodes:
+                        if n.node.id in (e.edge.source, e.edge.target):
+                            continue
+                        for px, py in points:
+                            inside = abs(px - n.x) < NODE_W / 2 + 2 and abs(py - n.y) < (
+                                n.height / 2 + 2
+                            )
+                            assert not inside, (workers, webs, e.edge.id, n.node.id, px, py)
+                    if e.edge.target in ("sendgrid", "salesforce"):
+                        top = min(py for _, py in points)
+                        assert (
+                            external.y + 30
+                            < top
+                            < min(placed[k].y - placed[k].height / 2 for k in EXTERNAL_KEYS)
+                        )
+                stubs = sorted(
+                    (e.label_y, e.label_x, e.edge.target)
+                    for e in laid.edges
+                    if e.edge.source == "scheduler" and e.edge.target != "postgres"
+                )
+                assert [t for _, _, t in stubs] == ["snowflake", "sendgrid", "salesforce"]
+
+
+def test_a_degraded_salesforce_tile_keeps_labels_off_its_rim():
+    cases = {"failed": 3, "unconfirmed": 2, "retrying": 1, "stubbed": 4}
+    for workers in (0, 2, 6):
+        graph = build_graph(views(workers=workers, extra=[switch(True)], cases=cases))
+        node = graph.node("salesforce")
+        assert node.state == "degraded" and node.notes
+        laid = layout_graph(graph)
+        tile = next(n for n in laid.nodes if n.node.id == "salesforce")
+        assert tile.height == tile_height(node) > 100
+        for e in laid.edges:
+            for n in laid.nodes:
+                near_x = abs(e.label_x - n.x) < NODE_W / 2
+                assert not (near_x and abs(e.label_y - n.y) < n.height / 2 + LABEL_CLEAR), (
+                    workers,
+                    e.edge.id,
+                    n.node.id,
+                )
+
+
+def test_every_edge_kind_has_an_arrowhead_and_a_legend_line():
+    edges = (Path(__file__).parents[1] / "src/alc/web/templates/_graph_edges.html").read_text()
+    loop = re.search(r"for kind in \(([^)]*)\)", edges).group(1)
+    for kind in (MAIL, READ, "status", "later", STUBBED, WRITE):
+        assert f'"{kind}"' in loop, kind
+    assert "legend-line--write" in edges and "Real write" in edges
+    css = CSS.read_text()
+    assert ".gedge--write" in css and ".garrow--write" in css

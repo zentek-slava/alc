@@ -8,7 +8,8 @@
 {% from "components/field.html" import textarea_field %}
 {% from "components/icon.html" import icon %}
 {% from "components/toast.html" import toast %}
-{% from "components/inline_confirm.html" import inline_confirm %}
+{% from "components/confirm.html" import confirm_dialog %}
+{% from "components/outbound.html" import outbound_card %}
 {% block title %}Conversation{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice, "green") }}{% endif %}
@@ -58,18 +59,7 @@
   {% if view.outbound %}
   <ul class="stack">
     {% for o in view.outbound %}
-    <li class="stack__item card">
-      <div class="card__head">
-        <span class="card__title">{{ icon("outbox") }}{{ target_names.get(o.target.value, o.target.value) }}</span>
-        {{ chip("Stubbed" if o.mode.value == "stubbed" else "Real", "neutral" if o.mode.value == "stubbed" else "amber") }}
-        <time class="muted tabular card__meta" datetime="{{ o.created_at.isoformat() }}">{{ o.created_at|local_time }}</time>
-        {%- if o.external_id %}<span class="muted card__meta">Case <span class="tabular">{{ o.external_id }}</span></span>{% endif %}
-      </div>
-      <details class="disclosure">
-        <summary class="disclosure__summary">Payload</summary>
-        {{ payload(o.payload|pretty_json) }}
-      </details>
-    </li>
+    {{ outbound_card(o) }}
     {% endfor %}
   </ul>
   {% else %}
@@ -96,20 +86,26 @@
 </form>
 {% endcall %}
 
-{% call panel("Skip time", strong=True, id="skip-time") %}
-<p class="muted">Developer tool: moves this Conversation's waiting clock into the past, not the system clock. The scheduler's next timer pass then sends the reminder (after 3 days of waiting) or marks the Order Draft Stalled (after 7 days). Recorded in the audit log as simulated.</p>
+{% call panel("Skip time", strong=True, id="skip-time", extra_class="devtool") %}
+<p class="muted devtool__note">{{ chip("Developer tool", "amber") }} moves this Conversation's waiting clock into the past, not the system clock. The scheduler's next timer pass then acts on it: the reminder after {{ timer_days.reminder|days }}, Stalled after {{ timer_days.stall|days }} of waiting. Recorded in the audit log as simulated.</p>
 {% if skip_error %}<p class="field__error" role="alert">{{ skip_error }}</p>{% endif %}
 {% if waiting %}
+<p class="skip-time__now">{{ icon("clock") }} Waiting for {{ waited_days|days }} now</p>
 <div class="skip-time">
   {%- for days in skip_days %}
-  {%- set unit = " day" if days == 1 else " days" %}
-  {% call inline_confirm("+" ~ days ~ unit, "Skip " ~ days ~ unit, "/conversations/" ~ view.conversation.id ~ "/skip-time", csrf_token, {"days": days}) %}
-  Moves the waiting clock {{ days }}{{ unit }} back, as if the Sender had not answered for {{ days }}{{ unit }} longer. Within about 10 seconds the scheduler then sends the reminder once 3 days are reached (a real Agent Reply, redirected to the allowlisted address), or after 7 days marks the Order Draft Stalled and creates a Salesforce Case (sent only while the switch is on; otherwise recorded as Stubbed).
-  {% endcall %}
+  {%- set after = waited_days + days %}
+  {%- if after >= timer_days.stall %}
+  {%- set then = "the scheduler marks the Order Draft Stalled and records a Salesforce Case (created in the sandbox only while the Salesforce switch is on; otherwise Stubbed, not sent)." %}
+  {%- elif after >= timer_days.reminder %}
+  {%- set then = "the scheduler sends the reminder once (a real Agent Reply, redirected to the allowlisted address), or the summary again if the last one is not known to have arrived." %}
+  {%- else %}
+  {%- set then = "the reminder comes after " ~ (timer_days.reminder|days) ~ ": nothing is sent yet." %}
+  {%- endif %}
+  {{ confirm_dialog("+" ~ (days|days), "/conversations/" ~ view.conversation.id ~ "/skip-time", csrf_token, "+" ~ (days|days) ~ ": waited " ~ (after|days) ~ (", " if after < timer_days.reminder else ": ") ~ then, "Skip " ~ (days|days), kind="primary", trigger_kind="secondary", id="skip-" ~ days, fields={"days": days}, icon_name="skip") }}
   {%- endfor %}
 </div>
 {% else %}
-{{ empty("Nothing is waiting", "Skip time works while the Order Draft waits for the Sender (Resolving Customer, Collecting Details or Awaiting Confirmation).") }}
+{{ empty("Nothing is waiting", "Skip time works while the Order Draft waits for the Sender (Resolving Customer, Collecting Details or Awaiting Confirmation).", icon_name="clock") }}
 {% endif %}
 {% endcall %}
 {% endif %}

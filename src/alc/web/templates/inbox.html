@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "components/panel.html" import panel %}
 {% from "components/filter_row.html" import filter_row %}
+{% from "components/icon.html" import icon %}
 {% block title %}Inbox{% endblock %}
 {% block content %}
 <header class="glass panel page-head">
@@ -9,6 +10,12 @@
     <p class="muted">What came in: every Inbound Mail read from the shared mailbox, newest first, with its Category and, once the agent works on it, the Draft State of its Order Draft.</p>
   </div>
 </header>
+{% if cases_by_hand %}
+<div class="glass callout callout--amber" role="status">
+  <span class="callout__icon">{{ icon("alert") }}</span>
+  <p><strong class="tabular">{{ cases_by_hand }}</strong> Salesforce {{ "Case" if cases_by_hand == 1 else "Cases" }} to check by hand: the Case for a Stalled Order Draft failed for good or was cut off while being created. <a href="/outbox?target=salesforce">See them in the Outbox</a>.</p>
+</div>
+{% endif %}
 {% call panel("Inbound Mails", strong=True, id="inbox") %}
 {{ filter_row(views, view, "/inbox", "view", "Filter Inbound Mails") }}
 <div id="inbox-live" class="live" data-live

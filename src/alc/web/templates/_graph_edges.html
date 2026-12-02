@@ -6,7 +6,7 @@
   {%- if graph %}
   <svg class="graph__svg" viewBox="0 0 {{ graph.width }} {{ graph.height }}" focusable="false" aria-hidden="true">
     <defs>
-      {%- for kind in ("mail", "read", "status", "later", "stubbed") %}
+      {%- for kind in ("mail", "read", "status", "later", "stubbed", "write") %}
       <marker id="garrow-{{ kind }}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path class="garrow garrow--{{ kind }}" d="M 1 1.5 L 9 5 L 1 8.5 L 3 5 z"/>
       </marker>
@@ -27,6 +27,9 @@
     <li><span class="legend-dot legend-dot--read" aria-hidden="true"></span>Reads</li>
     <li><span class="legend-line legend-line--solid" aria-hidden="true"></span>Heartbeats</li>
     <li><span class="legend-line legend-line--stubbed" aria-hidden="true"></span>Stubbed: recorded only, never sent</li>
+    {%- if graph.edges|selectattr("edge.kind", "equalto", "write")|list %}
+    <li><span class="legend-line legend-line--write" aria-hidden="true"></span>Real write: switched on, sent for real</li>
+    {%- endif %}
     <li><span class="legend-line" aria-hidden="true"></span>Dashed: offline or not connected yet</li>
   </ul>
   <ul class="glabels" aria-label="Connections">

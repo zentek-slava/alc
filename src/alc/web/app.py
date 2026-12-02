@@ -36,6 +36,8 @@ from alc.domain.orders import (
     NEEDS_A_PERSON,
     TARGET_NAMES,
     DraftState,
+    OutboundMode,
+    OutboundState,
     OutboundTarget,
     draft_state_tone,
     hand_over_words,
@@ -90,6 +92,56 @@ def _local_time_seconds(value: datetime | None) -> str:
     if value is None:
         return ""
     return value.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M:%S")
+
+
+def _outbound_status(o) -> tuple[str, str, str]:
+    """An Outbound Request's state for the Outbox and the Conversation page: chip label,
+    chip tone and one plain sentence (ADR-0004: a Real Salesforce Case)."""
+    from alc.timers import CASE_MAX_ATTEMPTS
+
+    if o.mode == OutboundMode.STUBBED:
+        return "", "neutral", "would have been sent"
+    why = f" ({o.last_error})" if o.last_error else ""
+    if o.state == OutboundState.SENT:
+        case = f"Case {o.external_id}" if o.external_id else "sent"
+        return "Sent", "green", case
+    if o.state == OutboundState.SENDING:
+        return "Sending", "blue", "being created in Salesforce now"
+    if o.state == OutboundState.UNCONFIRMED:
+        return (
+            "Unconfirmed",
+            "amber",
+            "cut off while being created: check in Salesforce whether the Case exists;"
+            " it is not created again",
+        )
+    if o.state == OutboundState.FAILED and o.next_attempt_at is not None:
+        when = _local_time(o.next_attempt_at)
+        return (
+            "Retrying",
+            "amber",
+            f"attempt {o.attempts} of {CASE_MAX_ATTEMPTS} failed{why}; tried again from {when}",
+        )
+    if o.state == OutboundState.FAILED:
+        return (
+            "Failed",
+            "red",
+            f"failed after {o.attempts} attempts{why}: create the Case by hand",
+        )
+    return "Recorded", "neutral", "recorded"
+
+
+def _days(value: float) -> str:
+    """'1 day', '3 days', '2.5 days' (whole days without a decimal)."""
+    value = round(float(value), 1)
+    text = str(int(value)) if value.is_integer() else f"{value:.1f}"
+    return f"{text} day" if value == 1 else f"{text} days"
+
+
+def _waited_days(draft) -> float:
+    """How long the Order Draft has waited for the Sender, in days (0 if not waiting)."""
+    if draft.awaiting_since is None:
+        return 0.0
+    return max((datetime.now(UTC) - draft.awaiting_since).total_seconds(), 0) / 86400
 
 
 def _duration(value: timedelta | None) -> str:
@@ -256,6 +308,7 @@ def make_templates() -> Jinja2Templates:
     env.filters["relative_time"] = _relative_time
     env.filters["local_time_s"] = _local_time_seconds
     env.filters["duration"] = _duration
+    env.filters["days"] = _days
     env.filters["percent"] = _percent
     env.filters["pretty_json"] = _pretty_json
     env.filters["usd"] = _usd
@@ -264,6 +317,7 @@ def make_templates() -> Jinja2Templates:
     env.globals["draft_state_tone"] = draft_state_tone
     env.globals["needs_person_states"] = NEEDS_A_PERSON
     env.globals["reply_state_tone"] = reply_state_tone
+    env.globals["outbound_status"] = _outbound_status
     env.globals["target_names"] = {t.value: n for t, n in TARGET_NAMES.items()}
     env.globals["action_names"] = ACTION_NAMES
     env.globals["hand_over_words"] = hand_over_words
@@ -447,7 +501,17 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     ) -> Response:
         view = _view_name(view)
         rows = await _inbox_rows(request, view)
-        return render(request, "inbox.html", rows=rows, view=view, views=INBOX_VIEWS)
+        cases = 0
+        conversations = svc(request).conversations
+        if view == "needs-person" and conversations is not None:
+            try:
+                counts = await conversations.salesforce_counts()
+                cases = counts.get("failed", 0) + counts.get("unconfirmed", 0)
+            except Exception as exc:  # a note only; the Inbox still opens
+                log.warning("salesforce_counts_unavailable", error=type(exc).__name__)
+        return render(
+            request, "inbox.html", rows=rows, view=view, views=INBOX_VIEWS, cases_by_hand=cases
+        )
 
     @app.get("/inbox/rows", response_class=HTMLResponse)
     async def inbox_rows(
@@ -481,6 +545,11 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             dev_tools=settings.dev_tools_enabled,
             final=view.draft.state in FINAL_STATES,
             waiting=is_waiting(view.draft),
+            waited_days=_waited_days(view.draft),
+            timer_days={
+                "reminder": settings.reminder_after_days,
+                "stall": settings.stall_after_days,
+            },
             skip_days=SKIP_DAYS,
             **extra,
         )

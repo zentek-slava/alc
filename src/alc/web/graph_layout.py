@@ -32,11 +32,21 @@ PITCH = 140  # vertical distance between stacked replicas of the smallest tile
 # before the Poller and the Queue, a label per replica around the Workers.
 COL = (120, 380, 620, 880, 1160)
 # The External systems zone: five tiles above the Workers, reached by a fan from Worker 1.
-# The Location directory refresh reaches the order history from the Scheduler along a
-# rail at the canvas's left rim.
+# The Scheduler reaches three of them from its left side, on three stubs (directory
+# refresh, reminder, Case) that rise along rails at the canvas's left rim: the refresh
+# into the order history's left side, the reminder and the Case along lanes inside the
+# zone's head, above its tiles, down into SendGrid's and Salesforce's tops. The paths
+# nest (lower stub, outer rail, higher lane, further target), so they never cross.
 BAND = (c.SNOWFLAKE, c.ZENTEK_CONNECT, c.MYNATURE, c.SENDGRID, c.SALESFORCE, *NOT_BUILT)
 BAND_GAP = 120  # from the band's bottom to Worker 1's top: room for the fan's labels
 LEFT_RAIL_X = 20
+# (stub offset from the Scheduler's centre line, rail x, lane y, label x) per target
+SCHEDULER_OUT = {
+    c.SNOWFLAKE: (-30, LEFT_RAIL_X, None, 0),
+    c.SENDGRID: (0, 14, 70, -110),
+    c.SALESFORCE: (30, 8, 55, -220),
+}
+EXTERNAL_HEAD = 80  # the External systems zone's head: its caption, then the two lanes
 # Edges that repeat per replica run along rails: a short stub beside the replica carries
 # that copy's label, then the line joins a vertical rail shared with the other copies. So
 # every replica's labels sit beside that replica, however many replicas there are.
@@ -266,7 +276,7 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
 
     # Top band: the external systems and the language model share one bottom line, so
     # a tile with a long status grows upwards, away from the fan and its labels.
-    band_top = ZONE_TOP + ZONE_HEAD
+    band_top = ZONE_TOP + EXTERNAL_HEAD
     band_bottom = band_top + max(tall[n.id] for n in (*band, *graph.of(c.OPENAI)))
     for i, node in enumerate(band):
         x = _snap(COL[0] + i * (COL[3] - COL[0]) / max(len(band) - 1, 1))
@@ -341,10 +351,15 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
 
 
 def _zone(
-    title: str, nodes: list[str], pos: dict[str, Point], tall: dict[str, int], right=None
+    title: str,
+    nodes: list[str],
+    pos: dict[str, Point],
+    tall: dict[str, int],
+    right=None,
+    head: int = ZONE_HEAD,
 ) -> Zone:
     x = min(pos[n].x for n in nodes) - HALF_W - ZONE_PAD
-    y = min(pos[n].y - tall[n] / 2 for n in nodes) - ZONE_HEAD
+    y = min(pos[n].y - tall[n] / 2 for n in nodes) - head
     far = right if right is not None else max(pos[n].x for n in nodes) + HALF_W + ZONE_PAD
     low = max(pos[n].y + tall[n] / 2 for n in nodes) + ZONE_PAD
     return Zone(title, int(x), int(y), int(far - x), int(low - y))
@@ -354,7 +369,7 @@ def _zones(graph: SystemGraph, pos: dict[str, Point], tall: dict[str, int]) -> t
     external = [n.id for n in graph.nodes if n.component in BAND]
     serving = [n.id for n in graph.nodes if n.component in (c.WEB, c.KUBERNETES, c.SCHEDULER)]
     return (
-        _zone("External systems", external, pos, tall),
+        _zone("External systems", external, pos, tall, head=EXTERNAL_HEAD),
         # reaches the right rim so the rails up to the database start inside it
         _zone("Interface and background jobs", serving, pos, tall, right=WIDTH - 5),
     )
@@ -399,6 +414,18 @@ def _rail(p0: Point, rail_x: float, p3: Point) -> str | None:
     )
 
 
+def _lane(p0: Point, rail_x: float, lane_y: float, p3: Point) -> str:
+    """Left along a stub, up the rail at `rail_x`, right along the lane at `lane_y`, then
+    down into the target's top at `p3`."""
+    r = RAIL_R
+    return (
+        f"M {p0.x:g} {p0.y:g} H {rail_x + r:g} "
+        f"Q {rail_x:g} {p0.y:g}, {rail_x:g} {p0.y - r:g} V {lane_y + r:g} "
+        f"Q {rail_x:g} {lane_y:g}, {rail_x + r:g} {lane_y:g} H {p3.x - r:g} "
+        f"Q {p3.x:g} {lane_y:g}, {p3.x:g} {lane_y + r:g} L {p3.x:g} {p3.y:g}"
+    )
+
+
 def _place_edge(
     edge: GraphEdge,
     graph: SystemGraph,
@@ -428,12 +455,18 @@ def _place_edge(
         c1, c2 = Point(mid, p0.y), Point(mid, p3.y)
         rail = _rail(p0, RAIL_IN_X, p3)
         fixed_label = Point(IN_LABEL_X, p3.y)
-    elif src.component == c.SCHEDULER and dst.component == c.SNOWFLAKE:
-        # left from the Scheduler, under everything, up the left rim into the order history
-        p0, p3 = Point(a.x - HALF_W, a.y), Point(b.x - HALF_W, b.y)
-        c1, c2 = Point(LEFT_RAIL_X, p0.y), Point(LEFT_RAIL_X, p3.y)
-        rail = _rail(p0, LEFT_RAIL_X, p3)
-        fixed_label = Point(LABEL_LEFT_X, p0.y)
+    elif src.component == c.SCHEDULER and dst.component in SCHEDULER_OUT:
+        # left from the Scheduler, under everything, up the left rim (see SCHEDULER_OUT)
+        dy, rail_x, lane_y, label_dx = SCHEDULER_OUT[dst.component]
+        p0 = Point(a.x - HALF_W, a.y + dy)
+        if lane_y is None:  # into the order history's left side
+            p3 = Point(b.x - HALF_W, b.y)
+            rail = _rail(p0, rail_x, p3)
+        else:  # along a lane in the External systems zone's head, into the tile's top
+            p3 = Point(b.x, b.y - b_half - 4)
+            rail = _lane(p0, rail_x, lane_y, p3)
+        c1, c2 = Point(rail_x, p0.y), Point(rail_x, p3.y)
+        fixed_label = Point(LABEL_LEFT_X + label_dx, p0.y)
     elif dst.component in BAND:
         # fan from the top of the first Worker up to the external systems
         p0, p3 = Point(a.x, a.y - a_half), Point(b.x, b.y + b_half + 4)

@@ -123,6 +123,15 @@ AGENT_REPLY_SHAPE = """POST /v3/mail/send
               value: banner + German reply }],
   tracking: off }"""
 
+REMINDER_SHAPE = """POST /v3/mail/send (day 3, once per waiting period)
+{ to: [first allowlisted address],
+  from: string, reply_to: mailbox,
+  subject: string ("[ALC-token] Erinnerung: …"),
+  content: [{ type: "text/plain",
+              value: banner + German reminder }],
+  tracking: off }
+recorded before it is sent"""
+
 ZENTEK_CONNECT_READ_SHAPE = """GET /public-api/order-by-mynature-number/{order number}
 (read-only, Basic auth)
 → 200 with an order: also record a Zentek Connect request"""
@@ -271,6 +280,7 @@ def build_graph(components: Sequence[ComponentView]) -> SystemGraph:
     for s in schedulers:
         edge(s, database, STATUS, "heartbeat", HEARTBEAT_SHAPE)
         edge(s, snowflake, READ, "directory refresh", DIRECTORY_REFRESH_SHAPE)
+        edge(s, sendgrid, MAIL, "reminder", REMINDER_SHAPE)
         edge(s, salesforce, case_kind, "Case on Stalled", SALESFORCE_CASE_SHAPE)
 
     return SystemGraph(tuple(nodes), tuple(edges))
