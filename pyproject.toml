@@ -45,6 +45,8 @@ dev = [
 line-length = 100
 target-version = "py313"
 src = ["src", "tests"]
+# Other agents' git worktrees live under .claude/worktrees/.
+extend-exclude = [".claude"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
