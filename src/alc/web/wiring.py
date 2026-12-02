@@ -23,6 +23,7 @@ from alc.db.repositories import (
     SqlUserStore,
     ping,
 )
+from alc.db.scaling import SqlBurstMail, SqlScalingSamples
 from alc.db.session import make_engine, make_sessionmaker
 from alc.llm_prices import load_prices
 from alc.llm_usage import CostService, LlmMeter
@@ -88,6 +89,8 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 knowledge=SqlKnowledgeStore(sessions),
                 embeddings=SqlEmbeddingHealth(sessions, actor="web"),
                 costs=CostService(usage=usage, settings=app_settings, prices=prices),
+                burst=SqlBurstMail(sessions),
+                scaling_history=SqlScalingSamples(sessions).recent,
             )
     finally:
         stop.set()

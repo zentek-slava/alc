@@ -68,8 +68,16 @@ class Settings(BaseSettings):
     agent_max_attempts: int = 5
     conversation_start_max_age_days: int = 7
 
-    # Developer tools in the UI (simulate a Sender reply, skip time). Off unless set.
+    # Developer tools in the UI (simulate a Sender reply, skip time, send a burst of test
+    # mail) and the alc.devtools command line. Off unless set.
     dev_tools_enabled: bool = False
+    # The stand-in classifier's pause per burst mail, in seconds (alc.domain.burst).
+    burst_stand_in_min_seconds: float = 2.0
+    burst_stand_in_max_seconds: float = 4.0
+    # The Workers' floor and ceiling as the chart configures KEDA, shown on the
+    # Architecture page (None: not known, e.g. outside the cluster).
+    worker_min_replicas: int | None = None
+    worker_max_replicas: int | None = None
 
     # Bearer token of the internal API for the improvement skill (/api/knowledge). The
     # API is switched off (404) while it is empty.

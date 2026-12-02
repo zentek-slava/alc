@@ -1020,6 +1020,52 @@ tr.is-selected td { background: var(--tint-active); }
   .toasts { left: var(--space-3); right: var(--space-3); top: var(--space-3); }
 }
 
+/* ---- Architecture: worker scaling and the burst tool ----------------------- */
+
+.scaling__intro { margin: 0; max-width: var(--measure); font-size: var(--text-xs); }
+.scaling__body { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 2.2fr) minmax(0, 2fr); align-items: center; gap: var(--space-4) var(--space-5); }
+.scaling__phrase { margin: 0; font-weight: 500; }
+.scaling__stats { display: grid; grid-template-columns: repeat(5, minmax(72px, 1fr)); gap: var(--space-2); margin: 0; }
+.scaling__sparks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.scaling__empty { margin: 0; font-size: var(--text-xs); }
+.spark { margin: 0; display: grid; gap: var(--space-1); min-width: 0; }
+.spark__caption { display: flex; justify-content: space-between; gap: var(--space-2); font-size: var(--text-2xs); color: var(--zt-ink-600); }
+.spark__svg { display: block; width: 100%; height: var(--space-7); border-radius: var(--radius-sm); background: var(--surface-well); box-shadow: var(--elev-inset); }
+.spark__base { stroke: var(--line-soft); stroke-width: 1; }
+.spark__line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.spark__line--queue { stroke: var(--zt-blue-400); }
+.spark__line--workers { stroke: var(--zt-green-500); }
+
+/* The scaling strip and the burst tool share one row on wide screens. */
+.arch-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.arch-row--tools { grid-template-columns: minmax(0, 2.4fr) minmax(320px, 1fr); align-items: start; }
+.burst__choices { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.burst__existing { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; margin-top: var(--space-3); }
+.burst__count { margin: 0; font-size: var(--text-xs); }
+
+@media (max-width: 1500px) {
+  .arch-row--tools { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1180px) {
+  .scaling__body { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Worker tiles come and go with the replica count (static/js/app.js marks them):
+   a new tile fades in, a removed one fades out where it stood, and tiles that stay
+   glide to their new place (htmx settles the old position class first). */
+.gnode { transition: box-shadow var(--duration) var(--ease), left var(--duration) var(--ease), top var(--duration) var(--ease); }
+.gnode.is-entering { animation: tile-in var(--duration) var(--ease); }
+.gnode.is-leaving { animation: tile-out var(--duration) var(--ease) forwards; pointer-events: none; }
+@keyframes tile-in { from { opacity: 0; transform: translate(-50%, -50%) scale(0.94); } to { opacity: 1; transform: translate(-50%, -50%); } }
+@keyframes tile-out { from { opacity: 1; transform: translate(-50%, -50%); } to { opacity: 0; transform: translate(-50%, -50%) scale(0.94); } }
+
+@media (max-width: 860px) {
+  .scaling__stats { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); }
+  .scaling__sparks { grid-template-columns: minmax(0, 1fr); }
+  .gnode.is-entering, .gnode.is-leaving { animation-name: pop-in; }
+  .gnode.is-leaving { display: none; }
+}
+
 /* ---- Reduced motion ---------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {

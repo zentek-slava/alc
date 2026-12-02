@@ -80,6 +80,7 @@ class InboundMail:
     # A mail carrying the thread token of a finished Conversation: classified as a new
     # mail and only linked to that earlier Conversation, never resuming it.
     follows_conversation_id: uuid.UUID | None = None
+    load_test: bool = False  # burst mail from the "Send a burst of test mail" dev tool
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")

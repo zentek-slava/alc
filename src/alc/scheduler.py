@@ -17,6 +17,8 @@
   tool): the reminder on day 3 of waiting for the Sender, and on day 7 the Order Draft
   becomes Stalled with a Salesforce Case behind the switch SALESFORCE_CASE_ENABLED
   (alc.timers, ADR-0004).
+- Scaling sample (every 10 s): records the queue depth and the number of running workers
+  for the Architecture page's scaling history (alc.db.scaling; kept 24 hours).
 
 Run with `python -m alc.scheduler`.
 """
@@ -47,6 +49,7 @@ AUDIT_RETENTION = timedelta(days=400)
 STATUS_RETENTION = timedelta(days=1)
 LOGIN_ATTEMPT_RETENTION = timedelta(days=1)
 TICK_SECONDS = 10
+SAMPLE_EVERY = 10  # seconds
 
 
 class Scheduler:
@@ -83,6 +86,9 @@ class Scheduler:
         self._timers = None
         self._timers_every = 0.0
         self._next_timers = 0.0
+        self._samples = None
+        self._depth = None
+        self._next_sample = 0.0
 
     def attach_timers(self, timers, every_seconds: float) -> None:
         """alc.timers.Timers: run every `every_seconds`, and at once when nudged."""
@@ -105,6 +111,16 @@ class Scheduler:
         except Exception as exc:
             self._next_timers = now + SWEEP_EVERY  # try again soon
             log.error("timers_failed", error=type(exc).__name__)
+
+    def attach_scaling_samples(self, samples, depth: Callable[[], Awaitable]) -> None:
+        """`samples.record(queue_depth)` every SAMPLE_EVERY; `depth()` gives a QueueDepth
+        or None while the queue is unreachable."""
+        self._samples = samples
+        self._depth = depth
+
+    async def sample(self) -> None:
+        depth = await self._depth()
+        await self._samples.record(depth.total if depth is not None else None)
 
     def attach_directory_refresh(self, refresher, every_seconds: float) -> None:
         self._refresher = refresher
@@ -202,6 +218,12 @@ class Scheduler:
             except Exception as exc:
                 self._next_purge = now + SWEEP_EVERY  # try again soon
                 log.error("retention_failed", error=type(exc).__name__)
+        if self._samples is not None and now >= self._next_sample:
+            self._next_sample = now + SAMPLE_EVERY
+            try:
+                await self.sample()
+            except Exception as exc:
+                log.warning("scaling_sample_failed", error=type(exc).__name__)
         if now >= self._next_sweep:
             self._next_sweep = now + SWEEP_EVERY
             try:
@@ -220,6 +242,7 @@ async def _run() -> None:
     from alc.db.conversations import SqlConversationStore
     from alc.db.directory import SqlLocationDirectory
     from alc.db.repositories import SqlMailStore, SqlMaintenance, SqlStatusStore
+    from alc.db.scaling import SqlScalingSamples
     from alc.db.session import make_engine, make_sessionmaker
     from alc.directory_refresh import DirectoryRefresher
     from alc.domain.timers import TimerPolicy
@@ -248,6 +271,7 @@ async def _run() -> None:
         start_max_age=timedelta(days=settings.conversation_start_max_age_days),
         conversation_max_age_days=settings.conversation_max_age_days,
     )
+    scheduler.attach_scaling_samples(SqlScalingSamples(sessions), queue.depth)
     history = HttpOrderHistory(
         url=settings.snowflake_api_url,
         api_key=settings.snowflake_api_key.get_secret_value(),

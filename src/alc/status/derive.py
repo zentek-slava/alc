@@ -9,9 +9,13 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from alc.queue import QueueDepth
+from alc.runtime import STOPPED, STOPPING
 from alc.status import components as c
 
 HEARTBEAT_FRESH = timedelta(seconds=30)
+# A replica Kubernetes counts but that has not reported yet, while the service is
+# scaling up (some replicas run, or mail waits for a Worker scaled from zero).
+STARTING = "Starting"
 
 
 @dataclass(frozen=True)
@@ -234,11 +238,16 @@ def _instance(inp: StatusInputs, r: StatusRowLike) -> InstanceView:
 
 
 def _instances(
-    inp: StatusInputs, current: Sequence[StatusRowLike], replicas: Replicas | None
+    inp: StatusInputs,
+    current: Sequence[StatusRowLike],
+    replicas: Replicas | None,
+    starting: bool = False,
 ) -> tuple[InstanceView, ...]:
     """One entry per replica: each pod with a fresh heartbeat, then any not-ready ones."""
     running = tuple(_instance(inp, r) for r in sorted(current, key=lambda r: r.instance))
     missing = max(0, replicas.desired - len(running)) if replicas else 0
+    if starting:
+        return running + tuple(InstanceView("", "unknown", STARTING) for _ in range(missing))
     state = "degraded" if running else "offline"
     return running + tuple(InstanceView("", state, "Not ready") for _ in range(missing))
 
@@ -247,13 +256,22 @@ def _service(key: str, inp: StatusInputs) -> ComponentView:
     replicas = (inp.replicas or {}).get(key)
     if not inp.db_ok or inp.now is None:
         return _view(key, "unknown", "Database unreachable", replicas=replicas)
-    rows = [r for r in inp.rows if r.component == key]
-    fresh = _current([r for r in rows if inp.now - r.updated_at < HEARTBEAT_FRESH], replicas)
+    # A replica that exited cleanly (a scale-down) is gone at once; one still handing
+    # back its work keeps its tile as "Stopping" without counting as a running replica.
+    rows = [r for r in inp.rows if r.component == key and r.detail != STOPPED]
+    recent = [r for r in rows if inp.now - r.updated_at < HEARTBEAT_FRESH]
+    stopping = tuple(
+        InstanceView(r.instance, "unknown", STOPPING)
+        for r in sorted(recent, key=lambda r: r.instance)
+        if r.detail == STOPPING
+    )
+    fresh = _current([r for r in recent if r.detail != STOPPING], replicas)
     last_ok = max((r.last_ok_at for r in rows if r.last_ok_at), default=None)
-    instances = _instances(inp, fresh, replicas)
+    waking = key == c.WORKER and inp.queue is not None and inp.queue.total > 0
+    instances = _instances(inp, fresh, replicas, starting=bool(fresh) or waking) + stopping
 
     if fresh:
-        waiting = [i for i in instances if i.name and i.state != "online"]
+        waiting = [i for i in instances if i.name and i.state != "online" and i not in stopping]
         if waiting:
             return _view(
                 key,
@@ -291,6 +309,16 @@ def _service(key: str, inp: StatusInputs) -> ComponentView:
                 replicas=replicas,
             )
         return _view(key, "offline", "Scaled to zero", replicas=replicas)
+
+    if waking and replicas is not None and replicas.desired > 0:
+        return _view(
+            key,
+            "degraded",
+            f"Starting for {inp.queue.total} waiting",
+            replicas=replicas,
+            last_ok_at=last_ok,
+            instances=instances,
+        )
 
     if rows:
         newest = max(r.updated_at for r in rows)

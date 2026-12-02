@@ -72,3 +72,7 @@ class WebServices:
     embeddings: Any = None
     # Language-model cost and the daily limit (alc.llm_usage.CostService); None: hidden.
     costs: Any = None
+    # Burst mail for the scaling proof (alc.db.scaling.SqlBurstMail); None: not available.
+    burst: Any = None
+    # The scaling history for the Architecture page: (window) -> [ScalingSample].
+    scaling_history: Callable[[Any], Awaitable[list]] | None = None

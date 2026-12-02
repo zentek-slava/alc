@@ -114,6 +114,14 @@ capabilities:
   value: {{ .Values.config.salesforceCaseOwnerId | quote }}
 - name: SALESFORCE_ALLOW_NON_SANDBOX
   value: {{ .Values.config.salesforceAllowNonSandbox | quote }}
+- name: BURST_STAND_IN_MIN_SECONDS
+  value: {{ .Values.config.burstStandInMinSeconds | quote }}
+- name: BURST_STAND_IN_MAX_SECONDS
+  value: {{ .Values.config.burstStandInMaxSeconds | quote }}
+- name: WORKER_MIN_REPLICAS
+  value: {{ .Values.worker.minReplicas | quote }}
+- name: WORKER_MAX_REPLICAS
+  value: {{ .Values.worker.maxReplicas | quote }}
 - name: LIVENESS_FILE
   value: {{ .Values.liveness.file | quote }}
 - name: HOME
@@ -180,6 +188,9 @@ spec:
       annotations:
         {{- include "alc.podAnnotations" $ | nindent 8 }}
     spec:
+      {{- with .terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
       serviceAccountName: {{ .serviceAccount | default "alc-app" }}
       automountServiceAccountToken: {{ .automountToken | default false }}
       securityContext:

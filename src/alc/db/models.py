@@ -61,6 +61,7 @@ class InboundMailRow(Base):
             postgresql_where=text("category IS NULL"),
         ),
         Index("ix_inbound_mail_conversation", "conversation_id"),
+        Index("ix_inbound_mail_load_test", "received_at", postgresql_where=text("load_test")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -104,6 +105,11 @@ class InboundMailRow(Base):
     # new one (classified normally) and only links back to that Conversation.
     follows_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL")
+    )
+    # Burst mail from the "Send a burst of test mail" dev tool (also simulated): categorised
+    # by a stand-in, never part of a Conversation (alc.worker, alc.domain.burst).
+    load_test: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
 
@@ -640,3 +646,15 @@ class AppSettingRow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class ScalingSampleRow(Base):
+    """The Architecture page's scaling history: every 10 s the scheduler records the
+    queue depth (None while the queue is unreachable) and how many workers are running.
+    No personal data. Rows older than 24 hours are deleted."""
+
+    __tablename__ = "scaling_sample"
+
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    queue_depth: Mapped[int | None] = mapped_column(Integer)
+    workers: Mapped[int] = mapped_column(Integer, nullable=False)

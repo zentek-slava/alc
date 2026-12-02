@@ -46,6 +46,7 @@ def _to_domain(row: InboundMailRow) -> InboundMail:
         agent_handled_at=row.agent_handled_at,
         simulated=row.simulated,
         follows_conversation_id=row.follows_conversation_id,
+        load_test=row.load_test,
     )
 
 
