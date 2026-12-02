@@ -372,10 +372,17 @@ _WEEKDAYS = {
     "sonnabend": 5,
     "sonntag": 6,
 }
-_WEEKDAY = re.compile(r"\b(" + "|".join(_WEEKDAYS) + r")\b", re.IGNORECASE)
+_WEEKDAY_NAME = "(" + "|".join(_WEEKDAYS) + ")"
+# A weekday, also joined to a time of day ("Montagmorgen"); not "montags" (recurring).
+_WEEKDAY = re.compile(
+    r"\b" + _WEEKDAY_NAME + r"(?:s?(?:morgen|vormittag|mittag|nachmittag|abend))?\b"
+)
 _NUMERIC = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)")
+_NUMERIC_TOKEN = re.compile(r"\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})?")
 _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _CALENDAR_WEEK = re.compile(r"\b(?:kw|kalenderwoche)\s*(\d{1,2})\b")
+_WEEK_OFFSETS = {"diese": 0, "kommende": 1, "nächste": 1, "übernächste": 2}
+_WEEK_PHRASE = re.compile(r"\b(" + "|".join(_WEEK_OFFSETS) + r")[nmrs]?\s+woche\b")
 _NUMBER_WORDS = {
     "ein": 1,
     "eine": 1,
@@ -390,15 +397,38 @@ _NUMBER_WORDS = {
     "acht": 8,
     "neun": 9,
     "zehn": 10,
+    "elf": 11,
+    "zwölf": 12,
+    "vierzehn": 14,
 }
 _SPAN = re.compile(
     r"\bin\s+(\d{1,3}|" + "|".join(_NUMBER_WORDS) + r")\s+(tag|tagen|woche|wochen)\b"
 )
-# "morgen" is tomorrow unless it names a time of day: after "heute" or "am"
-# ("heute morgen", "am Morgen"); after a weekday a weekday or date wins anyway.
-_TOMORROW = re.compile(r"(?<!\bheute )(?<!\bam )\bmorgen\b")
-_DAY_AFTER_TOMORROW = re.compile(r"\bübermorgen\b")
 _TODAY = re.compile(r"\bheute\b")
+_DAY_AFTER_TOMORROW = re.compile(r"\bübermorgen\b")
+_MORGEN = re.compile(r"\bmorgen\b")
+# Right after these words (only spaces between) "morgen" is the morning, not tomorrow:
+# "heute morgen", "am Morgen", "Guten Morgen"; also right after a weekday or a date.
+_MORNING_AFTER = {"heute", "am", "den", "guten", "gute", "einen", "jeden", "vom"}
+# Clock times, which are not dates: anything after "um"/"gegen" ("um 7.12." is a time),
+# anything with "Uhr", and "hh:mm".
+_TIME = re.compile(
+    r"\b(?:um|gegen)\s+\d{1,2}(?:[.:]\d{2})?\.?(?:\s*uhr\b)?"
+    r"|\b(?:(?:ab|bis|von|vor|nach|ca\.)\s*)?\d{1,2}(?:[.:]\d{2})?\s*uhr\b"
+    r"|\b(?:(?:ab|bis|von|vor|nach)\s+)?\d{1,2}:\d{2}\b"
+)
+# Alternatives, ranges, deadlines, recurrences and phrases this resolver does not parse.
+_UNPARSED = re.compile(
+    r"\b(?:oder|bis|zwischen|spätestens|frühestens|ab|vor|nach|jede[nmrs]?|statt|anstatt"
+    r"|außer|ausser|übernächst\w*\b(?!\s+woche))\b"
+)
+_DASH = r"\s*[-\u2013/]\s*"  # hyphen, en dash or slash
+_RANGE = re.compile(
+    r"(?<![\d-])\d{1,2}\.?" + _DASH + r"\d"
+    r"|\b" + _WEEKDAY_NAME + r"\w*" + _DASH + _WEEKDAY_NAME
+)
+_NEGATION = re.compile(r"\b(?:nicht|kein\w*)\b")
+_INSTEAD = re.compile(r"(?P<before>.*?)\bnicht\b.*?\bsondern\b(?P<instead>.*)", re.DOTALL)
 
 # A requested date must lie between the mail's day and this many days after it;
 # anything else is more likely a misreading than a real request, so the agent asks.
@@ -429,9 +459,16 @@ def _numeric(match: re.Match, today: date) -> date | None:
         return None
 
 
+def _iso(match: re.Match) -> date | None:
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+
+
 def _calendar_week(week: int, today: date) -> date | None:
-    """The Monday of ISO week `week` (today if that week has begun), this ISO year or,
-    if it is over, the next."""
+    """The Monday of ISO week `week` in this ISO year or, if that week is over, the
+    next; None if there is no such week."""
     iso_year = today.isocalendar().year
     for year in (iso_year, iso_year + 1):
         try:
@@ -439,59 +476,143 @@ def _calendar_week(week: int, today: date) -> date | None:
         except ValueError:
             continue
         if monday + timedelta(days=6) >= today:
-            return max(monday, today)
+            return monday
     return None
 
 
-def _anchor(lower: str, today: date) -> date:
-    if _DAY_AFTER_TOMORROW.search(lower):
-        return today + timedelta(days=2)
-    if _TOMORROW.search(lower):
-        return today + timedelta(days=1)
-    return today
+def _monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def _relative_days(text: str, today: date) -> set[date]:
+    """The days 'heute', 'morgen' (tomorrow, not the morning) and 'übermorgen' name."""
+    days = set()
+    if _TODAY.search(text):
+        days.add(today)
+    if _DAY_AFTER_TOMORROW.search(text):
+        days.add(today + timedelta(days=2))
+    for match in _MORGEN.finditer(text):
+        before = re.search(r"(\S+)\s+$", text[: match.start()])
+        word = before[1] if before else ""
+        if word in _MORNING_AFTER or _WEEKDAY.fullmatch(word) or _NUMERIC_TOKEN.fullmatch(word):
+            continue
+        days.add(today + timedelta(days=1))
+    return days
+
+
+def _mentions_a_day(text: str, today: date) -> bool:
+    patterns = (_WEEKDAY, _NUMERIC, _ISO, _CALENDAR_WEEK, _WEEK_PHRASE, _SPAN)
+    return any(p.search(text) for p in patterns) or bool(_relative_days(text, today))
+
+
+def _single_date(text: str, today: date) -> date | None:
+    """The one day `text` names; None if it names none or several, or contradicts itself."""
+    candidates = {d for d in (_iso(m) for m in _ISO.finditer(text)) if d}
+    candidates |= {d for d in (_numeric(m, today) for m in _NUMERIC.finditer(text)) if d}
+    weekdays = {_WEEKDAYS[m[1]] for m in _WEEKDAY.finditer(text)}
+    days = _relative_days(text, today)
+    weeks = {
+        (monday, True)
+        for m in _CALENDAR_WEEK.finditer(text)
+        if (monday := _calendar_week(int(m[1]), today))
+    }
+    weeks |= {
+        (_monday(today) + timedelta(weeks=_WEEK_OFFSETS[m[1]]), False)
+        for m in _WEEK_PHRASE.finditer(text)
+    }
+    spans = list(_SPAN.finditer(text))
+    if len(weekdays) > 1 or len(days) > 1 or len(weeks) > 1 or len(spans) > 1:
+        return None
+    weekday = next(iter(weekdays), None)
+    day = next(iter(days), None)
+
+    if weeks:
+        ((monday, calendar_week),) = weeks
+        if spans:
+            return None
+        if weekday is not None:
+            candidates.add(monday + timedelta(days=weekday))
+        elif calendar_week:
+            candidates.add(max(monday, today))
+        else:
+            return None  # "nächste Woche": a week, not a day
+    elif spans:
+        number, unit = spans[0][1], spans[0][2]
+        count = int(number) if number.isdigit() else _NUMBER_WORDS[number]
+        in_weeks = unit.startswith("woche")
+        anchor = day or today
+        if in_weeks and weekday is not None:
+            if anchor != today:
+                return None
+            target = _monday(today + timedelta(weeks=count))
+            candidates.add(target + timedelta(days=weekday))
+        else:
+            candidates.add(anchor + timedelta(days=count * (7 if in_weeks else 1)))
+        day = None
+    if day is not None:
+        candidates.add(day)
+
+    if len(candidates) > 1:
+        return None
+    if not candidates:
+        if weekday is None:
+            return None
+        return today + timedelta(days=(weekday - today.weekday()) % 7 or 7)
+    (result,) = candidates
+    return result if weekday is None or result.weekday() == weekday else None
 
 
 def _resolve(lower: str, today: date) -> date | None:
-    iso = _ISO.search(lower)
-    if iso:
-        try:
-            return date(int(iso[1]), int(iso[2]), int(iso[3]))
-        except ValueError:
+    text = _TIME.sub(" ; ", lower)
+    if _UNPARSED.search(text) or _RANGE.search(text):
+        return None
+    if _NEGATION.search(text):
+        instead = _INSTEAD.fullmatch(text)
+        if (
+            len(_NEGATION.findall(text)) != 1
+            or not instead
+            or _mentions_a_day(instead["before"], today)
+        ):
             return None
-    numeric = _NUMERIC.search(lower)
-    if numeric:
-        return _numeric(numeric, today)
-    week = _CALENDAR_WEEK.search(lower)
-    if week:
-        return _calendar_week(int(week[1]), today)
-    span = _SPAN.search(lower)
-    if span:
-        count = int(span[1]) if span[1].isdigit() else _NUMBER_WORDS[span[1]]
-        days = count * 7 if span[2].startswith("woche") else count
-        return _anchor(lower, today) + timedelta(days=days)
-    weekday = _WEEKDAY.search(lower)
-    if weekday:
-        target = _WEEKDAYS[weekday[1].lower()]
-        ahead = (target - today.weekday()) % 7 or 7
-        return today + timedelta(days=ahead)
-    if _DAY_AFTER_TOMORROW.search(lower) or _TOMORROW.search(lower):
-        return _anchor(lower, today)
-    if _TODAY.search(lower):
-        return today
-    return None
+        text = instead["instead"]
+    return _single_date(text, today)
 
 
 def resolve_german_date(text: str | None, received_at: datetime) -> date | None:
     """Resolve a requested date as a German Sender writes it, against the day the mail
-    was received in Europe/Berlin.
+    was received in Europe/Berlin ("today"). Conservative: it answers only when the text
+    names exactly one day unambiguously and returns None otherwise, so the caller falls
+    back to the model's own (equally bounded) date, or the agent asks.
 
-    Most specific first: an ISO or numeric date ('15.12.', '1.6.2027'), a calendar week
-    ('KW 2': its Monday), a span ('in einer Woche', 'heute in zwei Wochen', 'in 3
-    Tagen'), a weekday ('nächsten Dienstag': the next such day after the received day),
-    then 'übermorgen', 'morgen' and 'heute'. After a weekday or a date, 'morgen' is a
-    time of day ('Montag morgen früh' is Monday). A date before the mail's day or more
-    than MAX_DAYS_AHEAD days after it gives None, as does text with no date: the agent
-    then asks."""
+    Clock times are removed first: anything after "um"/"gegen" ("um 7.12." is a time),
+    anything with "Uhr", and "hh:mm". A number that is no valid date ("31.02.") is
+    ignored; the rest of the text still counts.
+
+    Expressions:
+    - an ISO or numeric date ("2026-12-15", "15.12.26", "15.12."; without a year this
+      year from today on, otherwise next year);
+    - "heute"; "übermorgen"; "morgen" is tomorrow except as the morning, right after
+      "heute", "am", "guten", a weekday or a date ("heute morgen", "Montag morgen",
+      "Guten Morgen");
+    - a weekday alone ("Freitag", "nächsten Freitag", "Montagmorgen"): the next such
+      day after today;
+    - a week with a weekday: "diese/nächste/übernächste Woche <weekday>" (also
+      "<weekday> nächster Woche") is that weekday in the current / next / week-after-next
+      ISO week; "KW n am <weekday>" that weekday in ISO week n (this ISO year, or the
+      next if week n is over); "KW n" alone is its Monday, or today once week n has
+      begun; "nächste Woche" without a weekday is no day;
+    - a span: "in N Tagen" / "in N Wochen" from today, or from "morgen"/"übermorgen"
+      when given ("morgen in einer Woche"); with a weekday, "<weekday> in N Wochen" /
+      "in N Wochen am <weekday>" is that weekday in the ISO week of today + 7N days;
+    - "nicht X, sondern Y": Y alone.
+
+    Several expressions must agree on one day ("Dienstag, den 8.12.", "heute, Montag",
+    "morgen, Donnerstag"), otherwise None ("Dienstag, 9.12." when 9.12. is a
+    Wednesday). None too for alternatives ("oder"), ranges and deadlines ("bis",
+    "zwischen", "ab", "vor", "nach", "spätestens", "frühestens", "10.-12.12.",
+    "KW 50/51"), recurrences ("jeden Montag", "montags"), any other negation ("nicht
+    vor dem 10.12.", "statt"), text with no day, and a day before today or more than
+    MAX_DAYS_AHEAD days after it."""
     if not text:
         return None
     today = berlin_date(received_at)
