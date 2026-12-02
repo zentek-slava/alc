@@ -331,3 +331,25 @@ def test_order_numbers_match_regardless_of_case():
     entries = [entry("900001", last_order_number="En26000009"), entry("900002")]
     entries[1] = entry("900002", last_order_number="En26000077")
     assert choose_service_point(entries, hints).service_point == "900001"
+
+
+def test_mynature_payload_falls_back_to_the_commissioned_disposer():
+    import uuid as _uuid
+
+    from alc.domain.outbound import mynature_payload
+
+    e = entry(
+        performing_disposer_number=None,
+        performing_disposer_name=None,
+        commissioned_disposer_number="E-9",
+        commissioned_disposer_name="Muster Entsorgung",
+    )
+    p = mynature_payload(
+        conversation_id=_uuid.uuid4(),
+        thread_token="ALC-7F3K9Q",
+        service_point=e,
+        action="tauschen",
+        quantity=1,
+        requested_date=date(2026, 12, 4),
+    )
+    assert p["DisposerNumber"] == "E-9" and p["DisposerName"] == "Muster Entsorgung"

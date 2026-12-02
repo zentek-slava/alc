@@ -39,8 +39,9 @@ def mynature_payload(
         "LocationDesc": _location_desc(e),
         "TaskDateFrom": requested_date.isoformat(),
         "TaskDateTo": requested_date.isoformat(),
-        "DisposerNumber": e.performing_disposer_number,
-        "DisposerName": e.performing_disposer_name,
+        # The performing Disposer of the last order, else the commissioned one.
+        "DisposerNumber": e.performing_disposer_number or e.commissioned_disposer_number,
+        "DisposerName": e.performing_disposer_name or e.commissioned_disposer_name,
         "Positions": [
             {
                 "LocationContainerId": e.service_point,

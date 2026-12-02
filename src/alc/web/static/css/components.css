@@ -102,6 +102,8 @@ a { color: var(--zt-blue-700); }
 /* ---- Panel ------------------------------------------------------------- */
 
 .panel { padding: var(--space-5); display: grid; gap: var(--space-4); }
+/* grid items may shrink below their content, so a wide table scrolls inside its panel */
+.panel > * { min-width: 0; }
 .panel__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 .panel__actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
