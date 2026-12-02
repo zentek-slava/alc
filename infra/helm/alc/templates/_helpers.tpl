@@ -102,6 +102,18 @@ capabilities:
   value: {{ .Values.config.directoryRefreshEveryHours | quote }}
 - name: DEV_TOOLS_ENABLED
   value: {{ .Values.config.devToolsEnabled | quote }}
+- name: REMINDER_AFTER_DAYS
+  value: {{ .Values.config.reminderAfterDays | quote }}
+- name: STALL_AFTER_DAYS
+  value: {{ .Values.config.stallAfterDays | quote }}
+- name: TIMER_EVERY_MINUTES
+  value: {{ .Values.config.timerEveryMinutes | quote }}
+- name: SALESFORCE_CASE_RECORD_TYPE_ID
+  value: {{ .Values.config.salesforceCaseRecordTypeId | quote }}
+- name: SALESFORCE_CASE_OWNER_ID
+  value: {{ .Values.config.salesforceCaseOwnerId | quote }}
+- name: SALESFORCE_ALLOW_NON_SANDBOX
+  value: {{ .Values.config.salesforceAllowNonSandbox | quote }}
 - name: LIVENESS_FILE
   value: {{ .Values.liveness.file | quote }}
 - name: HOME

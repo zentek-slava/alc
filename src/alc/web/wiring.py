@@ -42,6 +42,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
         unclassifiable=lambda: mails.count_exhausted(settings.classify_max_attempts),
         directory_stats=SqlLocationDirectory(sessions).stats,
         outbound_counts=conversations.outbound_counts,
+        salesforce_cases=conversations.salesforce_counts,
     )
 
     async def readiness() -> dict[str, bool]:

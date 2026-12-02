@@ -10,7 +10,7 @@
 <header class="glass panel page-head">
   <div>
     <h1>Outbox</h1>
-    <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent.</p>
+    <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent. A Salesforce Case for a Stalled Order Draft is Real only while its switch is on.</p>
   </div>
 </header>
 {% call panel("Outbound Requests", strong=True, id="outbound") %}
@@ -20,7 +20,7 @@
   {% for o in requests %}
   <li class="stack__item">
     <p class="stack__title">{{ target_names.get(o.target.value, o.target.value) }}
-      <span class="muted">· would have been sent · <span class="tabular">{{ o.created_at|local_time }}</span> ·</span>
+      <span class="muted">· {% if o.mode.value == "real" %}sent{% if o.external_id %} as Case <span class="tabular">{{ o.external_id }}</span>{% endif %}{% else %}would have been sent{% endif %} · <span class="tabular">{{ o.created_at|local_time }}</span> ·</span>
       <a href="/conversations/{{ o.conversation_id }}">Conversation {{ o.thread_token }}</a></p>
     {{ payload(o.payload|pretty_json, "Stubbed" if o.mode.value == "stubbed" else "Real") }}
   </li>

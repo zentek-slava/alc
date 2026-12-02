@@ -1,0 +1,226 @@
+"""Salesforce Cases for Stalled Order Drafts (plain httpx, no SDK).
+
+This is the second of the two Real writes ADR-0004 allows. Its guards live here, where
+no caller can go around them:
+
+- The switch SALESFORCE_CASE_ENABLED (off by default) is checked in `create_case`. While
+  it is off nothing is sent: the result is `stubbed` and the caller records the payload
+  as "would have been sent".
+- The adapter can do exactly two things: get a token (OAuth2 client credentials at
+  `{base}/services/oauth2/token`) and create one Case
+  (`POST {base}/services/data/v64.0/sobjects/Case`). No update, no query, no other
+  sObject; every request goes through `_post`, which only knows these two paths.
+- The base URL must be https on a `*.sandbox.my.salesforce.com` host (the owner
+  authorised writes to the sandbox only) unless SALESFORCE_ALLOW_NON_SANDBOX is true.
+  The token response's `instance_url` is ignored: requests go to the checked base URL.
+- The Case payload may only carry the fields in alc.domain.cases.CASE_FIELDS.
+
+Errors carry the HTTP status and Salesforce's error code, never a response body.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+
+from alc.domain.cases import CASE_FIELDS
+from alc.logging import get_logger
+from alc.ports import StatusStore
+from alc.status import components as c
+
+log = get_logger(__name__)
+
+TOKEN_PATH = "/services/oauth2/token"  # noqa: S105 - a URL path, not a secret
+CASE_PATH = "/services/data/v64.0/sobjects/Case"
+ALLOWED_PATHS = (TOKEN_PATH, CASE_PATH)
+SANDBOX_SUFFIX = ".sandbox.my.salesforce.com"
+TIMEOUT_SECONDS = 20.0
+SWITCH_INSTANCE = "switch"  # component_status instance that carries the switch state
+
+
+class SalesforceGuardViolation(Exception):
+    """A request the adapter must never make. Nothing was sent."""
+
+
+@dataclass(frozen=True, slots=True)
+class CaseResult:
+    state: str  # stubbed | created | refused | failed
+    case_id: str | None = None
+    status_code: int | None = None
+    reason: str = ""
+
+    @property
+    def recorded(self) -> bool:
+        """Whether the caller records an Outbound Request (stubbed or created)."""
+        return self.state in ("stubbed", "created")
+
+
+def base_url_refusal(base_url: str, allow_non_sandbox: bool = False) -> str | None:
+    """Why requests to `base_url` are refused, or None."""
+    if not base_url:
+        return "not configured"
+    try:
+        parts = urlsplit(base_url.strip())
+        port = parts.port
+    except ValueError:
+        return "URL invalid"
+    if parts.scheme != "https":
+        return "not https"
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return "URL invalid"
+    if parts.path not in ("", "/") or port not in (None, 443):
+        return "URL invalid"
+    host = (parts.hostname or "").lower()
+    if not host:
+        return "URL invalid"
+    if not allow_non_sandbox and not host.endswith(SANDBOX_SUFFIX):
+        return "not a sandbox"
+    return None
+
+
+def _error_code(response: httpx.Response) -> str:
+    """Salesforce's error code (`errorCode` or OAuth `error`), never its message."""
+    try:
+        data = response.json()
+    except ValueError:
+        return ""
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data = data[0]
+    if not isinstance(data, dict):
+        return ""
+    code = data.get("errorCode") or data.get("error") or ""
+    return code if isinstance(code, str) and code.replace("_", "").isalnum() else ""
+
+
+class SalesforceCaseCreator:
+    def __init__(
+        self,
+        *,
+        enabled: bool,
+        base_url: str,
+        client_id: str,
+        client_secret: str,
+        status: StatusStore,
+        allow_non_sandbox: bool = False,
+        http: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._enabled = bool(enabled)
+        self._base_url = (base_url or "").strip().rstrip("/")
+        self._client_id = client_id or ""
+        self._client_secret = client_secret or ""
+        self._allow_non_sandbox = bool(allow_non_sandbox)
+        self._status = status
+        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(TIMEOUT_SECONDS))
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    def refusal(self) -> str | None:
+        """Why a Case would be refused while the switch is on, or None."""
+        why = base_url_refusal(self._base_url, self._allow_non_sandbox)
+        if why:
+            return why
+        if not self._client_id or not self._client_secret:
+            return "not configured"
+        return None
+
+    async def report_switch(self) -> None:
+        """Tell the Architecture page whether Cases are sent or only recorded."""
+        detail = "Switch on" if self._enabled else "Switch off"
+        await self._status.report(c.SALESFORCE, SWITCH_INSTANCE, "online", detail)
+
+    async def _post(self, path: str, **kwargs) -> httpx.Response:
+        """The adapter's only way out: a POST to one of the two allowed paths."""
+        if path not in ALLOWED_PATHS:
+            raise SalesforceGuardViolation("path not allowed")
+        why = base_url_refusal(self._base_url, self._allow_non_sandbox)
+        if why:
+            raise SalesforceGuardViolation(why)
+        return await self._http.post(self._base_url + path, **kwargs)
+
+    async def _token(self) -> str:
+        response = await self._post(
+            TOKEN_PATH,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self._client_id,
+                "client_secret": self._client_secret,
+            },
+        )
+        if response.status_code != 200:
+            raise _Failed(response.status_code, _error_code(response), "token")
+        try:
+            token = response.json().get("access_token")
+        except (ValueError, AttributeError):
+            token = None
+        if not isinstance(token, str) or not token:
+            raise _Failed(response.status_code, "no access token", "token")
+        return token
+
+    async def create_case(self, payload: dict) -> CaseResult:
+        """Create one Case, or only say that it would have been (switch off)."""
+        unknown = set(payload) - CASE_FIELDS
+        if unknown:
+            raise SalesforceGuardViolation("unexpected Case field")
+        if not self._enabled:
+            log.info("salesforce_case_stubbed")
+            return CaseResult("stubbed")
+        why = self.refusal()
+        if why:
+            await self._status.report(
+                c.SALESFORCE, c.SINGLETON, "degraded", f"Case refused ({why})", ok=False
+            )
+            log.warning("salesforce_case_refused", reason=why)
+            return CaseResult("refused", reason=why)
+        try:
+            token = await self._token()
+            response = await self._post(
+                CASE_PATH, headers={"Authorization": f"Bearer {token}"}, json=payload
+            )
+            if response.status_code != 201:
+                raise _Failed(response.status_code, _error_code(response), "case")
+            try:
+                case_id = response.json().get("id")
+            except (ValueError, AttributeError):
+                case_id = None
+            if not isinstance(case_id, str) or not case_id.isalnum():
+                raise _Failed(response.status_code, "no Case id", "case")
+        except _Failed as exc:
+            why = f"HTTP {exc.status_code}" + (f" {exc.code}" if exc.code else "")
+            # The status line keeps the HTTP code only (phrased on the Architecture
+            # page); Salesforce's error code goes to the log and the result.
+            await self._status.report(
+                c.SALESFORCE,
+                c.SINGLETON,
+                "offline",
+                f"Last Case failed (HTTP {exc.status_code})",
+                ok=False,
+            )
+            log.warning(
+                "salesforce_case_failed", step=exc.step, status_code=exc.status_code, code=exc.code
+            )
+            return CaseResult("failed", status_code=exc.status_code, reason=why)
+        except httpx.HTTPError as exc:
+            why = type(exc).__name__
+            await self._status.report(
+                c.SALESFORCE, c.SINGLETON, "offline", f"Last Case failed ({why})", ok=False
+            )
+            log.warning("salesforce_case_failed", error=why)
+            return CaseResult("failed", reason=why)
+        await self._status.report(c.SALESFORCE, c.SINGLETON, "online", "Last Case created")
+        log.info("salesforce_case_created", status_code=response.status_code)
+        return CaseResult("created", case_id=case_id, status_code=response.status_code)
+
+
+class _Failed(Exception):
+    def __init__(self, status_code: int, code: str, step: str) -> None:
+        super().__init__(f"HTTP {status_code} {code}")
+        self.status_code = status_code
+        self.code = code
+        self.step = step

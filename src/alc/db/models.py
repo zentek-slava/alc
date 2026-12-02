@@ -240,8 +240,9 @@ DRAFT_STATE_CHECK = (
 )
 REPLY_KIND_CHECK = (
     "kind IN ('clarification', 'details', 'confirmation_request', 'confirmed', "
-    "'declined', 'handed_over')"
+    "'declined', 'handed_over', 'reminder')"
 )
+OUTBOUND_TARGET_CHECK = "target IN ('mynature', 'zentek_connect', 'salesforce')"
 
 
 class ConversationRow(Base):
@@ -344,9 +345,7 @@ class AgentReplyRow(Base):
 class OutboundRequestRow(Base):
     __tablename__ = "outbound_request"
     __table_args__ = (
-        CheckConstraint(
-            "target IN ('mynature', 'zentek_connect')", name="ck_outbound_request_target"
-        ),
+        CheckConstraint(OUTBOUND_TARGET_CHECK, name="ck_outbound_request_target"),
         CheckConstraint("mode IN ('stubbed', 'real')", name="ck_outbound_request_mode"),
         Index("ix_outbound_request_created_at", "created_at"),
         Index("ux_outbound_request_draft_target", "order_draft_id", "target", unique=True),
@@ -362,3 +361,5 @@ class OutboundRequestRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # The remote record a Real request created (the Salesforce Case id).
+    external_id: Mapped[str | None] = mapped_column(String(64))

@@ -122,6 +122,14 @@ EXPECTED_SECRETS = {
         "POSTGRES_PASSWORD": False,
         "SNOWFLAKE_API_URL": True,
         "SNOWFLAKE_API_KEY": True,
+        "SENDGRID_API_KEY": True,
+        "MAIL_FROM": True,
+        "MAIL_ALLOWLIST": True,
+        "GRAPH_MAILBOX": True,
+        "SALESFORCE_CASE_ENABLED": True,
+        "SALESFORCE_URL": True,
+        "SALESFORCE_CLIENT_ID": True,
+        "SALESFORCE_CLIENT_SECRET": True,
     },
     "migrate": {"POSTGRES_PASSWORD": False, "ADMIN_USERNAME": False, "ADMIN_PASSWORD": False},
 }
@@ -265,6 +273,10 @@ def test_local_values_switch_dev_tools_on_and_name_the_new_settings(manifests):
     assert env["DEV_TOOLS_ENABLED"] == "true"
     scheduler = {e["name"]: e.get("value") for e in _container(manifests, "scheduler")["env"]}
     assert scheduler["DIRECTORY_REFRESH_MAX_CALLS"] == "300"
+    assert (scheduler["REMINDER_AFTER_DAYS"], scheduler["STALL_AFTER_DAYS"]) == ("3", "7")
+    assert scheduler["TIMER_EVERY_MINUTES"] == "5"
+    # the sandbox-only guard is never relaxed by the chart
+    assert scheduler["SALESFORCE_ALLOW_NON_SANDBOX"] == "false"
 
 
 def test_secret_key_names_are_required_by_terraform_and_listed_in_the_example():
@@ -279,6 +291,10 @@ def test_secret_key_names_are_required_by_terraform_and_listed_in_the_example():
         "SENDGRID_API_KEY",
         "MAIL_FROM",
         "MAIL_ALLOWLIST",
+        "SALESFORCE_CASE_ENABLED",
+        "SALESFORCE_URL",
+        "SALESFORCE_CLIENT_ID",
+        "SALESFORCE_CLIENT_SECRET",
     ):
         assert re.search(rf"^{key}=$", example, re.M), key
         assert f'"{key}"' in terraform, key

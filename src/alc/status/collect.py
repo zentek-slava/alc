@@ -73,6 +73,7 @@ class StatusCollector:
         unclassifiable: Callable[[], Awaitable[int]] | None = None,
         directory_stats: Callable[[], Awaitable] | None = None,
         outbound_counts: Callable[[], Awaitable[dict[str, int]]] | None = None,
+        salesforce_cases: Callable[[], Awaitable[dict[str, int]]] | None = None,
     ) -> None:
         self._status = status
         self._queue = queue
@@ -81,6 +82,7 @@ class StatusCollector:
         self._unclassifiable = unclassifiable
         self._directory_stats = directory_stats
         self._outbound_counts = outbound_counts
+        self._salesforce_cases = salesforce_cases
 
     async def _optional(self, probe, name: str):
         if probe is None:
@@ -111,13 +113,22 @@ class StatusCollector:
             return None
 
     async def collect(self) -> list[ComponentView]:
-        snapshot, depth, replicas, unclassifiable, directory, outbound = await asyncio.gather(
+        (
+            snapshot,
+            depth,
+            replicas,
+            unclassifiable,
+            directory,
+            outbound,
+            cases,
+        ) = await asyncio.gather(
             self._snapshot(),
             self._queue.depth(),
             self._replicas.fetch(),
             self._count_unclassifiable(),
             self._optional(self._directory_stats, "directory_stats"),
             self._optional(self._outbound_counts, "outbound_counts"),
+            self._optional(self._salesforce_cases, "salesforce_cases"),
         )
         now, rows = snapshot if snapshot else (None, [])
         return derive(
@@ -132,5 +143,6 @@ class StatusCollector:
                 directory_entries=directory.entries if directory else None,
                 directory_refreshed_at=directory.last_success_at if directory else None,
                 outbound_counts=outbound,
+                salesforce_cases=cases,
             )
         )

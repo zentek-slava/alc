@@ -9,11 +9,11 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, fields
-from datetime import timedelta
+from dataclasses import dataclass, field, fields
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -41,6 +41,7 @@ from alc.domain.orders import (
     ReplyState,
     new_thread_token,
 )
+from alc.domain.timers import WAITING_STATES
 
 _DRAFT_FIELDS = {f.name for f in fields(OrderDraft)} - {"id", "conversation_id", "state"}
 INBOX_VIEWS = ("all", "needs-person", "waiting", "confirmed")
@@ -85,6 +86,7 @@ def _outbound(row: OutboundRequestRow, conversation_id, token) -> OutboundReques
         mode=OutboundMode(row.mode),
         payload=row.payload,
         created_at=row.created_at,
+        external_id=row.external_id,
     )
 
 
@@ -98,11 +100,26 @@ def _audit(actor: str, action: str, subject_type: str, subject_id, detail: dict)
     )
 
 
+def _event(row: AuditLogRow) -> ConversationEvent:
+    kind = "stalled" if row.action == "draft_state" else row.action
+    return ConversationEvent(row.at, kind, dict(row.detail or {}))
+
+
 @dataclass(frozen=True)
 class InboxRow:
     mail: InboundMail
     draft_state: DraftState | None
     thread_token: str | None
+
+
+@dataclass(frozen=True)
+class ConversationEvent:
+    """Something that happened to a Conversation besides its mails, from the audit log:
+    `stalled` (the Order Draft became Stalled) or `time_skipped` (dev tool)."""
+
+    at: datetime
+    kind: str
+    detail: dict
 
 
 @dataclass(frozen=True)
@@ -112,6 +129,7 @@ class ConversationView:
     mails: list[InboundMail]
     replies: list[AgentReply]
     outbound: list[OutboundRequest]
+    events: list[ConversationEvent] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -335,6 +353,9 @@ class SqlConversationStore:
         target: OutboundTarget,
         mode: OutboundMode,
         payload: dict[str, Any],
+        *,
+        external_id: str | None = None,
+        actor: str = "agent",
     ) -> bool:
         """Record one Outbound Request per Order Draft and target. False if it exists."""
         try:
@@ -345,11 +366,12 @@ class SqlConversationStore:
                     target=target.value,
                     mode=mode.value,
                     payload=payload,
+                    external_id=external_id,
                 )
                 s.add(row)
                 s.add(
                     _audit(
-                        "agent",
+                        actor,
                         "outbound_request",
                         "outbound_request",
                         row.id,
@@ -511,6 +533,25 @@ class SqlConversationStore:
                 .where(OutboundRequestRow.order_draft_id == draft.id)
                 .order_by(OutboundRequestRow.created_at)
             )
+            events = await s.scalars(
+                select(AuditLogRow)
+                .where(
+                    or_(
+                        and_(
+                            AuditLogRow.subject_type == "order_draft",
+                            AuditLogRow.subject_id == str(draft.id),
+                            AuditLogRow.action == "draft_state",
+                            AuditLogRow.detail["to"].astext == DraftState.STALLED.value,
+                        ),
+                        and_(
+                            AuditLogRow.subject_type == "conversation",
+                            AuditLogRow.subject_id == str(conversation_id),
+                            AuditLogRow.action == "time_skipped",
+                        ),
+                    )
+                )
+                .order_by(AuditLogRow.at, AuditLogRow.id)
+            )
             return ConversationView(
                 conversation=_conversation(conversation),
                 draft=_draft(draft),
@@ -519,6 +560,7 @@ class SqlConversationStore:
                 outbound=[
                     _outbound(o, conversation.id, conversation.thread_token) for o in outbound
                 ],
+                events=[_event(e) for e in events],
             )
 
     async def outbound_requests(
@@ -589,6 +631,177 @@ class SqlConversationStore:
             )
             return mail_id
 
+    async def salesforce_counts(self) -> dict[str, int]:
+        """Salesforce Outbound Requests (Cases) by mode: stubbed and real."""
+        async with self._sessions() as s:
+            rows = await s.execute(
+                select(OutboundRequestRow.mode, func.count())
+                .where(OutboundRequestRow.target == OutboundTarget.SALESFORCE.value)
+                .group_by(OutboundRequestRow.mode)
+            )
+            counts = {mode.value: 0 for mode in OutboundMode}
+            counts.update({mode: n for mode, n in rows})
+            return counts
+
+    # --- timers (alc.timers) -------------------------------------------------------------
+
+    async def timer_candidates(self, waiting_before: datetime, limit: int = 200) -> list[uuid.UUID]:
+        """Conversations the timer pass looks at: drafts waiting for the Sender since
+        before `waiting_before`, and Stalled drafts whose Case is not recorded yet."""
+        no_case = ~exists().where(
+            OutboundRequestRow.order_draft_id == OrderDraftRow.id,
+            OutboundRequestRow.target == OutboundTarget.SALESFORCE.value,
+        )
+        stmt = (
+            select(OrderDraftRow.conversation_id)
+            .where(
+                or_(
+                    and_(
+                        OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
+                        OrderDraftRow.awaiting_since <= waiting_before,
+                    ),
+                    and_(OrderDraftRow.state == DraftState.STALLED.value, no_case),
+                )
+            )
+            .order_by(OrderDraftRow.awaiting_since.nulls_last(), OrderDraftRow.updated_at)
+            .limit(limit)
+        )
+        async with self._sessions() as s:
+            return list(await s.scalars(stmt))
+
+    async def waited_on_mail(self, conversation_id: uuid.UUID) -> uuid.UUID | None:
+        """The Inbound Mail the agent last answered (outside reminders): the waiting
+        period belongs to it, and so does its one reminder."""
+        async with self._sessions() as s:
+            return await s.scalar(
+                select(AgentReplyRow.inbound_mail_id)
+                .where(
+                    AgentReplyRow.conversation_id == conversation_id,
+                    AgentReplyRow.inbound_mail_id.is_not(None),
+                    AgentReplyRow.kind != ReplyKind.REMINDER.value,
+                )
+                .order_by(AgentReplyRow.created_at.desc())
+                .limit(1)
+            )
+
+    async def has_unhandled_mail(self, conversation_id: uuid.UUID) -> bool:
+        """Whether a mail in the Conversation still waits for the agent (the Sender has
+        answered; the worker is about to resume the draft)."""
+        async with self._sessions() as s:
+            found = await s.scalar(
+                select(InboundMailRow.id)
+                .where(
+                    InboundMailRow.conversation_id == conversation_id,
+                    InboundMailRow.agent_handled_at.is_(None),
+                )
+                .limit(1)
+            )
+            return found is not None
+
+    async def stall(
+        self, draft_id: uuid.UUID, waiting_before: datetime, actor: str = "scheduler"
+    ) -> DraftState | None:
+        """Set a draft that has waited since before `waiting_before` to Stalled, with its
+        audit row. Returns the Draft State it stalled in, or None if it no longer waits
+        that long (answered meanwhile, or already Stalled)."""
+        async with self._sessions.begin() as s:
+            row = await s.scalar(
+                select(OrderDraftRow)
+                .where(
+                    OrderDraftRow.id == draft_id,
+                    OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
+                    OrderDraftRow.awaiting_since <= waiting_before,
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return None
+            previous = DraftState(row.state)
+            row.state = DraftState.STALLED.value
+            row.awaiting_since = None
+            row.updated_at = func.now()
+            await s.execute(
+                update(ConversationRow)
+                .where(ConversationRow.id == row.conversation_id)
+                .values(last_activity_at=func.now())
+            )
+            s.add(
+                _audit(
+                    actor,
+                    "draft_state",
+                    "order_draft",
+                    draft_id,
+                    {"from": previous.value, "to": DraftState.STALLED.value},
+                )
+            )
+            return previous
+
+    async def stalled_from(self, draft_id: uuid.UUID) -> DraftState | None:
+        """The Draft State a Stalled draft stalled in (from its audit row)."""
+        async with self._sessions() as s:
+            value = await s.scalar(
+                select(AuditLogRow.detail["from"].astext)
+                .where(
+                    AuditLogRow.subject_type == "order_draft",
+                    AuditLogRow.subject_id == str(draft_id),
+                    AuditLogRow.action == "draft_state",
+                    AuditLogRow.detail["to"].astext == DraftState.STALLED.value,
+                )
+                .order_by(AuditLogRow.id.desc())
+                .limit(1)
+            )
+            return DraftState(value) if value else None
+
+    async def outbound_exists(self, draft_id: uuid.UUID, target: OutboundTarget) -> bool:
+        async with self._sessions() as s:
+            found = await s.scalar(
+                select(OutboundRequestRow.id).where(
+                    OutboundRequestRow.order_draft_id == draft_id,
+                    OutboundRequestRow.target == target.value,
+                )
+            )
+            return found is not None
+
+    async def skip_time(self, conversation_id: uuid.UUID, days: int, actor: str) -> str:
+        """Dev tool: move the Conversation's waiting clock `days` into the past (not the
+        system clock). Returns "skipped", "not_waiting" or "not_found"."""
+        async with self._sessions.begin() as s:
+            draft = await s.scalar(
+                select(OrderDraftRow)
+                .where(OrderDraftRow.conversation_id == conversation_id)
+                .with_for_update()
+            )
+            if draft is None:
+                return "not_found"
+            waiting = draft.state in [st.value for st in WAITING_STATES]
+            if not waiting or draft.awaiting_since is None:
+                return "not_waiting"
+            draft.awaiting_since = draft.awaiting_since - timedelta(days=days)
+            s.add(
+                _audit(
+                    actor,
+                    "time_skipped",
+                    "conversation",
+                    conversation_id,
+                    {"order_draft_id": str(draft.id), "days": days, "simulated": True},
+                )
+            )
+            return "skipped"
+
+    async def latest_time_skip(self, within: timedelta = timedelta(hours=1)) -> int:
+        """The id of the newest "Skip time" audit row of the last hour (0 if none): the
+        scheduler runs its timer pass right away when it changes."""
+        async with self._sessions() as s:
+            return (
+                await s.scalar(
+                    select(func.max(AuditLogRow.id)).where(
+                        AuditLogRow.at > func.now() - within,
+                        AuditLogRow.action == "time_skipped",
+                    )
+                )
+                or 0
+            )
+
 
 async def purge_conversations(s, retention_days: int) -> list[str]:
     """Delete Conversations without activity for `retention_days` (their mails, Order
@@ -611,6 +824,7 @@ async def purge_conversations(s, retention_days: int) -> list[str]:
 
 __all__ = [
     "INBOX_VIEWS",
+    "ConversationEvent",
     "ConversationView",
     "InboxRow",
     "SentReplyRow",

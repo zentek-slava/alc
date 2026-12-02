@@ -13,6 +13,10 @@
 - Directory refresh (on start, then every DIRECTORY_REFRESH_EVERY_HOURS; ADR-0005): fills
   the Location directory from order history (alc.directory_refresh). It runs as a
   background task, so a long refresh does not hold up the sweep or the purge.
+- Timers (every TIMER_EVERY_MINUTES, and right after someone used the "Skip time" dev
+  tool): the reminder on day 3 of waiting for the Sender, and on day 7 the Order Draft
+  becomes Stalled with a Salesforce Case behind the switch SALESFORCE_CASE_ENABLED
+  (alc.timers, ADR-0004).
 
 Run with `python -m alc.scheduler`.
 """
@@ -74,6 +78,31 @@ class Scheduler:
         self._refresh_every = 0.0
         self._next_refresh = 0.0
         self._refresh_task: asyncio.Task | None = None
+        self._timers = None
+        self._timers_every = 0.0
+        self._next_timers = 0.0
+
+    def attach_timers(self, timers, every_seconds: float) -> None:
+        """alc.timers.Timers: run every `every_seconds`, and at once when nudged."""
+        self._timers = timers
+        self._timers_every = every_seconds
+
+    async def _run_timers_if_due(self, now: float) -> None:
+        if self._timers is None:
+            return
+        try:
+            nudged = await self._timers.nudged()
+        except Exception as exc:
+            log.warning("timer_nudge_check_failed", error=type(exc).__name__)
+            nudged = False
+        if now < self._next_timers and not nudged:
+            return
+        self._next_timers = now + self._timers_every
+        try:
+            await self._timers.run_once()
+        except Exception as exc:
+            self._next_timers = now + SWEEP_EVERY  # try again soon
+            log.error("timers_failed", error=type(exc).__name__)
 
     def attach_directory_refresh(self, refresher, every_seconds: float) -> None:
         self._refresher = refresher
@@ -172,19 +201,24 @@ class Scheduler:
                 await self.sweep()
             except Exception as exc:
                 log.error("sweep_failed", error=type(exc).__name__)
+        await self._run_timers_if_due(now)
 
 
 async def _run() -> None:
     from alc import liveness
     from alc.adapters.order_history import HttpOrderHistory
+    from alc.adapters.salesforce import SalesforceCaseCreator
+    from alc.adapters.sendgrid import SendGridMailSender
     from alc.config import get_settings
     from alc.db.conversations import SqlConversationStore
     from alc.db.directory import SqlLocationDirectory
     from alc.db.repositories import SqlMailStore, SqlMaintenance, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
     from alc.directory_refresh import DirectoryRefresher
+    from alc.domain.timers import TimerPolicy
     from alc.runtime import instance_name, run_heartbeat, stop_event
     from alc.status.collect import LazyQueue
+    from alc.timers import CaseSettings, Timers
 
     settings = get_settings()
     stop = stop_event()
@@ -195,13 +229,14 @@ async def _run() -> None:
     alive = settings.liveness_file
     liveness.touch(alive)
     heartbeat = asyncio.create_task(run_heartbeat(status, c.SCHEDULER, instance_name(), stop))
+    conversations = SqlConversationStore(sessions)
     scheduler = Scheduler(
         store=SqlMailStore(sessions),
         maintenance=SqlMaintenance(sessions),
         publisher=queue.get,
         max_attempts=settings.classify_max_attempts,
         retention_days=settings.retention_days,
-        conversations=SqlConversationStore(sessions),
+        conversations=conversations,
         agent_max_attempts=settings.agent_max_attempts,
         start_max_age=timedelta(days=settings.conversation_start_max_age_days),
     )
@@ -220,6 +255,35 @@ async def _run() -> None:
         ),
         every_seconds=settings.directory_refresh_every_hours * 3600,
     )
+    # The same mail adapter as the worker's, so the same allowlist guard (ADR-0004).
+    sender = SendGridMailSender(
+        api_key=settings.sendgrid_api_key.get_secret_value(),
+        mail_from=settings.mail_from,
+        allowlist=settings.mail_allowlist,
+        reply_to=settings.graph_mailbox,
+        status=status,
+    )
+    cases = SalesforceCaseCreator(
+        enabled=settings.salesforce_case_enabled,
+        base_url=settings.salesforce_url,
+        client_id=settings.salesforce_client_id,
+        client_secret=settings.salesforce_client_secret.get_secret_value(),
+        allow_non_sandbox=settings.salesforce_allow_non_sandbox,
+        status=status,
+    )
+    scheduler.attach_timers(
+        Timers(
+            store=conversations,
+            sender=sender,
+            cases=cases,
+            policy=TimerPolicy.from_days(settings.reminder_after_days, settings.stall_after_days),
+            case_settings=CaseSettings(
+                record_type_id=settings.salesforce_case_record_type_id,
+                owner_id=settings.salesforce_case_owner_id,
+            ),
+        ),
+        every_seconds=settings.timer_every_minutes * 60,
+    )
     try:
         while not stop.is_set():
             liveness.touch(alive)
@@ -233,6 +297,8 @@ async def _run() -> None:
         await scheduler.stop_background()
         await heartbeat
         await history.aclose()
+        await sender.aclose()
+        await cases.aclose()
         await queue.close()
         await engine.dispose()
         log.info("scheduler_stopped")

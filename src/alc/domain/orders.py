@@ -26,11 +26,16 @@ class DraftState(StrEnum):
     AWAITING_CONFIRMATION = "Awaiting Confirmation"
     CONFIRMED = "Confirmed"
     DECLINED = "Declined"
-    STALLED = "Stalled"  # set by a later slice (no reply for too long)
+    STALLED = "Stalled"  # no answer from the Sender for too long (alc.timers)
     HANDED_TO_HUMAN = "Handed to Human"
 
 
-FINAL_STATES = (DraftState.CONFIRMED, DraftState.DECLINED, DraftState.HANDED_TO_HUMAN)
+FINAL_STATES = (
+    DraftState.CONFIRMED,
+    DraftState.DECLINED,
+    DraftState.HANDED_TO_HUMAN,
+    DraftState.STALLED,
+)
 NEEDS_A_PERSON = (DraftState.HANDED_TO_HUMAN, DraftState.STALLED)
 
 _DRAFT_TONES = {
@@ -58,6 +63,7 @@ class ReplyKind(StrEnum):
     CONFIRMED = "confirmed"
     DECLINED = "declined"
     HANDED_OVER = "handed_over"
+    REMINDER = "reminder"  # sent by the scheduler's timer pass (alc.timers)
 
 
 class ReplyState(StrEnum):
@@ -69,6 +75,7 @@ class ReplyState(StrEnum):
 class OutboundTarget(StrEnum):
     MYNATURE = "mynature"
     ZENTEK_CONNECT = "zentek_connect"
+    SALESFORCE = "salesforce"  # a Case for a Stalled Order Draft (ADR-0004)
 
 
 class OutboundMode(StrEnum):
@@ -79,6 +86,7 @@ class OutboundMode(StrEnum):
 TARGET_NAMES = {
     OutboundTarget.MYNATURE: "MyNature",
     OutboundTarget.ZENTEK_CONNECT: "Zentek Connect",
+    OutboundTarget.SALESFORCE: "Salesforce",
 }
 
 # What the Sender may request, in the order history's own words (AUFTRAGSART).
@@ -174,6 +182,8 @@ class OutboundRequest:
     mode: OutboundMode
     payload: dict
     created_at: datetime
+    # The remote record a Real request created (the Salesforce Case id), else None.
+    external_id: str | None = None
 
 
 # --- what the mails say (Hints) ----------------------------------------------------------

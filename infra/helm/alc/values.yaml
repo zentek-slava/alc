@@ -56,6 +56,18 @@ secretKeys:
     # The Location directory refresh (read-only order history).
     - { name: SNOWFLAKE_API_URL, optional: true }
     - { name: SNOWFLAKE_API_KEY, optional: true }
+    # Timers: reminder Agent Replies through the same SendGrid adapter as the worker's
+    # (its allowlist guard applies); GRAPH_MAILBOX is the Reply-To.
+    - { name: SENDGRID_API_KEY, optional: true }
+    - { name: MAIL_FROM, optional: true }
+    - { name: MAIL_ALLOWLIST, optional: true }
+    - { name: GRAPH_MAILBOX, optional: true }
+    # Timers: a Salesforce Case for a Stalled Order Draft, sent only while the switch is
+    # on and only to a sandbox org (ADR-0004); recorded as Stubbed otherwise.
+    - { name: SALESFORCE_CASE_ENABLED, optional: true }
+    - { name: SALESFORCE_URL, optional: true }
+    - { name: SALESFORCE_CLIENT_ID, optional: true }
+    - { name: SALESFORCE_CLIENT_SECRET, optional: true }
   migrate:
     - { name: ADMIN_USERNAME }
     - { name: ADMIN_PASSWORD }
@@ -89,6 +101,17 @@ config:
   # The "Simulate Sender reply" dev tool on the Conversation page. These are the local
   # cluster's values; the application default is off.
   devToolsEnabled: true
+  # Timers (scheduler): a reminder after reminderAfterDays of waiting for the Sender,
+  # Stalled after stallAfterDays; the timer pass runs every timerEveryMinutes (and right
+  # after "Skip time"). The "Skip time" dev tool follows devToolsEnabled.
+  reminderAfterDays: 3
+  stallAfterDays: 7
+  timerEveryMinutes: 5
+  # Salesforce Case fields (empty: omitted) and the sandbox-only guard's override,
+  # which stays false: the owner authorised writes to the sandbox only.
+  salesforceCaseRecordTypeId: ""
+  salesforceCaseOwnerId: ""
+  salesforceAllowNonSandbox: false
 
 # Exec liveness probe of poller, worker and scheduler: the main loop touches
 # livenessFile every turn; a file older than maxAgeSeconds restarts the container.

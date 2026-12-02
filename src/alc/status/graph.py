@@ -18,6 +18,7 @@ READ = "read"  # reads (blue dots)
 STATUS = "status"  # heartbeats only (no dots)
 LATER = "later"  # not connected yet (dashed, still)
 STUBBED = "stubbed"  # recorded only, never sent (dashed, still)
+WRITE = "write"  # a Real write to a remote system (solid, no dots)
 
 # Edge traffic: whether dots run along it.
 FLOWING = "flowing"  # both ends online
@@ -81,9 +82,16 @@ HEARTBEAT_SHAPE = """upsert component status row
 { component: string, instance: string,
   state: string, detail: string }"""
 
-LATER_SHAPES = {
-    c.SALESFORCE: "Coming in a later step: a Case in the test org for a Stalled Order Draft.",
-}
+LATER_SHAPES: dict[str, str] = {}
+
+SALESFORCE_CASE_SHAPE = """POST /services/data/v64.0/sobjects/Case
+(after an OAuth2 client-credentials token; sandbox only)
+{ Subject: "[ALC TEST] ALC: no answer from Sender …",
+  Description: Draft State, what was asked,
+               Order Draft fields, Conversation id, token,
+  Origin: "Email", Status: "New",
+  SuppliedEmail: Sender address }
+switch off: recorded only, never sent (Stubbed)"""
 
 DIRECTORY_REFRESH_SHAPE = """POST order history (read-only)
 request  { en_number: string (order number prefix + "%") }
@@ -216,6 +224,8 @@ def build_graph(components: Sequence[ComponentView]) -> SystemGraph:
     nodes.extend(schedulers)
     snowflake, sendgrid, mynature, zentek = (add_single(key) for key in EXTERNAL)
     later = [add_single(key) for key in NOT_BUILT]
+    salesforce = add_single(c.SALESFORCE)
+    case_kind = WRITE if views[c.SALESFORCE].switch_on else STUBBED
 
     busy = bool(views[c.NATS].queue_depth)
     edges: list[GraphEdge] = []
@@ -249,5 +259,6 @@ def build_graph(components: Sequence[ComponentView]) -> SystemGraph:
     for s in schedulers:
         edge(s, database, STATUS, "heartbeat", HEARTBEAT_SHAPE)
         edge(s, snowflake, READ, "directory refresh", DIRECTORY_REFRESH_SHAPE)
+        edge(s, salesforce, case_kind, "Case on Stalled", SALESFORCE_CASE_SHAPE)
 
     return SystemGraph(tuple(nodes), tuple(edges))

@@ -59,8 +59,25 @@ class Settings(BaseSettings):
     agent_max_attempts: int = 5
     conversation_start_max_age_days: int = 7
 
-    # Developer tools in the UI (simulate a Sender reply). Off unless set.
+    # Developer tools in the UI (simulate a Sender reply, skip time). Off unless set.
     dev_tools_enabled: bool = False
+
+    # Timers (alc.timers): a reminder after REMINDER_AFTER_DAYS of waiting for the
+    # Sender, Stalled after STALL_AFTER_DAYS; the scheduler's pass every few minutes.
+    reminder_after_days: float = 3
+    stall_after_days: float = 7
+    timer_every_minutes: float = 5
+
+    # A Salesforce Case for every Stalled Order Draft (ADR-0004). Only sent while the
+    # switch is on, and only to a sandbox (`*.sandbox.my.salesforce.com`) unless
+    # SALESFORCE_ALLOW_NON_SANDBOX is set; otherwise recorded as Stubbed.
+    salesforce_case_enabled: bool = False
+    salesforce_url: str = ""
+    salesforce_client_id: str = ""
+    salesforce_client_secret: SecretStr = SecretStr("")
+    salesforce_case_record_type_id: str = ""
+    salesforce_case_owner_id: str = ""
+    salesforce_allow_non_sandbox: bool = False
 
     session_secret: SecretStr = SecretStr("")
     session_cookie_secure: bool = False

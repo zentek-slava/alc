@@ -46,12 +46,15 @@ STAGES = (
     ("Database", (c.POSTGRES,)),
     ("UI", (c.WEB, c.KUBERNETES)),
     ("Background jobs", (c.SCHEDULER,)),
-    ("External systems", (c.SNOWFLAKE, c.SENDGRID, c.MYNATURE, c.ZENTEK_CONNECT)),
-    ("Later", NOT_BUILT),
+    ("External systems", (c.SNOWFLAKE, c.SENDGRID, c.MYNATURE, c.ZENTEK_CONNECT, c.SALESFORCE)),
+    *((("Later", NOT_BUILT),) if NOT_BUILT else ()),
 )
 
 # The top band, left to right: drawn above the Workers, reached by a fan from Worker 1.
+# It starts one slot in, where the first slot was Salesforce's before it moved under
+# the Scheduler (its Case comes from the Scheduler's timer pass).
 TOP_BAND = (*NOT_BUILT, c.MYNATURE, c.ZENTEK_CONNECT, c.SENDGRID)
+TOP_BAND_START = 1 - len(NOT_BUILT)
 
 
 @dataclass(frozen=True)
@@ -167,7 +170,7 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
     pos[c.NATS] = Point(COL[2], main)
     pos[c.POSTGRES] = Point(COL[4], main)
     pos[c.OPENAI] = Point(COL[4], TOP)
-    for i, key in enumerate(TOP_BAND):
+    for i, key in enumerate(TOP_BAND, start=TOP_BAND_START):
         pos[key] = Point(COL[0] + i * 180, TOP)
 
     stack_bottom = main + (tallest - 1) / 2 * PITCH + HALF_H
@@ -180,6 +183,9 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
         pos[node.id] = Point(COL[4], bottom + (len(webs) + i) * PITCH)
     # Order history sits low, between the Workers (lookups) and the Scheduler (refresh).
     pos[c.SNOWFLAKE] = Point(COL[2], bottom)
+    # Salesforce sits under the Scheduler, whose timer pass asks for its Cases.
+    if c.SALESFORCE not in TOP_BAND:
+        pos[c.SALESFORCE] = Point(COL[4], bottom + (len(webs) + len(schedulers)) * PITCH)
     lowest = max(p.y for p in pos.values())
     height = _snap(lowest + HALF_H + 50)
 
@@ -241,6 +247,10 @@ def _place_edge(
         p0, p3 = Point(a.x, a.y - HALF_H), Point(b.x, b.y + HALF_H)
         c1, c2 = Point(a.x, a.y - HALF_H - 60), Point(b.x, b.y + HALF_H + 60)
         label_at = 0.5
+    elif src.component == c.SCHEDULER and dst.component == c.SALESFORCE:
+        # straight down from the Scheduler into the Salesforce tile under it
+        p0, p3 = Point(a.x, a.y + HALF_H), Point(b.x, b.y - HALF_H)
+        c1, c2 = Point(a.x, a.y + HALF_H + 20), Point(b.x, b.y - HALF_H - 20)
     elif src.component == c.POLLER and dst.component == c.POSTGRES:
         # arc under the queue and the worker stack, up into the database's bottom
         p0, p3 = Point(a.x, a.y + HALF_H), Point(b.x - 40, b.y + HALF_H)
