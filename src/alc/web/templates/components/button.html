@@ -1,10 +1,12 @@
-{# button(label, kind="secondary", href=None, type="button", block=False, attrs={})
-   kind: primary | secondary | quiet | danger. Renders <a> when href is given. #}
-{% macro button(label, kind="secondary", href=None, type="button", block=False) -%}
+{# button(label, kind="secondary", href=None, type="button", block=False, icon_name=None)
+   kind: primary | secondary | quiet | danger. Renders <a> when href is given.
+   icon_name: an icon from components/icon.html, shown before the label. #}
+{% from "components/icon.html" import icon %}
+{% macro button(label, kind="secondary", href=None, type="button", block=False, icon_name=None) -%}
 {%- set cls = "button button--" ~ kind ~ (" button--block" if block else "") -%}
 {%- if href -%}
-<a class="{{ cls }}" href="{{ href }}">{{ label }}</a>
+<a class="{{ cls }}" href="{{ href }}">{% if icon_name %}{{ icon(icon_name) }}{% endif %}{{ label }}</a>
 {%- else -%}
-<button class="{{ cls }}" type="{{ type }}">{{ label }}</button>
+<button class="{{ cls }}" type="{{ type }}">{% if icon_name %}{{ icon(icon_name) }}{% endif %}{{ label }}</button>
 {%- endif -%}
 {%- endmacro %}

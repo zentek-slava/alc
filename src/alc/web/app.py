@@ -64,6 +64,26 @@ def _local_time(value: datetime | None) -> str:
     return value.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M")
 
 
+def _relative_time(value: datetime | None, now: datetime | None = None) -> str:
+    """'4 min ago', 'Yesterday', … for the Inbox; the exact time is always shown with it."""
+    if value is None:
+        return ""
+    now = now or datetime.now(BERLIN)
+    seconds = (now - value).total_seconds()
+    if seconds < 60:
+        return "Just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    days = (now.astimezone(BERLIN).date() - value.astimezone(BERLIN).date()).days
+    if days <= 1:
+        return "Yesterday"
+    if days < 7:
+        return f"{days} days ago"
+    return value.astimezone(BERLIN).strftime("%d.%m.%Y")
+
+
 def _percent(value: float | None) -> str:
     if value is None:
         return ""
@@ -90,6 +110,7 @@ def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     env = templates.env
     env.filters["local_time"] = _local_time
+    env.filters["relative_time"] = _relative_time
     env.filters["percent"] = _percent
     env.globals["category_tone"] = category_tone
     return templates

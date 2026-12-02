@@ -41,31 +41,52 @@
   --zt-blue-50: #e8f1fa;
   --zt-green-800: #006a2f;
   --zt-red-700: #a83232;
-  --tint-green: rgba(61, 164, 52, 0.16);
-  --tint-blue: rgba(0, 78, 145, 0.12);
-  --tint-amber: rgba(238, 168, 92, 0.26);
-  --tint-red: rgba(214, 69, 69, 0.16);
-  --tint-neutral: rgba(91, 100, 112, 0.12);
-  --tint-hover: rgba(83, 171, 122, 0.12);
-  --line-soft: rgba(0, 78, 145, 0.12);
+  --zt-amber-800: #8a4b08; /* amber dark enough for text (status words, low confidence) */
+  --tint-green: rgba(61, 164, 52, 0.14);
+  --tint-blue: rgba(0, 78, 145, 0.1);
+  --tint-amber: rgba(238, 168, 92, 0.24);
+  --tint-red: rgba(214, 69, 69, 0.13);
+  --tint-neutral: rgba(91, 100, 112, 0.11);
+  --tint-hover: rgba(0, 78, 145, 0.045);
+  --tint-active: rgba(0, 130, 57, 0.1);
+  --line-soft: rgba(0, 78, 145, 0.1);
+  --line-strong: rgba(0, 78, 145, 0.2);
   --line-arrow: rgba(0, 78, 145, 0.45);
-  --overlay-toast: rgba(255, 255, 255, 0.92);
+  --overlay-toast: rgba(255, 255, 255, 0.94);
 
   /* Glass */
-  --glass-bg: rgba(255, 255, 255, 0.58);
-  --glass-bg-strong: rgba(255, 255, 255, 0.78);
+  --glass-bg: rgba(255, 255, 255, 0.56);
+  --glass-bg-strong: rgba(255, 255, 255, 0.8);
+  --glass-bg-solid: #fbfcfd; /* reduced transparency, forced contrast */
   /* On the calm backdrop a white rim alone disappears; a faint blue hairline and a
      short contact shadow keep panels reading as glass rather than as a white sheet. */
-  --glass-border: 1px solid rgba(255, 255, 255, 0.85);
-  --glass-blur: blur(22px) saturate(160%);
-  --glass-shadow: 0 0 0 1px rgba(0, 78, 145, 0.07), 0 1px 3px rgba(0, 78, 145, 0.08),
-    0 12px 36px rgba(0, 78, 145, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 45%);
+  --glass-border: 1px solid rgba(255, 255, 255, 0.9);
+  --glass-blur: blur(24px) saturate(165%);
+  --glass-shadow: 0 0 0 1px rgba(0, 78, 145, 0.06), 0 1px 2px rgba(0, 78, 145, 0.06),
+    0 10px 32px -6px rgba(0, 78, 145, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0.08) 38%, rgba(255, 255, 255, 0) 60%);
+  /* The rim: light catches the top-left edge and fades towards the bottom right. */
+  --glass-rim: linear-gradient(140deg, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.35) 34%, rgba(61, 143, 209, 0.16) 72%, rgba(83, 171, 122, 0.22) 100%);
+
+  /* Elevation — three levels, all the same blue-tinted light */
+  --elev-1: 0 0 0 1px rgba(0, 78, 145, 0.07), 0 1px 2px rgba(0, 78, 145, 0.07), 0 3px 10px -2px rgba(0, 78, 145, 0.1);
+  --elev-2: var(--glass-shadow);
+  --elev-3: 0 0 0 1px rgba(0, 78, 145, 0.08), 0 4px 10px -2px rgba(0, 78, 145, 0.1), 0 18px 44px -8px rgba(0, 78, 145, 0.24);
+  --elev-inset: inset 0 1px 2px rgba(0, 78, 145, 0.07);
+
+  /* Surfaces that sit on glass */
+  --surface-sheet: rgba(255, 255, 255, 0.92); /* inputs, the mail body, payloads */
+  --surface-sticky: rgba(250, 252, 253, 0.96); /* sticky table header */
+  --surface-sticky-blur: blur(10px);
+  --surface-well: rgba(0, 78, 145, 0.035); /* recessed areas: the graph canvas, meters */
 
   /* Buttons */
   --button-primary-bg: linear-gradient(180deg, var(--zt-green-500) 0%, var(--zt-green-700) 100%);
-  --button-primary-shadow: 0 6px 18px rgba(0, 130, 57, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  --button-primary-bg-hover: linear-gradient(180deg, var(--zt-green-700) 0%, var(--zt-green-800) 100%);
+  --button-primary-shadow: 0 1px 2px rgba(0, 106, 47, 0.3), 0 6px 16px -4px rgba(0, 130, 57, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4);
   --button-danger-bg: linear-gradient(180deg, var(--zt-red-500) 0%, var(--zt-red-700) 100%);
+  --brand-mark-bg: linear-gradient(150deg, var(--zt-green-500) 0%, var(--zt-green-700) 55%, var(--zt-blue-700) 140%);
+  --brand-mark-shadow: 0 1px 2px rgba(0, 106, 47, 0.3), 0 6px 14px -4px rgba(0, 130, 57, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 
   /* Backdrop — calm: a cool near-white base with two faint, still colour fields */
   --backdrop-base-from: #f4f7f9;
@@ -76,23 +97,34 @@
   --backdrop-field-b-opacity: 0.12; /* blue-400, bottom right */
 
   /* System graph */
-  --graph-edge: rgba(61, 143, 209, 0.35); /* blue-400 at 35 % */
-  --graph-edge-later: rgba(91, 100, 112, 0.35);
-  --graph-arrow: rgba(61, 143, 209, 0.6);
+  --graph-edge: rgba(61, 143, 209, 0.5); /* reads: blue-400 at 50 % */
+  --graph-edge-mail: rgba(83, 171, 122, 0.7); /* mail moving forward: green-400 at 70 % */
+  --graph-edge-later: rgba(91, 100, 112, 0.38);
+  --graph-arrow: rgba(61, 143, 209, 0.9);
+  --graph-arrow-mail: var(--zt-green-400);
+  --graph-arrow-later: rgba(91, 100, 112, 0.6);
   --graph-dot-mail: var(--zt-green-500);
   --graph-dot-read: var(--zt-blue-400);
-  --graph-dot-r: 4px;
-  --graph-edge-width: 1.5px;
-  --graph-dash: 5 5;
-  --graph-node-shadow: 0 1px 2px rgba(0, 78, 145, 0.08), 0 4px 14px rgba(0, 78, 145, 0.1);
-  --graph-label-bg: rgba(255, 255, 255, 0.92);
-  --graph-pop-shadow: 0 12px 32px rgba(0, 78, 145, 0.2);
+  --graph-dot-r: 3.5px;
+  --graph-dot-glow: drop-shadow(0 0 3px rgba(255, 255, 255, 0.95));
+  --graph-edge-width: 1.75px;
+  --graph-dash: 2 6;
+  --graph-zone-fill: rgba(0, 78, 145, 0.028);
+  --graph-zone-stroke: rgba(0, 78, 145, 0.1);
+  --graph-zone-radius: 16px;
+  --graph-grid: radial-gradient(circle, rgba(0, 78, 145, 0.13) 1px, rgba(0, 78, 145, 0) 1.5px);
+  --graph-node-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 251, 253, 0.94) 100%);
+  --graph-node-shadow: var(--elev-1);
+  --graph-node-shadow-hover: var(--elev-3);
+  --graph-label-bg: rgba(255, 255, 255, 0.96);
+  --graph-pop-shadow: var(--elev-3);
   --graph-pop-width: 460px;
   --graph-pop-bg: var(--zt-white);
 
   /* Shape */
-  --radius-lg: 24px;
-  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-md: 12px;
+  --radius-sm: 8px;
   --radius-pill: 999px;
 
   /* Spacing */
@@ -108,26 +140,34 @@
   --font-heading: "Montserrat", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   --font-body: "Roboto", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --text-2xs: 12px;
   --text-xs: 13px;
   --text-sm: 15px;
   --text-md: 17px;
-  --text-lg: 22px;
-  --text-xl: 30px;
+  --text-lg: 19px;
+  --text-xl: 26px;
   --line-height: 1.55;
+  --line-height-tight: 1.25;
+  --tracking-heading: -0.012em;
+  --measure: 88ch; /* longest comfortable line of running text */
 
   /* Layout */
-  --rail-width: 232px;
+  --rail-width: 224px;
   --content-max: none;
   --target-min: 40px;
-  --row-height: 52px;
-  --dot-size: 10px;
+  --row-height: 56px;
+  --dot-size: 8px;
+  --icon-size: 18px;
+  --mark-size: 36px;
   --focus-ring: 2px solid var(--zt-blue-400);
   --focus-offset: 2px;
+  --focus-halo: 0 0 0 4px rgba(61, 143, 209, 0.22);
 
   /* Motion */
-  --pulse-rest: 0 0 0 0 var(--tint-green);
-  --pulse-peak: 0 0 0 6px var(--tint-green);
+  --pulse-rest: 0 0 0 0 rgba(61, 164, 52, 0.35);
+  --pulse-peak: 0 0 0 5px rgba(61, 164, 52, 0);
   --ease: cubic-bezier(.2, .8, .2, 1);
   --duration: 200ms;
+  --duration-fast: 150ms;
   --toast-life: 4s;
 }

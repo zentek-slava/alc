@@ -15,17 +15,34 @@ from alc.status import components as c
 from alc.status.derive import NOT_BUILT
 from alc.status.graph import BUSY, FLOWING, GraphEdge, GraphNode, SystemGraph
 
-WIDTH = 1220
+WIDTH = 1310
 GRID = 10
 NODE_W = 150
 HALF_W = NODE_W // 2
-HALF_H = 40  # nominal; tiles size to their content and edges end underneath them
+HALF_H = 50  # tiles are at least this tall (min-height in the stylesheet); edges end at their rim
 PITCH = 130  # vertical distance between stacked replicas
 
-COL = (80, 320, 560, 800, 1040)
-TOP = 70  # centre line of the top band (externals, OpenAI)
-BRACKET_X = 1180  # control x of the brackets on the right of the database
-LABEL_RIGHT_X = 1170
+# Column centres. The gaps between the tiles are sized for what they carry: one label
+# before the Poller and the Queue, a label per replica around the Workers.
+COL = (90, 350, 590, 850, 1130)
+TOP = 110  # centre line of the top band (externals, OpenAI)
+# Edges that repeat per replica run along rails: a short stub beside the replica carries
+# that copy's label, then the line joins a vertical rail shared with the other copies. So
+# every replica's labels sit beside that replica, however many replicas there are.
+# A Worker has two stubs on its right (to the language model and to the database) and one
+# on its left (from the queue); the Web and Scheduler tiles have one on their right.
+STUB = 30  # a Worker's outgoing stubs leave this far above and below its centre line
+IN_LABEL_X = COL[3] - HALF_W - 45
+RAIL_IN_X = COL[2] + HALF_W + 15
+OUT_LABEL_X = COL[3] + HALF_W + 45
+RAIL_DB_X = COL[4] - HALF_W - 30
+RAIL_MODEL_X = COL[4] - HALF_W - 18
+LABEL_RIGHT_X = COL[4] + HALF_W + 45
+RAIL_RIGHT_X = WIDTH - 20
+RAIL_R = 12  # corner radius where a stub turns into its rail
+DB_ENTRY = 12  # the database rail enters the database this far below its centre line
+ZONE_PAD = 15  # a zone's rim keeps this far from the tiles it groups
+ZONE_HEAD = 50  # room for the zone's caption above its tiles
 POPOVER_ROOM = 280  # labels closer than this to the bottom open their popover upwards
 
 # Every edge has its own label. Labels are placed greedily on their own curve: the
@@ -110,12 +127,29 @@ class Stage:
 
 
 @dataclass(frozen=True)
+class Zone:
+    """A quiet captioned region behind a group of tiles (drawn in the edge layer)."""
+
+    title: str
+    x: int
+    y: int
+    width: int
+    height: int
+
+    @property
+    def caption_position(self) -> str:
+        """Where the caption starts: just inside the top-left corner."""
+        return f"gx-{(self.x + ZONE_PAD) // GRID} gy-{(self.y + ZONE_PAD + 5) // GRID}"
+
+
+@dataclass(frozen=True)
 class GraphLayout:
     width: int
     height: int
     stages: tuple[Stage, ...]
     edges: tuple[PlacedEdge, ...]
     key: str  # changes whenever the edge layer would render differently
+    zones: tuple[Zone, ...] = ()
 
     @property
     def nodes(self) -> tuple[PlacedNode, ...]:
@@ -164,11 +198,11 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
     pos[c.POSTGRES] = Point(COL[4], main)
     pos[c.OPENAI] = Point(COL[4], TOP)
     for i, key in enumerate(NOT_BUILT):
-        pos[key] = Point(COL[0] + i * 180, TOP)
+        pos[key] = Point(_snap(COL[0] + i * (COL[3] - COL[0]) / (len(NOT_BUILT) - 1)), TOP)
 
     stack_bottom = main + (tallest - 1) / 2 * PITCH + HALF_H
     arc_low = stack_bottom + 50  # the Poller → Database arc runs under the stacks
-    bottom = _snap(arc_low + 90)
+    bottom = _snap(arc_low + 120)
     for i, node in enumerate(webs):
         pos[node.id] = Point(COL[4], bottom + i * PITCH)
     pos[c.KUBERNETES] = Point(COL[3], _snap(bottom + (len(webs) - 1) / 2 * PITCH))
@@ -182,7 +216,7 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
     edges = tuple(
         replace(placed_edge, opens_up=placed_edge.label_y > height - POPOVER_ROOM)
         for placed_edge in _place_labels(
-            [_place_edge(e, graph, pos, main, arc_low) for e in graph.edges], pos
+            [_place_edge(e, graph, pos, arc_low) for e in graph.edges], pos
         )
     )
     stages = tuple(
@@ -198,7 +232,25 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
             )
         ).encode()
     ).hexdigest()[:16]
-    return GraphLayout(WIDTH, height, stages, edges, key)
+    return GraphLayout(WIDTH, height, stages, edges, key, _zones(graph, pos))
+
+
+def _zone(title: str, points: list[Point], right: float | None = None) -> Zone:
+    x = min(p.x for p in points) - HALF_W - ZONE_PAD
+    y = min(p.y for p in points) - HALF_H - ZONE_HEAD
+    far = right if right is not None else max(p.x for p in points) + HALF_W + ZONE_PAD
+    low = max(p.y for p in points) + HALF_H + ZONE_PAD
+    return Zone(title, int(x), int(y), int(far - x), int(low - y))
+
+
+def _zones(graph: SystemGraph, pos: dict[str, Point]) -> tuple[Zone, ...]:
+    later = [pos[key] for key in NOT_BUILT]
+    serving = [pos[n.id] for n in graph.nodes if n.component in (c.WEB, c.KUBERNETES, c.SCHEDULER)]
+    return (
+        _zone("Connected in a later step", later),
+        # reaches the right rim so the brackets up to the database start inside it
+        _zone("Interface and background jobs", serving, right=WIDTH - 5),
+    )
 
 
 def _clear(p: Point, taken: list[Point], tiles: list[Point]) -> bool:
@@ -222,18 +274,50 @@ def _place_labels(
     return out
 
 
+def _rail(p0: Point, rail_x: float, p3: Point) -> str | None:
+    """Out along a stub, along the rail at `rail_x`, then into the target at `p3`.
+
+    None when the stub is so close to the target's height that a plain curve is tidier.
+    """
+    if abs(p3.y - p0.y) < 2 * RAIL_R:
+        return None
+    turn = RAIL_R if p3.y > p0.y else -RAIL_R
+    out = RAIL_R if p3.x > rail_x else -RAIL_R  # a rail right of its target turns back
+    return (
+        f"M {p0.x:g} {p0.y:g} H {rail_x - RAIL_R:g} "
+        f"Q {rail_x:g} {p0.y:g}, {rail_x:g} {p0.y + turn:g} V {p3.y - turn:g} "
+        f"Q {rail_x:g} {p3.y:g}, {rail_x + out:g} {p3.y:g} L {p3.x:g} {p3.y:g}"
+    )
+
+
 def _place_edge(
-    edge: GraphEdge, graph: SystemGraph, pos: dict[str, Point], main: int, arc_low: float
+    edge: GraphEdge, graph: SystemGraph, pos: dict[str, Point], arc_low: float
 ) -> tuple[PlacedEdge, list[Point]]:
     a, b = pos[edge.source], pos[edge.target]
     src, dst = graph.node(edge.source), graph.node(edge.target)
     label_at = 0.5
     label_dy = 0.0
+    rail: str | None = None
+    fixed_label: Point | None = None
 
-    if dst.component in NOT_BUILT:
+    if src.component == c.WORKER and dst.component in (c.OPENAI, c.POSTGRES):
+        to_model = dst.component == c.OPENAI
+        p0 = Point(a.x + HALF_W, a.y + (-STUB if to_model else STUB))
+        p3 = Point(b.x - HALF_W, b.y if to_model else b.y + DB_ENTRY)
+        mid = (p0.x + p3.x) / 2
+        c1, c2 = Point(mid, p0.y), Point(mid, p3.y)
+        rail = _rail(p0, RAIL_MODEL_X if to_model else RAIL_DB_X, p3)
+        fixed_label = Point(OUT_LABEL_X, p0.y)
+    elif src.component == c.NATS and dst.component == c.WORKER:
+        p0, p3 = Point(a.x + HALF_W, a.y), Point(b.x - HALF_W, b.y)
+        mid = (p0.x + p3.x) / 2
+        c1, c2 = Point(mid, p0.y), Point(mid, p3.y)
+        rail = _rail(p0, RAIL_IN_X, p3)
+        fixed_label = Point(IN_LABEL_X, p3.y)
+    elif dst.component in NOT_BUILT:
         # fan from the top of the first Worker up to the externals
-        p0, p3 = Point(a.x, a.y - HALF_H), Point(b.x, b.y + HALF_H)
-        c1, c2 = Point(a.x, a.y - HALF_H - 60), Point(b.x, b.y + HALF_H + 60)
+        p0, p3 = Point(a.x, a.y - HALF_H), Point(b.x, b.y + HALF_H + 4)
+        c1, c2 = Point(a.x, a.y - HALF_H - 60), Point(b.x, b.y + HALF_H + 64)
         label_at = 0.72
     elif src.component == c.POLLER and dst.component == c.POSTGRES:
         # arc under the queue and the worker stack, up into the database's bottom
@@ -241,21 +325,18 @@ def _place_edge(
         depth = (arc_low - p0.y) / 0.75
         c1, c2 = Point(p0.x, p0.y + depth), Point(p3.x, p3.y + depth)
     elif dst.component == c.POSTGRES and src.component in (c.WEB, c.SCHEDULER):
-        # bracket on the right of the database
-        p0, p3 = Point(a.x + HALF_W, a.y), Point(b.x + HALF_W, b.y + 12)
-        c1, c2 = Point(BRACKET_X, p0.y), Point(BRACKET_X, p3.y)
+        # a rail on the right, up into the database's right side
+        p0, p3 = Point(a.x + HALF_W, a.y), Point(b.x + HALF_W, b.y + DB_ENTRY)
+        c1, c2 = Point(RAIL_RIGHT_X, p0.y), Point(RAIL_RIGHT_X, p3.y)
+        rail = _rail(p0, RAIL_RIGHT_X, p3)
+        fixed_label = Point(LABEL_RIGHT_X, p0.y)
     elif dst.component == c.KUBERNETES:
         p0, p3 = Point(a.x - HALF_W, a.y), Point(b.x + HALF_W, b.y)
         mid = (p0.x + p3.x) / 2
         c1, c2 = Point(mid, p0.y), Point(mid, p3.y)
-    elif dst.component == c.OPENAI:
-        p0, p3 = Point(a.x + HALF_W, a.y - 12), Point(b.x - HALF_W, b.y)
-        mid = (p0.x + p3.x) / 2
-        c1, c2 = Point(mid, p0.y), Point(mid, p3.y)
     else:
         # left to right, side to side
-        dy = 12 if (src.component, dst.component) == (c.WORKER, c.POSTGRES) else 0
-        p0, p3 = Point(a.x + HALF_W, a.y + dy), Point(b.x - HALF_W, b.y)
+        p0, p3 = Point(a.x + HALF_W, a.y), Point(b.x - HALF_W, b.y)
         mid = (p0.x + p3.x) / 2
         c1, c2 = Point(mid, p0.y), Point(mid, p3.y)
         if a.y == b.y:
@@ -270,16 +351,10 @@ def _place_edge(
         and graph.node(e.target).component == dst.component
     )
     shared = copies == 1
-    if shared and src.component == c.WORKER and dst.component == c.POSTGRES:
-        label = Point((p0.x + p3.x) / 2, main)
-    elif shared and src.component == c.NATS:
-        label = Point((p0.x + p3.x) / 2, main)
+    if fixed_label is not None:
+        label = fixed_label
     elif shared and dst.component == c.KUBERNETES:
         label = Point((p0.x + p3.x) / 2, pos[c.KUBERNETES].y)
-    elif dst.component == c.POSTGRES and src.component == c.WEB:
-        label = Point(LABEL_RIGHT_X, (p3.y + p0.y) / 2)
-    elif dst.component == c.POSTGRES and src.component == c.SCHEDULER:
-        label = Point(LABEL_RIGHT_X, p0.y)
     else:
         label = _bezier(p0, c1, c2, p3, label_at)
         label = Point(label.x, label.y + (label_dy if shared else 0))
@@ -295,7 +370,7 @@ def _place_edge(
     return (
         PlacedEdge(
             edge,
-            _path(p0, c1, c2, p3),
+            rail or _path(p0, c1, c2, p3),
             _snap(label.x),
             _snap(label.y),
             src.name,

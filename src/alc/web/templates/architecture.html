@@ -17,17 +17,18 @@
   <section class="glass panel graph" aria-labelledby="graph-title">
     <div class="panel__head">
       <h2 id="graph-title">How an Inbound Mail flows through ALC</h2>
-      <ul class="graph__legend" aria-label="Legend">
-        <li><span class="legend-dot legend-dot--mail" aria-hidden="true"></span>Mail moving forward</li>
-        <li><span class="legend-dot legend-dot--read" aria-hidden="true"></span>Reads</li>
-        <li><span class="legend-line" aria-hidden="true"></span>Dashed: offline or not connected yet</li>
-      </ul>
+      <p class="muted graph__hint">One tile per running replica. Hover or focus a label to see the shape of what travels along that line.</p>
     </div>
-    <p class="muted graph__hint">One tile per running replica. Hover or focus a label to see the shape of what travels along that line.</p>
-    <div class="graph__scroll">
+    <div class="graph__scroll" tabindex="0" role="group" aria-labelledby="graph-title">
       <div class="graph__canvas">
         {% with oob = False %}{% include "_graph_edges.html" %}{% endwith %}
         {% include "_graph_nodes.html" %}
+        <ul class="graph__legend" aria-label="Legend">
+          <li><span class="legend-dot legend-dot--mail" aria-hidden="true"></span>Mail moving forward</li>
+          <li><span class="legend-dot legend-dot--read" aria-hidden="true"></span>Reads</li>
+          <li><span class="legend-line legend-line--solid" aria-hidden="true"></span>Heartbeats</li>
+          <li><span class="legend-line" aria-hidden="true"></span>Dashed: offline or not connected yet</li>
+        </ul>
       </div>
     </div>
   </section>
@@ -36,8 +37,10 @@
     <h2 id="roles-title">What each component does</h2>
     <dl class="roles">
       {%- for name, description in roles %}
-      <dt>{{ name }}</dt>
-      <dd>{{ description }}</dd>
+      <div class="roles__item">
+        <dt>{{ name }}</dt>
+        <dd>{{ description }}</dd>
+      </div>
       {%- endfor %}
     </dl>
   </section>

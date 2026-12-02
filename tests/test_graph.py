@@ -8,7 +8,7 @@ from alc.db.repositories import StatusRow
 from alc.queue import QueueDepth
 from alc.status.derive import Replicas, StatusInputs, derive
 from alc.status.graph import BUSY, FLOWING, LATER, OFF, build_graph
-from alc.web.graph_layout import HALF_H, LABEL_H, LABEL_W, NODE_W, WIDTH, layout_graph
+from alc.web.graph_layout import HALF_H, LABEL_H, LABEL_W, NODE_W, PITCH, WIDTH, layout_graph
 
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 CSS = Path(__file__).parents[1] / "src/alc/web/static/css/components.css"
@@ -195,3 +195,54 @@ def test_tiles_are_capped_at_the_desired_replicas():
     extra = [hb("worker", "alc-worker-6f-replaced", age_s=25)]
     graph = build_graph(views(workers=2, extra=extra))
     assert [n.name for n in graph.of("worker")] == ["Worker 1", "Worker 2"]
+
+
+def test_each_replica_carries_its_own_labels_beside_it():
+    """Queue → Worker, Worker → OpenAI and Worker → PostgreSQL labels sit in the gap next
+    to their own Worker, at that Worker's height, however many replicas there are."""
+    for workers in (1, 2, 3, 6):
+        laid = layout_graph(build_graph(views(workers=workers)))
+        placed = {n.node.id: n for n in laid.nodes}
+        labels = {e.edge.id: e for e in laid.edges}
+        for node in (n for n in laid.nodes if n.node.component == "worker"):
+            wid = node.node.id
+            into = labels[f"nats--{wid}"]
+            model = labels[f"{wid}--openai"]
+            store = labels[f"{wid}--postgres"]
+            assert into.label_y == node.y
+            assert placed["nats"].x + NODE_W / 2 < into.label_x < node.x - NODE_W / 2
+            for out in (model, store):
+                assert abs(out.label_y - node.y) < PITCH / 2
+                assert node.x + NODE_W / 2 < out.label_x < placed["postgres"].x - NODE_W / 2
+            assert model.label_y < node.y < store.label_y
+
+
+def test_edges_end_at_the_rim_of_their_target_tile():
+    laid = layout_graph(build_graph(views(workers=3, webs=2)))
+    placed = {n.node.id: n for n in laid.nodes}
+    for e in laid.edges:
+        target = placed[e.edge.target]
+        end_x, end_y = (float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", e.d)[-2:])
+        on_side = abs(abs(end_x - target.x) - NODE_W / 2) < 1 and abs(end_y - target.y) <= HALF_H
+        on_top_or_bottom = (
+            abs(end_x - target.x) <= NODE_W / 2 and HALF_H <= abs(end_y - target.y) < HALF_H + 10
+        )
+        assert on_side or on_top_or_bottom, (e.edge.id, e.d)
+
+
+def test_zones_stay_on_the_canvas_and_hold_their_tiles():
+    for workers in (0, 2, 6):
+        for webs in (1, 3):
+            laid = layout_graph(build_graph(views(workers=workers, webs=webs)))
+            later, serving = laid.zones
+            assert later.title == "Connected in a later step"
+            for zone in laid.zones:
+                assert 0 <= zone.x and zone.x + zone.width <= WIDTH
+                assert 0 <= zone.y and zone.y + zone.height <= laid.height
+            for n in laid.nodes:
+                zone = later if n.node.placeholder and n.node.component != "worker" else None
+                if n.node.component in ("web", "kubernetes", "scheduler"):
+                    zone = serving
+                if zone:
+                    assert zone.x < n.x - NODE_W / 2 and n.x + NODE_W / 2 < zone.x + zone.width
+                    assert zone.y < n.y - HALF_H and n.y + HALF_H < zone.y + zone.height

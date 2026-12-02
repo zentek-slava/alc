@@ -1,19 +1,22 @@
 {# System graph (Architecture page only), see docs/ui-guidelines.md "System graph".
-   graph_node(p)      — a PlacedNode: compact glass tile with name, status, a detail line and
-                        any notes (one short line each).
+   graph_node(p)      — a PlacedNode: compact tile with an icon, name, status, a detail line
+                        and any notes (one short line each).
    graph_edge(e)      — a PlacedEdge's label: a button that shows its payload shape on hover or focus.
                         Every edge has one, including each copy of an edge repeated per replica.
    graph_edge_path(e) — a PlacedEdge's curved SVG line and its travelling dots.
    Positions come from gx-N / gy-N classes; nothing here uses a style attribute. #}
 {% from "components/status.html" import status %}
 {% from "components/payload.html" import payload %}
+{% from "components/icon.html" import icon %}
+{% set NODE_ICONS = {"graph": "mail", "poller": "poller", "nats": "queue", "worker": "worker", "openai": "model",
+                     "postgres": "database", "web": "window", "kubernetes": "cluster", "scheduler": "clock"} %}
 
 {% macro graph_node(p) -%}
 {%- set n = p.node -%}
 <div class="gnode gnode--{{ n.state }}{% if n.placeholder %} gnode--placeholder{% endif %} {{ p.position }}"
      id="gn-{{ n.id }}" tabindex="0" role="group" aria-labelledby="gn-{{ n.id }}-name gn-{{ n.id }}-state">
-  <span class="gnode__name" id="gn-{{ n.id }}-name">{{ n.name }}</span>
-  <span id="gn-{{ n.id }}-state">{{ status(n.state) }}<span class="visually-hidden">, </span><span class="gnode__detail">{{ n.detail }}</span>
+  <span class="gnode__head"><span class="gnode__icon" aria-hidden="true">{{ icon(NODE_ICONS.get(n.component, "external")) }}</span><span class="gnode__name" id="gn-{{ n.id }}-name">{{ n.name }}</span></span>
+  <span class="gnode__body" id="gn-{{ n.id }}-state">{{ status(n.state) }}<span class="visually-hidden">, </span><span class="gnode__detail">{{ n.detail }}</span>
     {%- for note in n.notes %}<span class="visually-hidden">. </span><span class="gnode__note">{{ note }}</span>{% endfor %}</span>
 </div>
 {%- endmacro %}
@@ -28,7 +31,7 @@
 {%- endmacro %}
 
 {% macro graph_edge_path(e) -%}
-<path id="ge-{{ e.edge.id }}" class="gedge gedge--{{ e.edge.kind }} gedge--{{ e.edge.traffic }}" d="{{ e.d }}" marker-end="url(#garrow)"/>
+<path id="ge-{{ e.edge.id }}" class="gedge gedge--{{ e.edge.kind }} gedge--{{ e.edge.traffic }}" d="{{ e.d }}" marker-end="url(#garrow-{{ e.edge.kind }})"/>
 {%- for dot in e.dots %}
 <circle class="gdot gdot--{{ e.edge.kind }}"><animateMotion dur="{{ e.dur }}" begin="{{ dot.begin }}" repeatCount="indefinite"><mpath href="#ge-{{ e.edge.id }}"/></animateMotion></circle>
 {%- endfor %}

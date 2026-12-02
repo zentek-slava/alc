@@ -1,0 +1,6 @@
+{# meter(value) — a confidence between 0 and 1, shown quietly: a thin bar and the percentage.
+   The bar is decorative (the number carries the value); below 70 % it turns amber. #}
+{% macro meter(value) -%}
+{%- set pct = (value * 100)|round|int -%}
+<span class="meter{% if pct < 70 %} meter--low{% endif %}"><progress class="meter__bar" max="100" value="{{ pct }}" aria-hidden="true"></progress><span class="meter__value tabular">{{ value|percent }}</span></span>
+{%- endmacro %}
