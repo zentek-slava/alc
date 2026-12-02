@@ -20,6 +20,7 @@
     <dt>Language-model cost</dt>
     <dd class="tabular">≈ {{ run.total_cost.cost_usd|usd }} · {{ run.total_cost.tokens|thousands }} tokens · {{ run.total_cost.calls }} call{{ "" if run.total_cost.calls == 1 else "s" }}{% if run.total_cost.unpriced_calls %} <span class="muted">({{ run.total_cost.unpriced_calls }} without a price)</span>{% endif %}</dd>
     {%- endif %}
+    {%- if run.history_cut %}<dt>History</dt><dd class="muted">Only the latest steps are shown.</dd>{% endif %}
     {%- if run.source == "step log" %}
     <dt>Source</dt>
     <dd class="muted">Step log only: the agent's saved state is no longer kept for this Conversation.</dd>

@@ -30,6 +30,7 @@
         {%- if skipped %} (plus {{ skipped|days }} skipped, simulated){% endif %}
         {%- if s.next %} · then {{ labels.get(s.next, s.next) }}{% endif %}
       </p>
+      {%- if s.gap %}<p class="stimeline__meta muted">Step log row missing: what changed in the Order Draft here is not known.</p>{% endif %}
       {%- if s.events %}
       <ul class="stimeline__events">
         {%- for e in s.events %}

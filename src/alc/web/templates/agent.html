@@ -29,7 +29,7 @@
 </div>
 {% endif %}
 
-<div class="diagram" id="agent-live"{% if available %} data-live
+<div class="diagram" id="agent-live"{% if run and run.final %} data-final{% endif %}{% if available and not (run and run.final) %} data-live
      hx-get="/agent/live{% if conversation_id %}?conversation={{ conversation_id }}{% endif %}" hx-trigger="every 5s"
      hx-include="#agent-key, #agent-since" hx-target="#agent-nodes" hx-swap="outerHTML"{% endif %}>
   <div class="stale-note glass glass--strong diagram__summary">{{ status("unknown", "Could not refresh. Showing the last known state; it will retry automatically.") }}</div>

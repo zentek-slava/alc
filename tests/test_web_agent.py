@@ -311,3 +311,58 @@ async def test_no_mail_free_text_reaches_the_agent_page(client, a):
     assert changed["Action"] == "Exchange the container"  # the fixed vocabulary stays
     hidden = f"hidden ({len(MARK + ' container')} characters)"
     assert any(c.new == hidden for s in run.steps for c in s.changes)
+
+
+# --- the run view: gaps, polling, history cap (review finding 14) ---------------------------
+
+
+async def test_a_missing_step_log_row_shows_a_gap_and_does_not_shift_the_timeline(a):
+    await a.h.known(entry("900001"))
+    conversation, _, _ = await a.h.request(CLEAR)
+    await a.h.reply(conversation, hints=Hints(requested_date="2026-12-11"), intent="change")
+    full = await a.env.services.agent.run(conversation.id)
+    first = next(r for r in a.h.store.steps if r["node"] == "extract")
+    a.h.store.steps.remove(first)
+
+    run = await a.env.services.agent.run(conversation.id)
+
+    assert [s.node for s in run.steps] == [s.node for s in full.steps]
+    assert [i for i, s in enumerate(run.steps) if s.gap] == [0]  # only the missing one
+    later = [s for s in run.steps if s.node == "extract"][1]
+    assert later.step_key == [s for s in full.steps if s.node == "extract"][1].step_key
+    assert not any(s.gap for s in full.steps)
+
+
+async def test_the_gap_is_visible_on_the_page(client, a):
+    await a.h.known(entry("900001"))
+    conversation, _, _ = await a.h.request(CLEAR)
+    a.h.store.steps.remove(next(r for r in a.h.store.steps if r["node"] == "collect"))
+    login(client)
+    html = client.get("/agent", params={"conversation": str(conversation.id)}).text
+    assert "Step log row missing" in html
+
+
+async def test_polling_stops_once_the_conversation_has_ended(client, a):
+    ended = await confirmed(a)
+    open_one, _, _ = await a.h.request(CLEAR)
+    login(client)
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    page = client.get("/agent", params={"conversation": str(ended.id)}).text
+    assert "data-final" in page and 'hx-trigger="every 5s"' not in page
+    live = client.get("/agent/live", params={"conversation": str(ended.id), "since": since})
+    assert live.status_code == 286  # htmx stops polling
+
+    page = client.get("/agent", params={"conversation": str(open_one.id)}).text
+    assert "data-final" not in page and 'hx-trigger="every 5s"' in page
+    live = client.get("/agent/live", params={"conversation": str(open_one.id), "since": since})
+    assert live.status_code == 200
+
+
+async def test_the_checkpoint_history_read_is_capped(a, monkeypatch):
+    import alc.agent.inspect as inspect
+
+    conversation = await confirmed(a)
+    monkeypatch.setattr(inspect, "HISTORY_LIMIT", 3)
+    run = await a.env.services.agent.run(conversation.id)
+    assert run.history_cut and len(run.steps) <= 3

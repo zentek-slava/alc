@@ -169,6 +169,7 @@ class TimelineStep:
     cost: StepUsage | None = None  # language-model calls made in this step
     knowledge: tuple[KnowledgeUsed, ...] = ()  # entries given to those calls
     events: tuple[RunEvent, ...] = ()  # markers while waiting here
+    gap: bool = False  # the step ran (checkpoints) but its step log row is missing
 
 
 @dataclass(frozen=True)
@@ -195,6 +196,12 @@ class AgentRun:
     source: str  # "checkpoints" | "step log" | "none"
     hand_over: str | None = None  # the reason in plain words
     total_cost: StepUsage | None = None  # every model call for the Conversation
+    history_cut: bool = False  # over HISTORY_LIMIT checkpoints: the oldest are not shown
+
+    @property
+    def final(self) -> bool:
+        """The Conversation ended: nothing will change, so the page stops polling."""
+        return self.conversation.state in FINAL_STATES
 
     @property
     def key(self) -> str:
@@ -218,6 +225,12 @@ class Activity:
 
 _END_KEYS = {s.value for s in (*FINAL_STATES, DraftState.STALLED)}
 
+
+# A step log row belongs to the checkpoint step it started within: after the checkpoint
+# that scheduled the node and before the next one (the node writes both in one process).
+# Checkpoints read for one run; a Conversation is capped at a dozen mails, so this is
+# far above a real run and only bounds a pathological one.
+HISTORY_LIMIT = 500
 
 _WAITING_OUTCOMES = {"parked", "reminded", "summary_resent"}
 TIMER_TRIGGER = "timer"
@@ -387,12 +400,18 @@ def build_run(
                 continue
             node = snap.next[0]
             after = history[i + 1] if i + 1 < len(history) else None
+            at = _when(snap.created_at)
+            # The step log row of this step started between this checkpoint and the next
+            # one; a missing row leaves a visible gap instead of shifting later rows.
             record = None
+            lo = at
+            hi = _when(after.created_at) if after is not None else None
             for j in range(matched, len(done)):
-                if done[j].node == node:
+                if hi is not None and done[j].started_at > hi:
+                    break
+                if done[j].node == node and done[j].started_at >= lo:
                     record, matched = done[j], j + 1
                     break
-            at = _when(snap.created_at)
             trigger = None
             if record is not None and record.run_id != prev_run:
                 trigger = TRIGGERS.get(record.trigger, record.trigger)
@@ -439,6 +458,7 @@ def build_run(
                     waited=duration if node == "wait" else None,
                     next=nxt,
                     step_key=record.step_key if record is not None else None,
+                    gap=record is None and bool(done),
                 )
             )
     elif records:
@@ -666,10 +686,14 @@ class AgentInspector:
         history: list[Any] = []
         if self._graph is not None:
             try:
-                async for snap in self._graph.aget_state_history(thread_config(conversation_id)):
+                async for snap in self._graph.aget_state_history(
+                    thread_config(conversation_id), limit=HISTORY_LIMIT + 1
+                ):
                     history.append(snap)
             except Exception:  # the checkpoints are optional for this page
                 history = []
+        cut = len(history) > HISTORY_LIMIT
+        history = history[:HISTORY_LIMIT]  # newest first: the oldest are dropped
         history.reverse()
         try:
             events = await self._log.events(conversation_id)
@@ -677,6 +701,7 @@ class AgentInspector:
             log.warning("agent_run_events_unavailable", error=type(exc).__name__)
             events = []
         run = build_run(conversation, history, records, self._clock(), events)
+        run = replace(run, history_cut=cut)
         return await self._with_usage(run)
 
     async def _with_usage(self, run: AgentRun) -> AgentRun:

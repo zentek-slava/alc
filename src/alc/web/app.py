@@ -850,7 +850,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         if not context["available"]:
             return Response(status_code=503)
         context["send_edges"] = layout != context["layout_key"]
-        return render(request, "_agent_live.html", **context)
+        # 286 tells htmx to stop polling: an ended Conversation does not change any more.
+        final = context["run"] is not None and context["run"].final
+        return render(request, "_agent_live.html", status_code=286 if final else 200, **context)
 
     add_knowledge_routes(app, settings=settings, render=render, svc=svc)
     return app
