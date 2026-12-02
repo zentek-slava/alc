@@ -38,6 +38,12 @@ CONSUMER = "worker"
 # be redelivered to a second worker while the first is still waiting for the answer.
 ACK_WAIT_SECONDS = 180
 MAX_DELIVER = 5
+# A handler that runs long (an agent run: several model calls, order-history and
+# Zentek Connect lookups) tells JetStream it is still working, so the message is not
+# redelivered to a second worker after ack_wait (N8). Bounded: a handler stuck for
+# longer than PROGRESS_MAX_SECONDS is left to ack_wait and the liveness probe.
+PROGRESS_EVERY_SECONDS = 60.0
+PROGRESS_MAX_SECONDS = 15 * 60.0
 # Redelivery delays after a handler exception (e.g. a database outage), by delivery
 # number. 10 + 30 + 60 + 120 s spreads the five deliveries over about four minutes;
 # after the last one the scheduler's sweep republishes the mail (alc.scheduler).
@@ -276,6 +282,17 @@ class JetStreamQueue:
                 await sub.unsubscribe()
 
 
+async def _keep_in_progress(msg: Msg) -> None:
+    waited = 0.0
+    while waited < PROGRESS_MAX_SECONDS:
+        await asyncio.sleep(PROGRESS_EVERY_SECONDS)
+        waited += PROGRESS_EVERY_SECONDS
+        try:
+            await msg.in_progress()
+        except Exception as exc:  # best effort; ack_wait still applies
+            log.warning("in_progress_failed", error=type(exc).__name__)
+
+
 async def _settle(msg: Msg, handler: Handler, max_deliver: int = MAX_DELIVER) -> None:
     try:
         mail_id = uuid.UUID(msg.data.decode())
@@ -285,6 +302,7 @@ async def _settle(msg: Msg, handler: Handler, max_deliver: int = MAX_DELIVER) ->
         return
     delivery = msg.metadata.num_delivered or 1
     last = delivery >= max_deliver
+    beat = asyncio.create_task(_keep_in_progress(msg))
     try:
         outcome = await handler(mail_id, delivery)
     except Exception as exc:
@@ -309,6 +327,10 @@ async def _settle(msg: Msg, handler: Handler, max_deliver: int = MAX_DELIVER) ->
         )
         await msg.nak(delay=delay)
         return
+    finally:
+        beat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await beat
     if isinstance(outcome, Nak):
         if last:
             log.warning("max_deliver_reached", inbound_mail_id=str(mail_id), delivery=delivery)

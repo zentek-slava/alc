@@ -98,3 +98,49 @@ def test_ack_wait_covers_the_worst_case_classify_time():
 
 def test_stream_keeps_messages_at_most_seven_days():
     assert stream_config().max_age == 7 * 24 * 3600
+
+
+async def test_a_long_handler_keeps_its_message_in_progress(monkeypatch):
+    """N8: an agent run longer than ack_wait must not be redelivered to a second worker."""
+    import asyncio
+
+    monkeypatch.setattr(queue, "PROGRESS_EVERY_SECONDS", 0.01)
+    msg = FakeMsg(str(uuid.uuid4()).encode())
+    msg.progress = 0
+
+    async def in_progress():
+        msg.progress += 1
+
+    msg.in_progress = in_progress
+
+    async def slow(mail_id, delivery):
+        await asyncio.sleep(0.08)
+        return Ack()
+
+    await _settle(msg, slow)
+    assert msg.progress >= 3 and msg.settled == [("ack", None)]
+
+
+async def test_progress_heartbeats_stop_at_the_cap(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(queue, "PROGRESS_EVERY_SECONDS", 0.01)
+    monkeypatch.setattr(queue, "PROGRESS_MAX_SECONDS", 0.03)
+    msg = FakeMsg(str(uuid.uuid4()).encode())
+    msg.progress = 0
+
+    async def in_progress():
+        msg.progress += 1
+
+    msg.in_progress = in_progress
+
+    async def slow(mail_id, delivery):
+        await asyncio.sleep(0.12)
+        return Ack()
+
+    await _settle(msg, slow)
+    assert 1 <= msg.progress <= 4
+
+
+def test_heartbeat_interval_is_well_inside_ack_wait():
+    assert queue.PROGRESS_EVERY_SECONDS * 3 <= ACK_WAIT_SECONDS
