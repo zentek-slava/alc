@@ -757,3 +757,54 @@ async def test_a_slow_order_lookup_is_cut_short(h, monkeypatch):
     assert outcome == Ack()
     assert h.status.last("snowflake")["state"] == "degraded"
     assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+
+
+# --- S4: a cited order must not contradict the company or address in the same mail ----
+
+
+def _cited(**over):
+    return [
+        raw_row(
+            AUFTRAG_NR="EN26000042",
+            KUNDE_NR="1000005",
+            CUSTOMER_NAME="Anders Recycling AG",
+            LOCATION_ID=905,
+            LEISTUNGSORT_NR="905001",
+            STANDORT_STRASSE="Hafenstraße 3",
+            STANDORT_POSTLEITZAHL="54321",
+            STANDORT_ORT="Andersstadt",
+            **over,
+        )
+    ]
+
+
+async def test_a_cited_order_that_contradicts_the_mail_is_not_trusted(h):
+    h.history.raw_rows = _cited()
+    conversation, _, _ = await h.request(
+        Hints(order_numbers=["EN26000042"], company="Beispiel Bau GmbH", postcode="12345")
+    )
+    draft = await h.store.draft(conversation.id)
+    assert draft.customer_number is None
+    assert h.kinds() == [ReplyKind.CLARIFICATION]
+
+
+async def test_a_cited_order_with_the_same_postcode_resolves(h):
+    h.history.raw_rows = _cited()
+    conversation, _, _ = await h.request(
+        Hints(order_numbers=["EN26000042"], company="Irgendwer GmbH", postcode="54321")
+    )
+    assert (await h.store.draft(conversation.id)).customer_number == "1000005"
+
+
+async def test_a_cited_order_with_a_similar_company_resolves(h):
+    h.history.raw_rows = _cited()
+    conversation, _, _ = await h.request(
+        Hints(order_numbers=["EN26000042"], company="Anders Recycling")
+    )
+    assert (await h.store.draft(conversation.id)).customer_number == "1000005"
+
+
+async def test_a_cited_order_alone_is_enough(h):
+    h.history.raw_rows = _cited()
+    conversation, _, _ = await h.request(Hints(order_numbers=["EN26000042"]))
+    assert (await h.store.draft(conversation.id)).customer_number == "1000005"

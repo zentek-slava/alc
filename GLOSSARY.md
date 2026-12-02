@@ -49,7 +49,7 @@ The thread of Inbound Mails and Agent Replies around one Order Draft.
 _Avoid_: Thread, case, ticket
 
 **Thread token**:
-The reference in every Agent Reply's subject (for example `[ALC-7F3K9Q]`) that attaches the Sender's reply to its Conversation. A reference, not a secret: an unknown token makes a mail an ordinary new Inbound Mail.
+The reference in every Agent Reply's subject (for example `[ALC-7F3K9Q2M8XWD]`) that attaches the Sender's reply to its Conversation. A reference, not a secret, and only half of the check: the reply must also come from the Sender (or the address the replies were redirected to). An unknown token, a token from another address, or the token of a finished Conversation makes a mail an ordinary new Inbound Mail (one that follows a finished Conversation is linked to it).
 _Avoid_: Ticket number, case id
 
 ### Orders
@@ -63,7 +63,7 @@ Where an Order Draft stands: Resolving Customer, Collecting Details, Awaiting Co
 _Avoid_: Status, phase, step
 
 **Hand-over reason**:
-Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, or the language model was unavailable.
+Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, the language model was unavailable, processing failed repeatedly, or the Conversation reached its mail limit without a confirmed order.
 _Avoid_: Error, failure reason
 
 **Step log**:
