@@ -486,3 +486,32 @@ async def test_pending_mails_are_seen_in_received_order_and_detached_once(sessio
             await s.scalars(select(AuditLogRow).where(AuditLogRow.action == "mail_detached"))
         ).all()
     assert [a.detail for a in detached] == [{"inbound_mail_id": str(c)}]
+
+
+async def test_a_wait_on_an_unconfirmed_reply_needs_a_person(sessions):
+    store, mail_id, conversation = await started(sessions, n=80)
+    draft = await store.draft(conversation.id)
+    await store.update_draft(
+        draft.id, state=DraftState.AWAITING_CONFIRMATION, awaiting_since=BASE_TIME
+    )
+    before = await store.unconfirmed_waits()
+    reply = await store.record_reply(
+        conversation.id,
+        mail_id,
+        ReplyKind.CLARIFICATION,
+        state=ReplyState.SENDING,
+        intended_recipient="disponent80@beispiel-gmbh.example",
+        actual_recipient=None,
+        subject="x",
+        body_text="y",
+        provider_message_id=None,
+    )
+    needs = {r.mail.id for r in await store.inbox("needs-person")}
+    assert mail_id not in needs
+    await store.mark_reply_unconfirmed(reply.id)
+    assert await store.unconfirmed_waits() == before + 1
+    assert mail_id in {r.mail.id for r in await store.inbox("needs-person")}
+    # Once the draft is final, the wait is over (Handed to Human is listed anyway).
+    await store.update_draft(draft.id, state=DraftState.DECLINED)
+    assert await store.unconfirmed_waits() == before
+    assert mail_id not in {r.mail.id for r in await store.inbox("needs-person")}

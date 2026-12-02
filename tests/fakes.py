@@ -872,12 +872,31 @@ def _fake_web_reads():
             last_error=o["last_error"],
         )
 
+    def _unconfirmed_wait(self, conversation_id) -> bool:
+        from alc.domain.orders import FINAL_STATES, ReplyState
+
+        draft = self.drafts.get(conversation_id)
+        own = [r for r in self.replies if r.conversation_id == conversation_id]
+        return (
+            draft is not None
+            and draft.state not in FINAL_STATES
+            and bool(own)
+            and own[-1].state == ReplyState.UNCONFIRMED
+        )
+
+    async def unconfirmed_waits(self):
+        return sum(self._unconfirmed_wait(c) for c in self.drafts)
+
     async def inbox(self, view="all", limit=200):
         rows = []
         for m in sorted(self.mails.rows.values(), key=lambda m: m.received_at, reverse=True):
             draft = self.drafts.get(m.conversation_id) if m.conversation_id else None
             state = draft.state if draft else None
-            if view == "needs-person" and state not in NEEDS_A_PERSON:
+            if (
+                view == "needs-person"
+                and state not in NEEDS_A_PERSON
+                and not (draft and self._unconfirmed_wait(m.conversation_id))
+            ):
                 continue
             if view == "waiting" and (
                 draft is None
@@ -966,7 +985,16 @@ def _fake_web_reads():
         )
         return mail_id
 
-    for f in (inbox, view, outbound_requests, agent_replies, outbound_counts, add_simulated_reply):
+    for f in (
+        _unconfirmed_wait,
+        unconfirmed_waits,
+        inbox,
+        view,
+        outbound_requests,
+        agent_replies,
+        outbound_counts,
+        add_simulated_reply,
+    ):
         setattr(FakeConversationStore, f.__name__, f)
 
 

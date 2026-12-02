@@ -501,16 +501,23 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     ) -> Response:
         view = _view_name(view)
         rows = await _inbox_rows(request, view)
-        cases = 0
+        cases = unconfirmed = 0
         conversations = svc(request).conversations
         if view == "needs-person" and conversations is not None:
             try:
                 counts = await conversations.salesforce_counts()
                 cases = counts.get("failed", 0) + counts.get("unconfirmed", 0)
+                unconfirmed = await conversations.unconfirmed_waits()
             except Exception as exc:  # a note only; the Inbox still opens
                 log.warning("salesforce_counts_unavailable", error=type(exc).__name__)
         return render(
-            request, "inbox.html", rows=rows, view=view, views=INBOX_VIEWS, cases_by_hand=cases
+            request,
+            "inbox.html",
+            rows=rows,
+            view=view,
+            views=INBOX_VIEWS,
+            cases_by_hand=cases,
+            unconfirmed_waits=unconfirmed,
         )
 
     @app.get("/inbox/rows", response_class=HTMLResponse)

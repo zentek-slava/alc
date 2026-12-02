@@ -16,6 +16,7 @@
   <p><strong class="tabular">{{ cases_by_hand }}</strong> Salesforce {{ "Case" if cases_by_hand == 1 else "Cases" }} to check by hand: the Case for a Stalled Order Draft failed for good or was cut off while being created. <a href="/outbox?target=salesforce">See them in the Outbox</a>.</p>
 </div>
 {% endif %}
+{% if unconfirmed_waits %}<div class="glass callout callout--amber" role="status"><span class="callout__icon">{{ icon("alert") }}</span><p><strong class="tabular">{{ unconfirmed_waits }}</strong> {{ "Conversation waits" if unconfirmed_waits == 1 else "Conversations wait" }} on a reply that may not have reached the Sender (unconfirmed): check the Outbox and contact the Sender if needed.</p></div>{% endif %}
 {% call panel("Inbound Mails", strong=True, id="inbox") %}
 {{ filter_row(views, view, "/inbox", "view", "Filter Inbound Mails") }}
 <div id="inbox-live" class="live" data-live
