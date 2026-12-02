@@ -12,11 +12,13 @@ TF_CLUSTER   := infra/terraform/cluster
 TF_PLATFORM  := infra/terraform/platform
 KUBECTL      := kubectl --context $(CONTEXT) -n $(NAMESPACE)
 TF_FLAGS     := -input=false -auto-approve
+# true layers infra/helm/alc/values.demo.yaml (scale-to-zero) over the app release.
+WORKER_DEMO_SCALING ?= false
 
 SERVICES     := web poller worker scheduler migrate postgres
 
 .PHONY: help up down cluster image image-build platform status admin-password check-secrets check-image \
-        $(addprefix logs-,$(SERVICES))
+        demo-scaling default-scaling scaling-proof $(addprefix logs-,$(SERVICES))
 
 help:
 	@echo "make up              create cluster, build+import image, install platform and app (idempotent)"
@@ -25,6 +27,9 @@ help:
 	@echo "make status          pods, ScaledObject, HPA"
 	@echo "make logs-<service>  follow logs of: $(SERVICES)"
 	@echo "make admin-password  print the generated UI admin password"
+	@echo "make demo-scaling    workers scale to zero and back within minutes (values.demo.yaml)"
+	@echo "make default-scaling back to the default floor of 2 workers"
+	@echo "make scaling-proof   burst of test mail, timeline and report (scripts/scaling-proof.sh)"
 
 up: check-secrets check-image cluster image-build platform
 	@echo "ALC is up: http://localhost:8080  (user: admin, password: make admin-password)"
@@ -51,7 +56,8 @@ image-build: check-image
 platform: check-secrets
 	terraform -chdir=$(TF_PLATFORM) init -input=false >/dev/null
 	terraform -chdir=$(TF_PLATFORM) apply $(TF_FLAGS) \
-	  -var "image_id=$$(docker image inspect -f '{{.Id}}' $(IMAGE))"
+	  -var "image_id=$$(docker image inspect -f '{{.Id}}' $(IMAGE))" \
+	  -var "worker_demo_scaling=$(WORKER_DEMO_SCALING)"
 
 image: check-secrets image-build platform
 
@@ -61,6 +67,19 @@ down:
 	terraform -chdir=$(TF_CLUSTER) init -input=false >/dev/null
 	terraform -chdir=$(TF_CLUSTER) destroy $(TF_FLAGS)
 	rm -f $(TF_PLATFORM)/terraform.tfstate $(TF_PLATFORM)/terraform.tfstate.backup
+
+# The scaling demo: floor 0, cooldown 60 s, quick scale-down. `make up` or `make image`
+# afterwards go back to the defaults unless WORKER_DEMO_SCALING=true is given again.
+demo-scaling:
+	$(MAKE) platform WORKER_DEMO_SCALING=true
+
+default-scaling:
+	$(MAKE) platform WORKER_DEMO_SCALING=false
+
+# Burst of test mail, a sampled timeline and a Markdown report under scaling-proof/.
+# Pass options with ARGS, e.g. make scaling-proof ARGS="--count 100 --apply-demo-values".
+scaling-proof:
+	scripts/scaling-proof.sh --context $(CONTEXT) --namespace $(NAMESPACE) $(ARGS)
 
 status:
 	$(KUBECTL) get pods -o wide

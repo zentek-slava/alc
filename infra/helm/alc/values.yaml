@@ -89,6 +89,10 @@ config:
   # The "Simulate Sender reply" dev tool on the Conversation page. These are the local
   # cluster's values; the application default is off.
   devToolsEnabled: true
+  # The stand-in classifier's pause per burst mail (the scaling proof's "Send a burst of
+  # test mail" dev tool), in seconds. Burst mail never reaches the language model.
+  burstStandInMinSeconds: 2
+  burstStandInMaxSeconds: 4
 
 # Exec liveness probe of poller, worker and scheduler: the main loop touches
 # livenessFile every turn; a file older than maxAgeSeconds restarts the container.
@@ -117,18 +121,29 @@ poller:
     limits: { cpu: 500m, memory: 512Mi }
 
 worker:
+  # Floor of always-running workers (the owner's choice: 2). 0 enables scale-to-zero
+  # (the Architecture page then shows "Scaled to zero" while nothing is waiting);
+  # values.demo.yaml sets it for the scaling demo.
+  minReplicas: 2
+  # Ceiling.
+  maxReplicas: 6
+  # On scale-down a worker may finish its message for alc.queue.SHUTDOWN_GRACE_SECONDS
+  # (25 s) and then hands it back; this must stay above that plus the queue drain.
+  terminationGracePeriodSeconds: 60
   scaling:
     stream: ALC
     consumer: worker
     account: "$G"
+    # One more worker per this many waiting messages.
     lagThreshold: 5
+    # Waiting messages that wake a worker from zero (0: the first one).
     activationLagThreshold: 0
-    # Floor of always-running workers. 0 enables scale-to-zero (the Architecture
-    # page then shows "Scaled to zero" while nothing is waiting).
-    minReplicaCount: 2
-    maxReplicaCount: 6
+    # Seconds between KEDA's looks at the queue.
     pollingInterval: 10
+    # Seconds with nothing waiting before the last worker goes (only with minReplicas 0).
     cooldownPeriod: 120
+    # Seconds the HPA waits before removing workers above the floor (its default, 300).
+    scaleDownStabilizationSeconds: 300
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { cpu: "1", memory: 1Gi }

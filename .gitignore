@@ -34,3 +34,6 @@ build/
 .DS_Store
 .idea/
 .vscode/
+
+# Scaling proof reports (scripts/scaling-proof.sh)
+scaling-proof/

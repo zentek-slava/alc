@@ -14,8 +14,13 @@ spec:
     name: alc-worker
   pollingInterval: {{ $s.pollingInterval }}
   cooldownPeriod: {{ $s.cooldownPeriod }}
-  minReplicaCount: {{ $s.minReplicaCount }}
-  maxReplicaCount: {{ $s.maxReplicaCount }}
+  minReplicaCount: {{ .Values.worker.minReplicas }}
+  maxReplicaCount: {{ .Values.worker.maxReplicas }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ $s.scaleDownStabilizationSeconds }}
   triggers:
     - type: nats-jetstream
       metadata:

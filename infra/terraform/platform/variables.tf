@@ -27,3 +27,9 @@ variable "image_id" {
   type        = string
   default     = ""
 }
+
+variable "worker_demo_scaling" {
+  description = "Layer infra/helm/alc/values.demo.yaml over the app release: workers scale to zero and back within minutes (the scaling demo)."
+  type        = bool
+  default     = false
+}

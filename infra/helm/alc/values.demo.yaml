@@ -1,0 +1,14 @@
+# Demo overlay for the scaling proof: scale from zero and back to zero in a few minutes.
+#
+# Layered over values.yaml by `make demo-scaling` (Terraform passes it to the alc
+# release; `make default-scaling` returns to the floor of 2). Used by docs/demo-script.md
+# and scripts/scaling-proof.sh --apply-demo-values. Meant for a local demo only: with a
+# floor of 0 the first mail after a quiet spell waits until a worker has started.
+worker:
+  # No worker while nothing waits; the first waiting message wakes one.
+  minReplicas: 0
+  scaling:
+    # One minute with nothing waiting, then the last worker goes.
+    cooldownPeriod: 60
+    # Workers above the floor are removed after 30 s instead of the HPA's 5 minutes.
+    scaleDownStabilizationSeconds: 30
