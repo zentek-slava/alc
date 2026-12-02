@@ -64,9 +64,9 @@ spec:
         - { protocol: TCP, port: {{ .Values.nats.clientPort }} }
 ---
 # Only the poller (Microsoft Graph), the worker (OpenAI, SendGrid, order history,
-# Zentek Connect) and the scheduler (order history for the Location directory) call
-# external APIs, and only over TLS on 443 to addresses outside the cluster's pod and
-# service networks.
+# Zentek Connect) and the scheduler (order history for the Location directory,
+# SendGrid for reminders, the Salesforce sandbox for Cases) call external APIs, and
+# only over TLS on 443 to addresses outside the cluster's pod and service networks.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

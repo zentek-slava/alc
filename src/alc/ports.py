@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from alc.domain import Classification, FetchedMail, InboundMail
 
 if TYPE_CHECKING:
+    from alc.adapters.salesforce import CaseResult
     from alc.adapters.sendgrid import OutgoingReply, SendResult
     from alc.domain.directory import Candidate, DirectoryEntry, OrderRow, ScanCursor
 
@@ -183,3 +184,19 @@ class Embedder(Protocol):
     def configured(self) -> bool: ...
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+
+# --- Salesforce (ADR-0004) -------------------------------------------------------------
+
+
+class CaseCreator(Protocol):
+    """Creates one Salesforce Case for a Stalled Order Draft (ADR-0004). The switch and
+    the sandbox guard live inside the implementation: while the switch is off it sends
+    nothing and answers `stubbed`."""
+
+    @property
+    def enabled(self) -> bool: ...
+
+    async def create_case(self, payload: dict) -> CaseResult: ...
+
+    async def report_switch(self) -> None: ...

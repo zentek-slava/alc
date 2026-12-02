@@ -195,10 +195,42 @@ def test_stale_graph_result_is_unknown():
     assert v.state == "unknown"
 
 
-def test_salesforce_is_still_not_connected():
+def test_salesforce_waits_for_the_scheduler_to_report_its_switch():
     views = by_key(derive(inputs()))
     assert views["salesforce"].state == "unknown"
-    assert views["salesforce"].label == "Not connected yet"
+    assert views["salesforce"].label == "Switch state not reported yet"
+
+
+def _switch(on, cases=None, calls=()):
+    detail = "Switch on" if on else "Switch off"
+    rows = [row("salesforce", instance="switch", detail=detail), *calls]
+    return replace(inputs(rows), salesforce_cases=cases)
+
+
+def test_salesforce_switched_off_counts_recorded_cases():
+    v = by_key(derive(_switch(False, {"stubbed": 2, "real": 0})))["salesforce"]
+    assert (v.state, v.label, v.switch_on) == (
+        "online",
+        "Switch off — 2 Cases recorded, none sent",
+        False,
+    )
+    one = by_key(derive(_switch(False, {"stubbed": 1, "real": 0})))["salesforce"]
+    assert one.label == "Switch off — 1 Case recorded, none sent"
+
+
+def test_salesforce_switched_on_counts_created_cases_and_shows_failures():
+    v = by_key(derive(_switch(True, {"stubbed": 1, "real": 3})))["salesforce"]
+    assert (v.state, v.label, v.switch_on) == ("online", "3 Cases created", True)
+    assert v.notes == ("1 Case recorded while the switch was off",)
+    failed = row(
+        "salesforce",
+        instance="-",
+        state="offline",
+        detail="Last Case failed (HTTP 401)",
+    )
+    v = by_key(derive(_switch(True, {"stubbed": 0, "real": 0}, [failed])))["salesforce"]
+    assert v.state == "offline" and v.label == "0 Cases created"
+    assert v.notes == ("Last Case failed", "Not authorised (HTTP 401)")
 
 
 def test_snowflake_shows_the_location_directory():

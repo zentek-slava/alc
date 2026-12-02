@@ -54,6 +54,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
         directory_stats=SqlLocationDirectory(sessions).stats,
         outbound_counts=conversations.outbound_counts,
         llm_budget=budget.state,
+        salesforce_cases=conversations.salesforce_counts,
     )
 
     async def readiness() -> dict[str, bool]:

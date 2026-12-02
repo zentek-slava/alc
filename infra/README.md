@@ -76,3 +76,5 @@ The app chart is installed twice. The `alc-postgres` release renders only Postgr
 Requirements: docker, k3d, helm, terraform, kubectl. The UI is at http://localhost:8080.
 
 The "Simulate Sender reply" developer tool on the Conversation page (`config.devToolsEnabled`, env `DEV_TOOLS_ENABLED`) is off in the chart's defaults and in the application. The local cluster switches it on in `infra/helm/alc/values.local.yaml`, which the platform stage passes to the app release before its own values; any other deployment leaves that file out. The tool only adds a synthetic, marked Inbound Mail to a Conversation; it sends nothing.
+
+"Skip time" (+1/+3/+7 days) on the Conversation page follows the same switch. It moves one Conversation's waiting clock into the past (the change is audited and the moved period is marked simulated); the scheduler's next timer pass then sends the reminder (a real, allowlist-redirected Agent Reply) or stalls the Order Draft and asks for its Salesforce Case, which is only sent while `SALESFORCE_CASE_ENABLED` is true, and only to a sandbox org. The local cluster keeps that switch off, so a Case is recorded as Stubbed.

@@ -105,6 +105,28 @@ def details_reply(token: str, missing: Sequence[str], service_points: Sequence) 
     return ReplyDraft("details", _subject(token, "Rückfrage zu Ihrem Auftrag"), _body(*paragraphs))
 
 
+def order_summary(
+    *,
+    location: str,
+    container: str | None,
+    waste_type: str | None,
+    action: str | None,
+    quantity: int | None,
+    requested_date: date | None,
+) -> str:
+    """The Order Draft as the Sender is asked to confirm it."""
+    return "\n".join(
+        [
+            f"Standort: {location}",
+            f"Behälter: {container or 'keine Angabe'}",
+            f"Abfallart: {waste_type or 'keine Angabe'}",
+            f"Leistung: {ACTION_LABELS.get(action, action) if action else 'keine Angabe'}",
+            f"Menge: {quantity or 1}",
+            f"Datum: {german_date(requested_date) if requested_date else 'keine Angabe'}",
+        ]
+    )
+
+
 def confirmation_request_reply(
     token: str,
     *,
@@ -115,15 +137,13 @@ def confirmation_request_reply(
     quantity: int | None,
     requested_date: date,
 ) -> ReplyDraft:
-    summary = "\n".join(
-        [
-            f"Standort: {location}",
-            f"Behälter: {container or 'keine Angabe'}",
-            f"Abfallart: {waste_type or 'keine Angabe'}",
-            f"Leistung: {ACTION_LABELS.get(action, action)}",
-            f"Menge: {quantity or 1}",
-            f"Datum: {german_date(requested_date)}",
-        ]
+    summary = order_summary(
+        location=location,
+        container=container,
+        waste_type=waste_type,
+        action=action,
+        quantity=quantity,
+        requested_date=requested_date,
     )
     return ReplyDraft(
         "confirmation_request",
@@ -163,5 +183,59 @@ def handed_over_reply(token: str) -> ReplyDraft:
         _body(
             "vielen Dank für Ihre Angaben. Eine Kollegin oder ein Kollege aus unserem "
             "Service-Team kümmert sich persönlich um Ihre Anfrage und meldet sich bei Ihnen."
+        ),
+    )
+
+
+# --- reminders (alc.timers) ---------------------------------------------------------------
+
+_REMINDER_OPENING = (
+    "wir möchten Sie freundlich an unsere letzte Nachricht erinnern, auf die wir noch keine "
+    "Antwort erhalten haben."
+)
+
+
+def reminder_reply(
+    token: str,
+    waiting_for: str,
+    *,
+    missing: Sequence[str] = (),
+    summary: str | None = None,
+) -> ReplyDraft:
+    """The one reminder of a waiting period: repeats the open question briefly.
+
+    `waiting_for` is "clarification" (Customer Resolution), "details" (with the
+    `missing` details) or "confirmation" (with the `summary` to confirm).
+    """
+    if waiting_for == "confirmation" and summary:
+        return ReplyDraft(
+            "reminder",
+            _subject(token, "Erinnerung: Bitte bestätigen Sie Ihren Auftrag"),
+            _body(
+                _REMINDER_OPENING + " Ihr Auftrag ist noch nicht bestätigt:",
+                summary,
+                "Bitte bestätigen Sie uns den Auftrag mit einer kurzen Antwort auf diese "
+                "E-Mail oder nennen Sie uns die gewünschte Änderung.",
+            ),
+        )
+    if waiting_for == "details" and any(m in _MISSING_TEXT for m in missing):
+        asks = "\n".join(f"- {_MISSING_TEXT[m]}" for m in missing if m in _MISSING_TEXT)
+        return ReplyDraft(
+            "reminder",
+            _subject(token, "Erinnerung: Rückfrage zu Ihrem Auftrag"),
+            _body(
+                _REMINDER_OPENING + " Für Ihren Auftrag fehlen uns noch diese Angaben:",
+                asks,
+                "Antworten Sie dazu bitte einfach auf diese E-Mail.",
+            ),
+        )
+    return ReplyDraft(
+        "reminder",
+        _subject(token, "Erinnerung: Rückfrage zu Ihrer Anfrage"),
+        _body(
+            _REMINDER_OPENING + " Damit wir Ihre Anfrage dem richtigen Standort zuordnen "
+            "können, nennen Sie uns bitte die Nummer oder das Datum eines früheren Auftrags, "
+            "die Adresse des Standorts oder weitere eindeutige Angaben.",
+            "Antworten Sie dazu bitte einfach auf diese E-Mail.",
         ),
     )

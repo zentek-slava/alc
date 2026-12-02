@@ -7,7 +7,7 @@ from pathlib import Path
 from alc.db.repositories import StatusRow
 from alc.queue import QueueDepth
 from alc.status.derive import Replicas, StatusInputs, derive
-from alc.status.graph import BUSY, FLOWING, LATER, MAIL, OFF, READ, STUBBED, build_graph
+from alc.status.graph import BUSY, FLOWING, MAIL, OFF, READ, STUBBED, WRITE, build_graph
 from alc.web.graph_layout import (
     LABEL_CLEAR,
     LABEL_H,
@@ -106,11 +106,31 @@ def test_edge_shapes_name_fields_not_values():
     assert "readyReplicas" in edges["web-1--kubernetes"].shape
 
 
-def test_salesforce_alone_is_a_dashed_later_edge_from_the_worker():
-    edges = edge_map(build_graph(views()))
-    e = edges["worker-1--salesforce"]
-    assert e.kind == LATER and e.label == "later" and e.traffic == OFF
-    assert build_graph(views()).node("salesforce").placeholder
+def switch(on: bool):
+    detail = "Switch on" if on else "Switch off"
+    return StatusRow("salesforce", "switch", "online", detail, NOW, NOW)
+
+
+def test_salesforce_is_a_live_node_fed_by_the_scheduler_recorded_only_while_switched_off():
+    graph = build_graph(views(extra=[switch(False)]))
+    e = edge_map(graph)["scheduler--salesforce"]
+    assert e.kind == STUBBED and e.label == "Case on Stalled" and e.traffic == OFF
+    assert "sobjects/Case" in e.shape and "recorded only" in e.shape
+    node = graph.node("salesforce")
+    assert not node.placeholder and node.state == "online"
+    assert node.detail == "Switch off — none sent"
+    assert not [x for x in graph.edges if x.target == "salesforce" and x.source != "scheduler"]
+
+
+def test_salesforce_edge_is_solid_while_the_switch_is_on():
+    e = edge_map(build_graph(views(extra=[switch(True)])))["scheduler--salesforce"]
+    assert e.kind == WRITE and e.traffic == FLOWING
+
+
+def test_salesforce_edge_stays_recorded_only_while_the_switch_state_is_unknown():
+    graph = build_graph(views())
+    assert edge_map(graph)["scheduler--salesforce"].kind == STUBBED
+    assert graph.node("salesforce").state == "unknown"
 
 
 def test_connected_externals_have_their_own_edges():
@@ -189,7 +209,7 @@ def test_dots_only_on_flowing_mail_and_read_edges():
     laid = {e.edge.id: e for e in layout_graph(build_graph(views())).edges}
     assert len(laid["poller--nats"].dots) == 2
     assert laid["poller--nats"].dur == "3s"
-    assert laid["worker-1--salesforce"].dots == ()
+    assert laid["scheduler--salesforce"].dots == ()
     assert laid["worker-1--mynature"].dots == ()
     assert laid["scheduler--postgres"].dots == ()
 

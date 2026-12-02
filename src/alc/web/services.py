@@ -43,6 +43,10 @@ class ConversationReader(Protocol):
         self, conversation_id: uuid.UUID, body_text: str, actor: str
     ) -> uuid.UUID | None: ...
 
+    async def skip_time(self, conversation_id: uuid.UUID, days: int, actor: str) -> str:
+        """The "Skip time" dev tool: "skipped", "not_waiting" or "not_found"."""
+        ...
+
 
 async def _no_publisher() -> Publisher | None:
     return None

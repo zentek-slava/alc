@@ -32,6 +32,7 @@ from alc.config import Settings, get_settings
 from alc.domain import category_tone
 from alc.domain.orders import (
     ACTION_NAMES,
+    FINAL_STATES,
     NEEDS_A_PERSON,
     TARGET_NAMES,
     DraftState,
@@ -40,6 +41,7 @@ from alc.domain.orders import (
     hand_over_words,
     reply_state_tone,
 )
+from alc.domain.timers import is_waiting
 from alc.llm_usage import PURPOSE_NAMES
 from alc.logging import get_logger
 from alc.queue import dedup_id
@@ -147,22 +149,25 @@ INBOX_VIEWS = (
 OUTBOX_TARGETS = (("all", "All targets"), *((t.value, TARGET_NAMES[t]) for t in OutboundTarget))
 SIMULATED_REPLY_MAX = 5000
 AGENT_RECENT = 20
+SKIP_DAYS = (1, 3, 7)  # the "Skip time" dev tool's choices
 
 
 @dataclass(frozen=True)
 class TimelineItem:
-    """One entry of a Conversation's timeline: an Inbound Mail (left) or an Agent Reply
-    (right)."""
+    """One entry of a Conversation's timeline: an Inbound Mail (left), an Agent Reply
+    (right) or an event such as the Order Draft becoming Stalled (centred)."""
 
-    side: str  # "in" | "out"
+    side: str  # "in" | "out" | "event"
     at: datetime
     mail: object = None
     reply: object = None
+    event: object = None
 
 
 def _timeline(view) -> list[TimelineItem]:
     items = [TimelineItem("in", m.received_at, mail=m) for m in view.mails]
     items += [TimelineItem("out", r.created_at, reply=r) for r in view.replies]
+    items += [TimelineItem("event", e.at, event=e) for e in getattr(view, "events", ())]
     return sorted(items, key=lambda i: i.at)
 
 
@@ -469,16 +474,73 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             draft=view.draft,
             items=_timeline(view),
             dev_tools=settings.dev_tools_enabled,
-            final=view.draft.state
-            in (DraftState.CONFIRMED, DraftState.DECLINED, DraftState.HANDED_TO_HUMAN),
+            final=view.draft.state in FINAL_STATES,
+            waiting=is_waiting(view.draft),
+            skip_days=SKIP_DAYS,
             **extra,
         )
 
     @app.get("/conversations/{conversation_id}", response_class=HTMLResponse)
     async def conversation(
+        request: Request,
+        conversation_id: uuid.UUID,
+        skipped: int | None = None,
+        user: str = Depends(require_user),
+    ) -> Response:
+        notice = None
+        if skipped in SKIP_DAYS:
+            notice = (
+                f"Skipped {skipped} day{'s' if skipped > 1 else ''}. The scheduler's next "
+                "timer pass, within about 10 seconds, sends the reminder or stalls the draft."
+            )
+        return await _conversation_page(request, conversation_id, notice=notice)
+
+    @app.post("/conversations/{conversation_id}/skip-time", response_class=HTMLResponse)
+    async def skip_time(
         request: Request, conversation_id: uuid.UUID, user: str = Depends(require_user)
     ) -> Response:
-        return await _conversation_page(request, conversation_id)
+        """Dev tool: move this Conversation's waiting clock into the past (simulated;
+        the system clock is unchanged). The scheduler notices the audit row and runs its
+        timer pass at once."""
+        form = await request.form()
+        check_csrf(request, form)
+        if not settings.dev_tools_enabled:
+            return _not_found(
+                request, "Not available", "Developer tools are switched off in this environment."
+            )
+        services = svc(request)
+        if services.conversations is None:
+            return _not_found(request, "Not available", "Conversations are not available.")
+        try:
+            days = int(str(form.get("days") or ""))
+        except ValueError:
+            days = 0
+        if days not in SKIP_DAYS:
+            return await _conversation_page(
+                request,
+                conversation_id,
+                status_code=400,
+                skip_error="Choose how far to skip: 1, 3 or 7 days.",
+            )
+        result = await services.conversations.skip_time(conversation_id, days, user)
+        if result == "not_found":
+            return _not_found(
+                request,
+                "Conversation not found",
+                "This Conversation does not exist. Go back to the Inbox and pick another.",
+            )
+        if result != "skipped":
+            return await _conversation_page(
+                request,
+                conversation_id,
+                status_code=409,
+                skip_error="This Order Draft is not waiting for the Sender, so there is no "
+                "clock to skip.",
+            )
+        log.info("time_skipped", conversation_id=str(conversation_id), days=days)
+        return RedirectResponse(
+            f"/conversations/{conversation_id}?skipped={days}#skip-time", status_code=303
+        )
 
     @app.post("/conversations/{conversation_id}/simulate-reply", response_class=HTMLResponse)
     async def simulate_reply(

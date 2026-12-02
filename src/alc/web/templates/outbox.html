@@ -11,7 +11,7 @@
 <header class="glass panel page-head">
   <div>
     <h1>Outbox</h1>
-    <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent.</p>
+    <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent. A Salesforce Case for a Stalled Order Draft is Real only while its switch is on.</p>
   </div>
 </header>
 {% call panel("Outbound Requests", strong=True, id="outbound") %}
@@ -29,7 +29,7 @@
     <div class="card__head">
       <span class="card__title">{{ icon("outbox") }}{{ target_names.get(o.target.value, o.target.value) }}</span>
       {{ chip("Stubbed" if o.mode.value == "stubbed" else "Real", "neutral" if o.mode.value == "stubbed" else "amber") }}
-      <span class="muted card__meta">{% if o.mode.value == "stubbed" %}would have been sent{% else %}sent{% endif %} <time class="tabular" datetime="{{ o.created_at.isoformat() }}">{{ o.created_at|local_time }}</time></span>
+      <span class="muted card__meta">{% if o.mode.value == "stubbed" %}would have been sent{% else %}sent{% if o.external_id %} as Case <span class="tabular">{{ o.external_id }}</span>{% endif %}{% endif %} <time class="tabular" datetime="{{ o.created_at.isoformat() }}">{{ o.created_at|local_time }}</time></span>
       <a class="button button--quiet card__action" href="/conversations/{{ o.conversation_id }}">{{ icon("conversation") }}Conversation {{ o.thread_token }}</a>
     </div>
     <details class="disclosure"{% if loop.first %} open{% endif %}>

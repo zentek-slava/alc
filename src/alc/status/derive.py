@@ -47,6 +47,8 @@ class StatusInputs:
     outbound_counts: dict[str, int] | None = None
     # Today's language-model spend against the daily budget (alc.llm_usage.BudgetState).
     llm_budget: Any = None
+    # Salesforce Cases by mode, "stubbed" and "real" (None: unknown).
+    salesforce_cases: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,8 @@ class ComponentView:
     last_ok_at: datetime | None = None
     instances: tuple[InstanceView, ...] = ()
     notes: tuple[str, ...] = ()  # further short lines under the label
+    # Salesforce only: whether the Case switch is on (None: not known yet).
+    switch_on: bool | None = None
 
 
 NAMES = {
@@ -98,8 +102,9 @@ DESCRIPTIONS = {
     "two replicas and adds more while mail is waiting.",
     c.SCHEDULER: (
         "Runs timed background jobs: re-queues Inbound Mails and Order Draft work nobody is "
-        "doing, refreshes the Location directory from order history and deletes mail "
-        "content after the retention period."
+        "doing, refreshes the Location directory from order history, reminds a Sender who "
+        "has not answered for 3 days, marks the Order Draft Stalled after 7 days and asks "
+        "for a Salesforce Case, and deletes mail content after the retention period."
     ),
     c.POSTGRES: "Stores Inbound Mails, Conversations with their Order Drafts, Agent "
     "Replies and Outbound Requests, the Location directory, user accounts, the audit log "
@@ -111,10 +116,12 @@ DESCRIPTIONS = {
     "details and reads the Sender's answer to a summary.",
     c.SNOWFLAKE: "Order history, read-only: fills the Location directory for Customer "
     "Resolution and looks up orders a Sender cites.",
-    c.SENDGRID: "Sends Agent Replies. Every reply is redirected to the first allowlisted "
+    c.SENDGRID: "Sends Agent Replies (the Worker's, and the Scheduler's reminders). Every reply "
+    "is redirected to the first allowlisted "
     "address; nothing reaches a Sender.",
-    c.SALESFORCE: "Receives a Case in the test org when an Order Draft is Stalled. "
-    "Coming in a later step.",
+    c.SALESFORCE: "Receives a Case in the test org (sandbox) when an Order Draft is "
+    "Stalled, so a person follows up. Only while the switch is on; otherwise the Case is "
+    "recorded as Stubbed, never sent.",
     c.MYNATURE: "Receives the order-creating Outbound Request of a Confirmed Order Draft. "
     "Stubbed: recorded only, never sent.",
     c.ZENTEK_CONNECT: "Read-only order lookups; its order-creating Outbound Request is "
@@ -139,7 +146,7 @@ ORDER = (
     c.KUBERNETES,
 )
 
-NOT_BUILT = (c.SALESFORCE,)
+NOT_BUILT: tuple[str, ...] = ()
 EXTERNAL = (c.SNOWFLAKE, c.SENDGRID, c.MYNATURE, c.ZENTEK_CONNECT)
 
 
@@ -435,6 +442,47 @@ def _stubbed(key: str, inp: StatusInputs) -> ComponentView:
     return _view(key, latest.state, label, last_ok_at=latest.last_ok_at, notes=notes)
 
 
+def _cases(n: int) -> str:
+    return f"{n} Case" if n == 1 else f"{n} Cases"
+
+
+def _salesforce(inp: StatusInputs) -> ComponentView:
+    """The Case switch (reported by the scheduler), the Cases recorded or created, and
+    the state of the latest call while the switch is on."""
+    if not inp.db_ok or inp.now is None:
+        return _view(c.SALESFORCE, "unknown", "Database unreachable")
+    rows = [r for r in inp.rows if r.component == c.SALESFORCE]
+    switch = max(
+        (r for r in rows if r.instance == "switch"), key=lambda r: r.updated_at, default=None
+    )
+    counts = inp.salesforce_cases or {}
+    stubbed, real = counts.get("stubbed", 0), counts.get("real", 0)
+    if switch is None:
+        return _view(c.SALESFORCE, "unknown", "Switch state not reported yet")
+    if switch.detail != "Switch on":
+        label = f"Switch off — {_cases(stubbed)} recorded, none sent"
+        if inp.salesforce_cases is None:
+            label = "Switch off — none sent"
+        notes = (f"{_cases(real)} created earlier",) if real else ()
+        return _view(c.SALESFORCE, "online", label, notes=notes, switch_on=False)
+    label = f"{_cases(real)} created" if inp.salesforce_cases is not None else "Switch on"
+    extra = (f"{_cases(stubbed)} recorded while the switch was off",) if stubbed else ()
+    calls = [r for r in rows if r.instance != "switch"]
+    if not calls:
+        return _view(c.SALESFORCE, "online", label, notes=extra, switch_on=True)
+    latest = max(calls, key=lambda r: r.updated_at)
+    main, why = split_detail(latest.detail)
+    notes = () if latest.state == "online" else tuple(p for p in (main, why) if p)
+    return _view(
+        c.SALESFORCE,
+        latest.state,
+        label,
+        last_ok_at=latest.last_ok_at,
+        notes=notes + extra,
+        switch_on=True,
+    )
+
+
 def derive(inp: StatusInputs) -> list[ComponentView]:
     views: dict[str, ComponentView] = {}
     for key in c.INTERNAL_SERVICES:
@@ -458,6 +506,7 @@ def derive(inp: StatusInputs) -> list[ComponentView]:
     views[c.SENDGRID] = _last_call(c.SENDGRID, inp, None)
     views[c.MYNATURE] = _stubbed(c.MYNATURE, inp)
     views[c.ZENTEK_CONNECT] = _stubbed(c.ZENTEK_CONNECT, inp)
+    views[c.SALESFORCE] = _salesforce(inp)
     for key in NOT_BUILT:
         views[key] = _view(key, "unknown", "Not connected yet")
     views[c.KUBERNETES] = (

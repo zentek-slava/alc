@@ -848,6 +848,26 @@ tr.is-selected td { background: var(--tint-active); }
 .gh-22{--gh:22} .gh-23{--gh:23} .gh-24{--gh:24} .gh-25{--gh:25} .gh-26{--gh:26} .gh-27{--gh:27} .gh-28{--gh:28} .gh-29{--gh:29} .gh-30{--gh:30} .gh-31{--gh:31} .gh-32{--gh:32} .gh-33{--gh:33}
 .gh-34{--gh:34} .gh-35{--gh:35} .gh-36{--gh:36} .gh-37{--gh:37} .gh-38{--gh:38} .gh-39{--gh:39} .gh-40{--gh:40}
 
+/* ---- Timers: timeline events, inline confirmation, Skip time ----------- */
+
+.timeline__item--event { justify-content: center; }
+.timeline__event {
+  margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  max-width: min(100%, var(--timeline-width)); padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md); border: 1px dashed var(--line-soft); background: var(--glass-bg-strong);
+  font-size: var(--text-sm);
+}
+.glabel--write .glabel__text { border-color: var(--zt-blue-400); }
+
+.confirm { display: inline-grid; gap: var(--space-2); }
+.confirm > summary { list-style: none; cursor: pointer; }
+.confirm > summary::-webkit-details-marker { display: none; }
+.confirm__trigger:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); }
+.confirm[open] > .confirm__trigger { background: var(--tint-blue); }
+.confirm__dialog { display: grid; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); max-width: 60ch; }
+.confirm__text { margin: 0; }
+.skip-time { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); }
+
 /* ---- Responsive -------------------------------------------------------- */
 
 /* Wide screens: the two side panels of the Inbound Mail detail sit side by side. */

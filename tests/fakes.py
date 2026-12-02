@@ -426,6 +426,8 @@ class FakeConversationStore:
         self.steps: list[dict[str, Any]] = []
         self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)
         self.deferred: list[uuid.UUID] = []
+        self.events: list[dict[str, Any]] = []  # Stalled and time-skipped (audit-derived)
+        self.skip_ids = 0  # stands for the newest "time_skipped" audit row id
 
     async def by_token(self, token):
         return next((c for c in self.conversations.values() if c.thread_token == token), None)
@@ -606,13 +608,27 @@ class FakeConversationStore:
 
         self._settle(reply_id, "agent_reply_unconfirmed", state=ReplyState.UNCONFIRMED)
 
-    async def record_outbound(self, draft_id, target, mode, payload):
+    async def record_outbound(
+        self, draft_id, target, mode, payload, *, external_id=None, actor="agent"
+    ):
         if any(o["draft_id"] == draft_id and o["target"] == target for o in self.outbound):
             return False
         self.outbound.append(
-            {"draft_id": draft_id, "target": target, "mode": mode, "payload": payload}
+            {
+                "draft_id": draft_id,
+                "target": target,
+                "mode": mode,
+                "payload": payload,
+                "external_id": external_id,
+            }
         )
-        self.audit.append({"action": "outbound_request", "detail": {"target": target.value}})
+        self.audit.append(
+            {
+                "actor": actor,
+                "action": "outbound_request",
+                "detail": {"target": target.value, "mode": mode.value},
+            }
+        )
         return True
 
     async def claim_agent(self, mail_id, max_attempts, stale_after):
@@ -754,7 +770,7 @@ class FakeAgentModel:
 
 def _fake_web_reads():
     """The web's read methods of FakeConversationStore (mirrors SqlConversationStore)."""
-    from alc.db.conversations import ConversationView, InboxRow, SentReplyRow
+    from alc.db.conversations import ConversationEvent, ConversationView, InboxRow, SentReplyRow
     from alc.domain.orders import (
         FINAL_STATES,
         NEEDS_A_PERSON,
@@ -776,6 +792,7 @@ def _fake_web_reads():
             mode=OutboundMode(o["mode"]),
             payload=o["payload"],
             created_at=o.setdefault("created_at", datetime.now(UTC)),
+            external_id=o.get("external_id"),
         )
 
     async def inbox(self, view="all", limit=200):
@@ -812,6 +829,11 @@ def _fake_web_reads():
             ),
             replies=[r for r in self.replies if r.conversation_id == conversation_id],
             outbound=[_outbound(self, o) for o in self.outbound if o["draft_id"] == draft.id],
+            events=[
+                ConversationEvent(e["at"], e["kind"], e["detail"])
+                for e in self.events
+                if e["conversation_id"] == conversation_id
+            ],
         )
 
     async def outbound_requests(self, target=None, limit=200):
@@ -1134,3 +1156,149 @@ class FakeUsageStore:
                 else None
             ),
         )
+
+
+def _fake_timer_store():
+    """The timer pass's methods of FakeConversationStore (mirrors SqlConversationStore)."""
+    from alc.domain.orders import DraftState, OutboundMode, OutboundTarget, ReplyKind
+    from alc.domain.timers import WAITING_STATES
+
+    def _events(self):
+        return self.events
+
+    def _cid(self, draft_id):
+        return next(k for k, d in self.drafts.items() if d.id == draft_id)
+
+    async def timer_candidates(self, waiting_before, limit=200):
+        out = []
+        for cid, d in self.drafts.items():
+            waiting = d.state in WAITING_STATES and d.awaiting_since is not None
+            if waiting and d.awaiting_since <= waiting_before:
+                out.append(cid)
+            elif d.state == DraftState.STALLED and not any(
+                o["draft_id"] == d.id and o["target"] == OutboundTarget.SALESFORCE
+                for o in self.outbound
+            ):
+                out.append(cid)
+        return out[:limit]
+
+    async def waited_on_mail(self, conversation_id):
+        replies = [
+            r
+            for r in self.replies
+            if r.conversation_id == conversation_id
+            and r.inbound_mail_id is not None
+            and r.kind != ReplyKind.REMINDER
+        ]
+        return replies[-1].inbound_mail_id if replies else None
+
+    async def has_unhandled_mail(self, conversation_id):
+        return any(
+            m.conversation_id == conversation_id and m.agent_handled_at is None
+            for m in self.mails.rows.values()
+        )
+
+    async def stall(self, draft_id, waiting_before, actor="scheduler"):
+        cid = _cid(self, draft_id)
+        d = self.drafts[cid]
+        if d.state not in WAITING_STATES or d.awaiting_since is None:
+            return None
+        if d.awaiting_since > waiting_before:
+            return None
+        self.drafts[cid] = replace(d, state=DraftState.STALLED, awaiting_since=None)
+        detail = {"from": d.state.value, "to": DraftState.STALLED.value}
+        self.audit.append(
+            {"actor": actor, "action": "draft_state", "subject_id": str(draft_id), "detail": detail}
+        )
+        _events(self).append(
+            {"conversation_id": cid, "at": datetime.now(UTC), "kind": "stalled", "detail": detail}
+        )
+        return d.state
+
+    async def stalled_from(self, draft_id):
+        for a in reversed(self.audit):
+            detail = a.get("detail") or {}
+            if a.get("subject_id") == str(draft_id) and detail.get("to") == "Stalled":
+                return DraftState(detail["from"])
+        return None
+
+    async def outbound_exists(self, draft_id, target):
+        return any(o["draft_id"] == draft_id and o["target"] == target for o in self.outbound)
+
+    async def salesforce_counts(self):
+        counts = {m.value: 0 for m in OutboundMode}
+        for o in self.outbound:
+            if o["target"] == OutboundTarget.SALESFORCE:
+                counts[o["mode"].value] += 1
+        return counts
+
+    async def skip_time(self, conversation_id, days, actor):
+        d = self.drafts.get(conversation_id)
+        if d is None:
+            return "not_found"
+        if d.state not in WAITING_STATES or d.awaiting_since is None:
+            return "not_waiting"
+        self.drafts[conversation_id] = replace(
+            d, awaiting_since=d.awaiting_since - timedelta(days=days)
+        )
+        detail = {"order_draft_id": str(d.id), "days": days, "simulated": True}
+        self.audit.append(
+            {
+                "actor": actor,
+                "action": "time_skipped",
+                "subject_id": str(conversation_id),
+                "detail": detail,
+            }
+        )
+        _events(self).append(
+            {
+                "conversation_id": conversation_id,
+                "at": datetime.now(UTC),
+                "kind": "time_skipped",
+                "detail": detail,
+            }
+        )
+        self.skip_ids = self.skip_ids + 1
+        return "skipped"
+
+    async def latest_time_skip(self, within=None):
+        return self.skip_ids
+
+    for f in (
+        timer_candidates,
+        waited_on_mail,
+        has_unhandled_mail,
+        stall,
+        stalled_from,
+        outbound_exists,
+        salesforce_counts,
+        skip_time,
+        latest_time_skip,
+    ):
+        setattr(FakeConversationStore, f.__name__, f)
+
+
+_fake_timer_store()
+
+
+class FakeCaseCreator:
+    """Mirrors SalesforceCaseCreator: stubbed while the switch is off, else a Case id."""
+
+    def __init__(self, enabled: bool = False, state: str = "created") -> None:
+        self.enabled = enabled
+        self.state = state
+        self.payloads: list[dict] = []  # what reached Salesforce (switch on only)
+        self.switch_reports = 0
+
+    async def report_switch(self) -> None:
+        self.switch_reports += 1
+
+    async def create_case(self, payload):
+        from alc.adapters.salesforce import CaseResult
+
+        if not self.enabled:
+            return CaseResult("stubbed")
+        self.payloads.append(payload)
+        if self.state != "created":
+            return CaseResult(self.state, status_code=400, reason="HTTP 400")
+        return CaseResult("created", case_id=f"500TEST{len(self.payloads):011d}", status_code=201)

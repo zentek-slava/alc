@@ -433,7 +433,7 @@ def test_architecture_page_shows_all_components(client):
         "Web",
     ):
         assert name in html
-    assert "Not connected yet" in html
+    assert "Switch state not reported yet" in html  # Salesforce, before the scheduler runs
     assert 'hx-trigger="every 5s"' in html
 
 
@@ -457,8 +457,9 @@ def test_architecture_graph_has_a_node_per_worker_and_labelled_edges(client, env
     assert ">GET inbox messages<" in html
     assert "internetMessageId: string" in html  # payload shape popover
     assert 'role="tooltip"' in html and 'aria-describedby="gp-graph--poller"' in html
-    assert html.count(">later<") == 1  # Salesforce only
+    assert html.count(">later<") == 0  # every component is connected
     assert ">recorded only<" in html and ">directory refresh<" in html
+    assert ">Case on Stalled<" in html and 'id="ge-scheduler--salesforce"' in html
     # every copy of a repeated edge has its own focusable label and popover
     for edge in ("nats--worker-1", "nats--worker-2", "worker-2--openai", "worker-2--postgres"):
         assert f'id="gl-{edge}"' in html and f'id="gp-{edge}"' in html

@@ -1,6 +1,7 @@
 {# timeline(items) — a Conversation's mails in time order (docs/ui-guidelines.md "Timeline").
-   Inbound Mail on the left, Agent Reply on the right. Each item is a TimelineItem
-   (alc.web.app): side "in" with .mail, or side "out" with .reply. An Agent Reply shows its
+   Inbound Mail on the left, Agent Reply on the right, events (Stalled, time skipped)
+   centred. Each item is a TimelineItem (alc.web.app): side "in" with .mail, side "out"
+   with .reply, or side "event" with .event. A reminder carries a "Reminder" chip. An Agent Reply shows its
    intended and actual recipient and its delivery state; the redirect banner is part of
    the stored body. Mail text is untrusted and always rendered escaped. #}
 {% from "components/chip.html" import chip %}
@@ -21,12 +22,27 @@
       <pre class="timeline__body" lang="de">{{ m.body_text }}</pre>
     </article>
   </li>
+  {%- elif item.side == "event" %}
+  {%- set e = item.event %}
+  <li class="timeline__item timeline__item--event">
+    <p class="timeline__event">
+      {%- if e.kind == "stalled" %}
+      {{ chip("Stalled", "red") }} <span>No answer from the Sender for too long: the Order Draft is Stalled{% if e.detail.get("from") %} (it waited in {{ e.detail["from"] }}){% endif %}. A person follows up.</span>
+      {%- elif e.kind == "time_skipped" %}
+      {{ chip("Simulated", "amber") }} <span>Time skipped by {{ e.detail.get("days") }} day{% if e.detail.get("days") != 1 %}s{% endif %} (developer tool).</span>
+      {%- else %}
+      <span>{{ e.kind }}</span>
+      {%- endif %}
+      <time class="timeline__time tabular">{{ e.at|local_time }}</time>
+    </p>
+  </li>
   {%- else %}
   {%- set r = item.reply %}
   <li class="timeline__item timeline__item--out">
     <article class="timeline__card" aria-label="Agent Reply, {{ r.created_at|local_time }}">
       <header class="timeline__head">
         <span class="timeline__kind">Agent Reply</span>
+        {%- if r.kind.value == "reminder" %} {{ chip("Reminder", "blue") }}{% endif %}
         {{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}
         <time class="timeline__time tabular">{{ r.created_at|local_time }}</time>
       </header>

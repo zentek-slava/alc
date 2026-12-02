@@ -34,7 +34,7 @@ COL = (120, 380, 620, 880, 1160)
 # The External systems zone: five tiles above the Workers, reached by a fan from Worker 1.
 # The Location directory refresh reaches the order history from the Scheduler along a
 # rail at the canvas's left rim.
-BAND = (c.SNOWFLAKE, c.ZENTEK_CONNECT, c.MYNATURE, c.SENDGRID, *NOT_BUILT)
+BAND = (c.SNOWFLAKE, c.ZENTEK_CONNECT, c.MYNATURE, c.SENDGRID, c.SALESFORCE, *NOT_BUILT)
 BAND_GAP = 120  # from the band's bottom to Worker 1's top: room for the fan's labels
 LEFT_RAIL_X = 20
 # Edges that repeat per replica run along rails: a short stub beside the replica carries
