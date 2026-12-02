@@ -183,6 +183,8 @@ def scored(service_point, customer="1000001", location="501", **scores):
     )[0]
     base = {"company": None, "street": None, "postcode": None, "city": None}
     base.update(scores)
+    # By default a fully agreeing company stands for an exact name match.
+    base.setdefault("company_exact", (base["company"] or 0) >= 1.0)
     return ScoredEntry(entry=entry, **base)
 
 
@@ -207,7 +209,7 @@ def test_at_most_eight_candidates():
 def test_exactly_one_strong_candidate_resolves():
     candidates = rank_candidates(
         [
-            scored("900001", company=0.95, street=0.9, postcode=1.0),
+            scored("900001", company=1.0, street=0.9, postcode=1.0),
             scored("900003", customer="2", location="2", company=0.3),
         ]
     )
@@ -219,10 +221,11 @@ def test_exactly_one_strong_candidate_resolves():
 def test_two_strong_candidates_need_a_tie_break():
     candidates = rank_candidates(
         [
-            scored("900001", company=0.95, street=0.9),
-            scored("900003", customer="2", location="2", company=0.95, street=0.9),
+            scored("900001", company=1.0, street=0.9),
+            scored("900003", customer="2", location="2", company=1.0, street=0.9),
         ]
     )
+    assert all(c.strong for c in candidates)
     decision = decide_resolution(candidates)
     assert decision.resolved is None
     assert len(decision.needs_tie_break) == 2
@@ -300,6 +303,10 @@ def test_company_agreement_takes_the_best_name_and_none_without_a_query():
         {"postcode": 1.0, "city": 1.0},  # a town is not an address
         {"company": 0.5, "street": 1.0, "postcode": 1.0, "city": 1.0},  # name contradicts
         {"company": 1.0, "city": 1.0, "postcode": 0.0},  # postcode contradicts
+        {"street": 1.0, "postcode": 1.0},  # no company: whoever is at that address
+        {"company": 1.0, "city": 1.0},  # a town is not an address
+        {"company": 0.9, "postcode": 1.0, "company_exact": False},  # only similar
+        {"company": 1.0, "street": 1.0, "house_number_agrees": False},  # another number
     ],
 )
 def test_one_field_or_a_contradiction_never_resolves(scores):
@@ -311,9 +318,8 @@ def test_one_field_or_a_contradiction_never_resolves(scores):
     "scores",
     [
         {"company": 1.0, "postcode": 1.0},
-        {"company": 0.9, "street": 0.85},
-        {"company": 1.0, "city": 1.0},
-        {"street": 1.0, "postcode": 1.0},
+        {"company": 0.9, "street": 0.85, "company_exact": True},
+        {"company": 1.0, "street": 1.0, "postcode": 1.0, "city": 1.0},
     ],
 )
 def test_two_independent_agreeing_fields_resolve(scores):
@@ -341,7 +347,7 @@ def test_near_duplicates_are_told_apart_by_the_postcode():
     "value",
     [
         "EN" + "١٢٣٤٥٦٧٨",  # Arabic-Indic digits
-        "EN" + "１２３４５６７８",  # fullwidth digits
+        "EN" + "".join(chr(0xFF11 + i) for i in range(8)),  # fullwidth digits
         "EN1234567٨",  # one non-ASCII digit
     ],
 )
@@ -352,3 +358,42 @@ def test_order_numbers_and_patterns_accept_ascii_digits_only(value):
     assert not is_order_number(value)
     assert not is_pattern(value) and not is_pattern(value + "%")
     assert Hints(order_numbers=[value]).cited_orders == []
+
+
+@pytest.mark.parametrize(
+    "query, name, exact",
+    [
+        ("Müller", "Müller & Söhne Bau GmbH", True),
+        ("Müller", "Möller Bau GmbH", False),  # a near-miss surname is another company
+        ("Mueller Bau", "Müller Bau GmbH", True),  # umlaut folding
+        ("MÜLLER", "müller gmbh", True),  # case
+        ("Müllerbau", "Müller Bau GmbH", True),  # a generic tail
+        ("Schmitt GmbH", "Schmidt GmbH", False),  # a typo is not exact
+        ("Schmidt Beispiel", "Schmidt GmbH", False),  # every distinctive word must match
+        ("Bau GmbH", "Bau GmbH", False),  # nothing distinctive
+        ("Straße", "Straße GmbH", True),
+        ("Groß", "Gross KG", True),  # ß folding
+    ],
+)
+def test_company_exact_is_exact_after_normalisation(query, name, exact):
+    from alc.domain.directory import company_exact
+
+    assert company_exact(query, name) is exact
+
+
+@pytest.mark.parametrize(
+    "given, known, agree",
+    [
+        ("Musterweg 1", "Musterweg 1", True),
+        ("Musterweg 1", "Musterweg 3", False),
+        ("Musterweg 12 a", "Musterweg 12a", True),
+        ("Musterweg 12a", "Musterweg 12b", False),
+        ("Musterweg", "Musterweg 3", True),  # one side without a number
+        ("Hauptstr. 3-5", "Hauptstr. 3", True),
+        ("Straße des 17. Juni", "Straße des 17. Juni 4", True),
+    ],
+)
+def test_house_numbers_must_be_equal_when_both_are_given(given, known, agree):
+    from alc.domain.directory import house_numbers_agree
+
+    assert house_numbers_agree(given, known) is agree

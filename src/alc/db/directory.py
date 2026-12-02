@@ -17,7 +17,9 @@ from alc.domain.directory import (
     ScanCursor,
     ScoredEntry,
     company_agreement,
+    company_exact,
     group_by_location,
+    house_numbers_agree,
     rank_candidates,
 )
 
@@ -163,6 +165,15 @@ class SqlLocationDirectory:
                     street=_f(r["s_street"]),
                     postcode=_f(r["s_postcode"]),
                     city=_f(r["s_city"]),
+                    company_exact=company_exact(
+                        params["company"],
+                        entry.customer_name,
+                        entry.customer_name_2,
+                        entry.location_name,
+                    ),
+                    house_number_agrees=house_numbers_agree(
+                        params["street"], entry.location_street
+                    ),
                 )
             )
         return rank_candidates(scored)

@@ -356,7 +356,13 @@ class FakeDirectory:
         return len(entries)
 
     async def search(self, company=None, street=None, postcode=None, city=None, free_text=None):
-        from alc.domain.directory import ScoredEntry, company_agreement, rank_candidates
+        from alc.domain.directory import (
+            ScoredEntry,
+            company_agreement,
+            company_exact,
+            house_numbers_agree,
+            rank_candidates,
+        )
 
         self.searches.append(
             {"company": company, "street": street, "postcode": postcode, "city": city}
@@ -378,6 +384,10 @@ class FakeDirectory:
                 street=sim(street, e.location_street),
                 postcode=None if postcode is None else float(e.location_postcode == postcode),
                 city=sim(city, e.location_city),
+                company_exact=company_exact(
+                    company, e.customer_name, e.customer_name_2, e.location_name
+                ),
+                house_number_agrees=house_numbers_agree(street, e.location_street),
             )
             if s.score > 0:
                 scored.append(s)
