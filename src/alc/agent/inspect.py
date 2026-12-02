@@ -30,6 +30,14 @@ from alc.domain.orders import (
     hand_over_words,
 )
 
+# Where a hand-over happened, for Order Drafts handed over before the reason was recorded.
+INFERRED_REASONS = {
+    "resolve": "customer_unclear",
+    "collect": "details_incomplete",
+    "interpret": "confirmation_unclear",
+    "finalise": "service_point_gone",
+}
+
 TRIGGERS = {
     "new_mail": "New Inbound Mail",
     "sender_reply": "Sender reply",
@@ -304,8 +312,10 @@ def build_run(
             if record is not None and record.run_id != prev_run:
                 trigger = TRIGGERS.get(record.trigger, record.trigger)
                 prev_run = record.run_id
-            elif record is None and (not steps or steps[-1].node == "wait"):
-                trigger = TRIGGERS["sender_reply" if steps else "new_mail"]
+            elif record is None and not steps:
+                trigger = TRIGGERS["new_mail"]
+            elif record is None and node == "wait" and after is not None:
+                trigger = TRIGGERS["sender_reply"]  # the reply that ended the wait
             nodes.append(node)
             if after is None:
                 waiting = node == "wait" and bool(snap.interrupts)
@@ -401,6 +411,9 @@ def build_run(
     hand_over = None
     if conversation.state == DraftState.HANDED_TO_HUMAN:
         hand_over = hand_over_words(conversation.handed_over_reason)
+        guess = INFERRED_REASONS.get(nodes[-1]) if nodes else None
+        if conversation.handed_over_reason is None and guess is not None:
+            hand_over = f"{hand_over_words(guess)} (from the path; not recorded)"
     return AgentRun(
         conversation,
         tuple(steps),

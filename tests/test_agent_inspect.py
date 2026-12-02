@@ -225,3 +225,17 @@ async def test_the_inspector_survives_a_broken_checkpointer():
     inspector = AgentInspector(FakeLog(ref(conversation, draft), records(h)), Broken())
     run = await inspector.run(conversation.id)
     assert run is not None and run.source == "step log"
+
+
+async def test_an_old_hand_over_without_a_reason_is_explained_from_its_path():
+    h = Harness()
+    conversation, _, _ = await h.request(Hints(company="Unbekannt AG"))
+    await h.reply(conversation, hints=Hints(company="Immer noch unbekannt"))
+    draft = dataclasses.replace(await h.store.draft(conversation.id), handed_over_reason=None)
+    run = build_run(ref(conversation, draft), await history(h, conversation), [], BASE_TIME)
+    assert run.source == "checkpoints"
+    assert run.hand_over == (
+        "Customer still unclear after one clarification (from the path; not recorded)"
+    )
+    triggers = [(s.node, s.trigger) for s in run.steps if s.trigger]
+    assert triggers == [("extract", "New Inbound Mail"), ("wait", "Sender reply")]
