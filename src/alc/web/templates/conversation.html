@@ -13,7 +13,10 @@
     <h1>Conversation {{ view.conversation.thread_token }}</h1>
     <p class="muted">What this Order Draft is: the mails with the Sender, what the agent understood, and what would have been sent.</p>
   </div>
-  {{ button("Back to Inbox", "quiet", href="/inbox") }}
+  <div class="panel__actions">
+    {{ button("Mark as incorrect", "secondary", href="/conversations/" ~ view.conversation.id ~ "/feedback") }}
+    {{ button("Back to Inbox", "quiet", href="/inbox") }}
+  </div>
 </header>
 <div class="split">
   {% call panel("Order Draft", strong=True, id="order-draft") %}

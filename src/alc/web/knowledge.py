@@ -125,7 +125,9 @@ class RateLimit:
         return True
 
 
-def add_knowledge_routes(app: FastAPI, *, settings, render, svc) -> None:
+def add_knowledge_routes(app: FastAPI, *, settings, render, svc):
+    """Adds the Knowledge routes; returns the skill API guard (shared with /api/feedback)."""
+
     def page(request: Request, name: str, status_code: int = 200, **context) -> Response:
         return render(
             request,
@@ -460,3 +462,5 @@ def add_knowledge_routes(app: FastAPI, *, settings, render, svc) -> None:
             )
         log.info("skill_api_proposal_created", proposal_id=str(proposal_id))
         return JSONResponse({"id": str(proposal_id), "status": "open"}, status_code=201)
+
+    return skill_caller

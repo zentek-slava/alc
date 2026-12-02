@@ -59,3 +59,7 @@ class WebServices:
     publisher: Callable[[], Awaitable[Publisher | None]] = _no_publisher
     # Knowledge Entries and Knowledge Proposals (alc.db.knowledge.SqlKnowledgeStore).
     knowledge: Any = None
+    # Feedback Cases and Benchmark runs (alc.db.feedback.SqlFeedbackStore).
+    feedback: Any = None
+    # The Location Directory, for the candidates on "Mark as incorrect".
+    directory: Any = None

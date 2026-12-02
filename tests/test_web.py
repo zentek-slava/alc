@@ -549,6 +549,7 @@ def test_navigation_has_only_built_pages(client):
         "/outbox",
         "/architecture",
         "/knowledge",
+        "/feedback",
     ]
     assert "admin" in nav
     assert "Sign out" in nav

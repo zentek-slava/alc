@@ -1,0 +1,27 @@
+{# choices(legend, name, options, value="", error=None, hint=None)
+   A list of radio options as large, whole-row targets inside a fieldset: options is a
+   list of (value, label) or (value, label, hint). The checked option is tinted green;
+   an error shows below in red with an icon. Works without JavaScript. #}
+{% macro choices(legend, name, options, value="", error=None, hint=None) -%}
+{%- set fid = "choices-" ~ name -%}
+<fieldset class="choices{% if error %} choices--invalid{% endif %}" id="{{ fid }}"
+  {%- if hint or error %} aria-describedby="{% if hint %}{{ fid }}-hint{% endif %}{% if error %} {{ fid }}-error{% endif %}"{% endif %}>
+  <legend class="choices__legend">{{ legend }}</legend>
+  {%- if hint %}<span class="field__hint" id="{{ fid }}-hint">{{ hint }}</span>{% endif %}
+  <div class="choices__list">
+    {%- for option in options %}
+    {%- set v, text = option[0], option[1] %}
+    <label class="choice">
+      <input type="radio" name="{{ name }}" value="{{ v }}"{% if v == value %} checked{% endif %}>
+      <span class="choice__text">{{ text }}{% if option|length > 2 and option[2] %}<span class="choice__hint">{{ option[2] }}</span>{% endif %}</span>
+    </label>
+    {%- endfor %}
+  </div>
+  {%- if error %}
+  <span class="field__error" id="{{ fid }}-error" role="alert">
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3.5h1.5v5h-1.5v-5Zm0 6.5h1.5v1.5h-1.5V11Z"/></svg>
+    {{ error }}
+  </span>
+  {%- endif %}
+</fieldset>
+{%- endmacro %}

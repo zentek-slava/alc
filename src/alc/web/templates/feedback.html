@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/empty.html" import empty %}
+{% from "components/table.html" import table %}
+{% from "components/filter_row.html" import filter_row %}
+{% from "components/toast.html" import toast %}
+{% block title %}Feedback{% endblock %}
+{% block content %}
+{% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
+<header class="glass panel page-head">
+  <div>
+    <h1>Feedback</h1>
+    <p class="muted">Mails the agent handled wrongly, as people marked them, and the Benchmark that replays them. Every case shows only replaced names, addresses and numbers.</p>
+  </div>
+</header>
+
+{{ filter_row(status_filters, status, "/feedback", "status", "Feedback Case status", extra="stage=" ~ stage) }}
+{{ filter_row(stage_filters, stage, "/feedback", "stage", "Feedback Case stage", extra="status=" ~ status) }}
+
+{% call panel("Feedback Cases", strong=True, id="cases") %}
+{% if cases %}
+{% call table([("Case", "nowrap"), ("Reported", "nowrap hide-narrow"), ("Stage", ""), ("What was wrong", "hide-narrow"), ("Status", ""), ("Latest Benchmark", "")], caption="Feedback Cases") %}
+  {% for c in cases %}
+  {% set r = latest.get(c.id) %}
+  <tr>
+    <td class="nowrap tabular"><a class="row-link" href="/feedback/cases/{{ c.id }}">{{ c.short_id }}</a></td>
+    <td class="nowrap tabular hide-narrow">{{ c.created_at|local_time }}</td>
+    <td>{{ stage_names[c.stage] }}</td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ what_names[c.what_wrong] }}</span></td>
+    <td><span class="chips">{{ chip(status_names[c.status], status_tones[c.status]) }}{% if c.pseudonymisation.value == "pending" %} {{ chip("Being pseudonymised", "blue") }}{% elif c.pseudonymisation.value == "blocked" %} {{ chip("Blocked", "red") }}{% endif %}</span></td>
+    <td>{% if c.stage.value == "other" %}<span class="muted">Not replayed</span>{% elif r is none %}<span class="muted">Not run yet</span>{% elif r[1] is none %}{{ chip("Not scored", "neutral") }}{% elif r[1] %}{{ chip("Passes", "green") }}{% else %}{{ chip("Fails", "red") }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% elif status == "open" and stage == "all" %}
+{{ empty("No open Feedback Case", "When the agent handles a mail wrongly, open the Inbound Mail or its Conversation and choose “Mark as incorrect”. The case appears here, and the improvement skill works on it.") }}
+{% else %}
+{{ empty("No Feedback Case matches", "Nothing is in this status and stage. Choose another filter above.") }}
+{% endif %}
+{% endcall %}
+
+{% include "_benchmark_panel.html" %}
+{% endblock %}

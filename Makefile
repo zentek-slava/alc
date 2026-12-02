@@ -15,7 +15,7 @@ TF_FLAGS     := -input=false -auto-approve
 
 SERVICES     := web poller worker scheduler migrate postgres
 
-.PHONY: help up down cluster image image-build platform status admin-password check-secrets check-image \
+.PHONY: help up down cluster image image-build platform status admin-password skill-env check-secrets check-image \
         $(addprefix logs-,$(SERVICES))
 
 help:
@@ -25,6 +25,7 @@ help:
 	@echo "make status          pods, ScaledObject, HPA"
 	@echo "make logs-<service>  follow logs of: $(SERVICES)"
 	@echo "make admin-password  print the generated UI admin password"
+	@echo "make skill-env       print export lines (ALC_URL, SKILL_API_TOKEN) for the improvement skill"
 
 up: check-secrets check-image cluster image-build platform
 	@echo "ALC is up: http://localhost:8080  (user: admin, password: make admin-password)"
@@ -72,3 +73,12 @@ $(addprefix logs-,$(SERVICES)): logs-%:
 
 admin-password:
 	@$(KUBECTL) get secret alc-secrets -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 --decode; echo
+
+# For the improvement skill: eval "$$(make skill-env)". Prints the local backend's URL
+# and the skill API token from the cluster secret to stdout only; nothing is written to
+# a file. Empty token: set SKILL_API_TOKEN in secrets/local.env and run make platform.
+skill-env:
+	@token="$$($(KUBECTL) get secret alc-secrets -o jsonpath='{.data.SKILL_API_TOKEN}' | base64 --decode)"; \
+	  test -n "$$token" || { echo "SKILL_API_TOKEN is empty in alc-secrets; set it in $(SECRETS_FILE) and run make platform." >&2; exit 1; }; \
+	  echo "export ALC_URL=http://localhost:8080"; \
+	  echo "export SKILL_API_TOKEN=$$token"

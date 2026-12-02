@@ -33,6 +33,7 @@ from alc.status import components as c
 from alc.status.derive import DESCRIPTIONS, NAMES, ORDER, ComponentView
 from alc.status.graph import build_graph
 from alc.web import throttle
+from alc.web.feedback import add_feedback_routes
 from alc.web.graph_layout import GraphLayout, layout_graph
 from alc.web.knowledge import add_knowledge_routes
 from alc.web.security import (
@@ -482,7 +483,8 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             send_edges=graph is None or layout != graph.key,
         )
 
-    add_knowledge_routes(app, settings=settings, render=render, svc=svc)
+    skill_caller = add_knowledge_routes(app, settings=settings, render=render, svc=svc)
+    add_feedback_routes(app, settings=settings, render=render, svc=svc, skill_caller=skill_caller)
     return app
 
 

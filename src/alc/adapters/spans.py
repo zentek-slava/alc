@@ -1,0 +1,45 @@
+"""The model pass of Feedback Case pseudonymisation (alc.domain.pseudonymise).
+
+The model is shown text that is already pseudonymised by the known values and patterns
+and returns only a list of remaining sensitive spans, never a rewritten text; the spans
+are replaced locally and checked by the fail-closed verifier. Errors are the LLM
+adapter's (alc.adapters.llm.LLMError).
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel
+
+from alc.adapters.llm import load_named_prompt, render_mail
+
+MAX_SPANS = 100
+
+SpanKind = Literal["person", "company", "street", "city", "number", "contact"]
+
+
+class _Span(BaseModel):
+    text: str
+    kind: SpanKind
+
+
+class _Spans(BaseModel):
+    spans: list[_Span]
+
+
+class OpenAISpanFinder:
+    """Uses the agent model's client and error handling (alc.adapters.llm)."""
+
+    def __init__(self, model) -> None:
+        self._model = model  # alc.adapters.llm.OpenAIAgentModel
+
+    @property
+    def configured(self) -> bool:
+        return self._model.configured
+
+    async def find(self, text: str) -> list[tuple[str, str]]:
+        out: _Spans = await self._model._parse(
+            load_named_prompt("pseudonymise"), render_mail("", text), _Spans
+        )
+        return [(s.text, s.kind) for s in out.spans[:MAX_SPANS]]

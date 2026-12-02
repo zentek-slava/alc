@@ -1,0 +1,60 @@
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/empty.html" import empty %}
+{% from "components/table.html" import table %}
+{% from "components/confirm.html" import confirm_dialog %}
+<div id="benchmark-live"{% if active %} hx-get="/feedback/benchmark" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+{% set run_button %}
+{%- if replayable and not active -%}
+{{ confirm_dialog("Run Benchmark…", "/feedback/benchmark", csrf_token,
+     "This replays " ~ replayable ~ " Feedback Case" ~ ("" if replayable == 1 else "s") ~ " with the knowledge and prompts in effect now: up to " ~ calls ~ " language model call" ~ ("" if calls == 1 else "s") ~ ". Nothing is sent and no Conversation changes.",
+     "Run Benchmark", "primary", id="run-benchmark") }}
+{%- endif -%}
+{% endset %}
+{% call panel("Benchmark", run_button, strong=True, id="benchmark") %}
+{% if active %}
+<div class="bench__progress" role="status">
+  {{ chip("Queued" if active.state == "queued" else "Running", "blue") }}
+  <progress max="{{ active.progress_total or 1 }}" value="{{ active.progress_done }}" aria-label="Benchmark progress"></progress>
+  <span class="tabular">{{ active.progress_done }} of {{ active.progress_total or "…" }} cases</span>
+</div>
+{% endif %}
+{% if history %}
+{% call table([("Run", "nowrap"), ("Started by", "hide-narrow"), ("Score", "nowrap"), ("Change", "nowrap"), ("Regressions", ""), ("Prompts and knowledge", "hide-narrow")], caption="Benchmark runs") %}
+  {% for row in history %}
+  {% set run = row.run %}
+  {% set t = run.totals or {} %}
+  <tr{% if row.regressions %} class="is-regressed"{% endif %}>
+    <td class="nowrap tabular">{{ run.created_at|local_time }}</td>
+    <td class="hide-narrow">{{ {"ui": "Feedback page", "skill": "Improvement skill", "cli": "Command line"}.get(run.trigger, run.trigger) }}{% if run.mode == "external" %} <span class="muted">(developer machine)</span>{% endif %}</td>
+    <td class="nowrap tabular">
+      {%- if run.state == "finished" -%}
+      {{ t.get("passed", 0) }} of {{ t.get("scored", 0) }} · {{ percent(t.get("score")) }}{% if t.get("errors") %} <span class="muted">({{ t["errors"] }} not scored)</span>{% endif %}
+      {%- elif run.state == "failed" -%}{{ chip("Failed", "red") }}{% if run.error %} <span class="table__sub muted">{{ run.error }}</span>{% endif %}
+      {%- else -%}{{ chip("Queued" if run.state == "queued" else "Running", "blue") }}{%- endif -%}
+    </td>
+    <td class="nowrap tabular">
+      {%- if row.delta_passed is none -%}<span class="muted">-</span>
+      {%- else -%}<span class="{{ 'delta--up' if row.delta_passed > 0 else ('delta--down' if row.delta_passed < 0 else 'muted') }}">{{ "%+d"|format(row.delta_passed) }} passed{% if row.delta_points %} ({{ "%+d"|format(row.delta_points) }} points){% endif %}</span>{%- endif -%}
+    </td>
+    <td>
+      {%- if row.regressions -%}
+      {{ chip(row.regressions|length ~ " regressed", "red") }}
+      <p class="bench__regressions">{% for cid in row.regressions %}<a href="/feedback/cases/{{ cid }}" class="tabular">{{ (cid|string)[:8] }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {%- elif run.state == "finished" and row.previous -%}<span class="muted">None</span>
+      {%- else -%}<span class="muted">-</span>{%- endif -%}
+    </td>
+    <td class="hide-narrow">
+      <span class="chips">{% if run.what_if %}{{ chip("What-if", "amber") }}{% endif %}{% if run.proposal_ids %} {{ chip(run.proposal_ids|length ~ " open proposal" ~ ("" if run.proposal_ids|length == 1 else "s"), "blue") }}{% endif %}</span>
+      <span class="table__sub muted tabular">{{ run.prompt_version or "" }}</span>
+    </td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% elif replayable %}
+{{ empty("No Benchmark run yet", "Run the Benchmark to see how many Feedback Cases the agent now handles correctly. Each later run shows what improved and what regressed.") }}
+{% else %}
+{{ empty("Nothing to replay yet", "The Benchmark replays every open and addressed Feedback Case. Once a case is saved and pseudonymised, you can run it here.") }}
+{% endif %}
+{% endcall %}
+</div>

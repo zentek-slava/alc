@@ -1,0 +1,339 @@
+"""Turns a pending Feedback Case into its pseudonymised record (runs in the worker).
+
+The web stores what a person reported (stage, expected values, an optional note) with
+references to the source mail and Conversation, and queues the case; the web has no
+model access. Here the worker reads the originals, builds what the agent did (actual
+output), the relevant mail and, for Customer Resolution and order details, a snapshot of
+the candidate directory entries the agent saw, and pseudonymises all of it in one
+`Pseudonymiser` (alc.domain.pseudonymise): structured knowns, patterns, the model's
+span list, and the fail-closed verifier. Only a verified record is stored; otherwise the
+case is "blocked" and keeps no text at all. No raw mail text is ever written into a
+Feedback Case, and nothing of the content is logged.
+"""
+
+from __future__ import annotations
+
+import random
+import secrets
+import uuid
+from dataclasses import fields
+from datetime import timedelta
+
+from alc.adapters.llm import LLMError
+from alc.domain.directory import DirectoryEntry
+from alc.domain.feedback import Stage, candidate_key
+from alc.domain.orders import DraftState, ReplyKind
+from alc.domain.pseudonymise import Pseudonymiser
+from alc.logging import get_logger
+
+log = get_logger(__name__)
+
+CLAIM_TTL = timedelta(minutes=5)
+MAX_ATTEMPTS = 3
+PENDING_MAX_AGE = timedelta(hours=24)  # a case still pending then is blocked
+
+# How each directory field is pseudonymised; fields not listed are kept (container,
+# waste type, AVV code and description, actions, dates and quantities).
+_COMPANY_FIELDS = (
+    "customer_name",
+    "customer_name_2",
+    "location_name",
+    "commissioned_disposer_name",
+    "performing_disposer_name",
+)
+_NUMBER_FIELDS = (
+    "service_point",
+    "customer_number",
+    "location_id",
+    "location_number",
+    "container_number",
+    "commissioned_disposer_number",
+    "performing_disposer_number",
+)
+_INTENT_BY_STATE = {
+    DraftState.CONFIRMED: "confirm",
+    DraftState.DECLINED: "decline",
+    DraftState.COLLECTING_DETAILS: "change",
+    DraftState.RESOLVING_CUSTOMER: "change",
+    DraftState.AWAITING_CONFIRMATION: "unclear",
+    DraftState.HANDED_TO_HUMAN: "unclear",
+    DraftState.STALLED: "unclear",
+}
+
+
+def _strings(value) -> list[str]:
+    """Every string inside a JSON-like value (what the verifier checks)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in (*_strings(k), *_strings(v))]
+    if isinstance(value, list | tuple):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+class CaseBuilder:
+    def __init__(
+        self,
+        *,
+        feedback,  # alc.db.feedback.SqlFeedbackStore
+        mails,  # MailStore
+        conversations,  # SqlConversationStore
+        directory,  # LocationDirectory (read-only use)
+        knowledge,  # SqlKnowledgeStore (knowledge_use), or None
+        spans,  # alc.adapters.spans.OpenAISpanFinder
+        prompt_version: str,
+        rng_factory=lambda: random.Random(secrets.randbits(64)),  # noqa: S311
+    ) -> None:
+        self._feedback = feedback
+        self._mails = mails
+        self._conversations = conversations
+        self._directory = directory
+        self._knowledge = knowledge
+        self._spans = spans
+        self._prompt_version = prompt_version
+        self._rng_factory = rng_factory
+
+    async def process(self, case_id: uuid.UUID) -> str:
+        """done | blocked | retry | skipped (claimed elsewhere or already processed)."""
+        claim = await self._feedback.claim_pending(case_id, CLAIM_TTL)
+        if claim is None:
+            return "skipped"
+        try:
+            return await self._process(claim)
+        except LLMError as exc:
+            if claim["attempts"] >= MAX_ATTEMPTS:
+                await self._feedback.block_case(case_id, "model_unavailable")
+                return "blocked"
+            await self._feedback.release_pending(case_id)
+            log.warning("feedback_case_retry", feedback_case_id=str(case_id), error=str(exc))
+            return "retry"
+        except Exception as exc:
+            log.error(
+                "feedback_case_failed", feedback_case_id=str(case_id), error=type(exc).__name__
+            )
+            if claim["attempts"] >= MAX_ATTEMPTS:
+                await self._feedback.block_case(case_id, "failed")
+                return "blocked"
+            await self._feedback.release_pending(case_id)
+            return "retry"
+
+    async def _block(self, case_id: uuid.UUID, reason: str) -> str:
+        await self._feedback.block_case(case_id, reason)
+        log.warning("feedback_case_blocked", feedback_case_id=str(case_id), reason=reason)
+        return "blocked"
+
+    async def _process(self, claim: dict) -> str:
+        case_id: uuid.UUID = claim["id"]
+        if not self._spans.configured:
+            return await self._block(case_id, "model_not_configured")
+        mail = await self._mails.get(claim["inbound_mail_id"]) if claim["inbound_mail_id"] else None
+        if mail is None:
+            return await self._block(case_id, "source_purged")
+        stage: Stage = claim["stage"]
+        view = None
+        if claim["conversation_id"] is not None:
+            view = await self._conversations.view(claim["conversation_id"])
+            if view is None:
+                return await self._block(case_id, "source_purged")
+
+        p = Pseudonymiser(self._rng_factory())
+        senders = [mail] + (list(view.mails) if view else [])
+        for m in senders:
+            p.person(m.sender_name)
+            if m.sender_address:
+                p.email(m.sender_address)
+
+        # The candidates the agent saw, as directory entries (resolution and details).
+        entries: list[DirectoryEntry] = []
+        if view is not None and stage in (Stage.RESOLUTION, Stage.DETAILS):
+            keys = [
+                (cn, lid)
+                for cn, lid, _ in await self._feedback.candidates_seen(view.draft.conversation_id)
+            ]
+            draft_key = (view.draft.customer_number or "", view.draft.location_id or "")
+            if (view.draft.customer_number or view.draft.location_id) and draft_key not in keys:
+                keys.append(draft_key)
+            for cn, lid in keys:
+                entries.extend(await self._directory.location_entries(cn or None, lid or None))
+        for e in entries:
+            self._register_entry(p, e)
+        if view is not None:
+            d = view.draft
+            p.company(d.customer_name)
+            p.company(d.location_name)
+            for value in (d.customer_number, d.location_id, d.service_point):
+                p.number(value)
+
+        actual = self._actual(stage, mail, view)
+        expected = dict(claim["expected"])
+        texts = [mail.subject, mail.body_text, claim["note"] or None]
+        first = p.run(texts)
+        seen = "\n".join(t for t in first if t)
+        spans = await self._spans.find(seen)
+        p.add_spans(spans, seen)
+        subject, body, note = p.run(texts)
+
+        record_input: dict = {
+            "mail": {
+                "subject": subject or "",
+                "body": body or "",
+                "received_at": mail.received_at.isoformat(),
+            }
+        }
+        if entries:
+            record_input["candidates"] = [self._entry(p, e) for e in entries]
+        if view is not None and stage in (
+            Stage.DETAILS,
+            Stage.RESOLUTION,
+            Stage.REPLY_INTERPRETATION,
+        ):
+            record_input["draft"] = self._draft(p, view.draft)
+        actual = self._pseudonymise_outcome(p, actual)
+        expected = self._pseudonymise_outcome(p, expected)
+
+        verdict = p.verify(_strings(record_input) + _strings(actual) + _strings(expected) + [note])
+        if not verdict.ok:
+            log.warning(
+                "feedback_case_not_pseudonymised",
+                feedback_case_id=str(case_id),
+                leaks=list(verdict.leaks),
+            )
+            return await self._block(case_id, "verifier:" + ",".join(verdict.leaks)[:50])
+
+        used = []
+        if self._knowledge is not None:
+            used = [
+                {"entry_id": str(u["entry_id"]), "version": u["entry_version"], "step": u["step"]}
+                for u in await self._knowledge.uses_for_mail(mail.id)
+            ]
+        await self._feedback.complete_case(
+            case_id,
+            pseudonymised_input=record_input,
+            actual=actual,
+            expected=expected,
+            note=note,
+            knowledge_used=used,
+            prompt_version=self._prompt_version,
+            replaced_count=p.replaced,
+        )
+        log.info(
+            "feedback_case_pseudonymised",
+            feedback_case_id=str(case_id),
+            replaced=p.replaced,
+            model_spans=len(spans),
+        )
+        return "done"
+
+    # --- what the agent did -----------------------------------------------------------
+
+    @staticmethod
+    def _actual(stage: Stage, mail, view) -> dict:
+        if stage is Stage.CLASSIFICATION or view is None:
+            return {
+                "category": mail.category.value if mail.category else None,
+                "confidence": mail.category_confidence,
+            }
+        d = view.draft
+        if stage is Stage.RESOLUTION:
+            resolved = bool(d.customer_number or d.location_id)
+            return {
+                "candidate": candidate_key(d.customer_number, d.location_id) if resolved else None
+            }
+        if stage in (Stage.DETAILS, Stage.EXTRACTION):
+            asked = any(
+                r.kind in (ReplyKind.DETAILS, ReplyKind.CLARIFICATION) for r in view.replies
+            )
+            return {
+                "fields": {
+                    "action": d.action,
+                    "container": d.container,
+                    "waste_type": d.waste_type,
+                    "quantity": d.quantity,
+                    "requested_date": d.requested_date.isoformat() if d.requested_date else None,
+                },
+                "asks": asked,
+            }
+        if stage is Stage.REPLY_INTERPRETATION:
+            return {
+                "intent": _INTENT_BY_STATE.get(d.state, "unclear"),
+                "derived_from": "draft_state",
+            }
+        return {"draft_state": d.state.value}
+
+    # --- pseudonymising structured values ------------------------------------------------
+
+    @staticmethod
+    def _register_entry(p: Pseudonymiser, e: DirectoryEntry) -> None:
+        for name in _COMPANY_FIELDS:
+            p.company(getattr(e, name))
+        for name in _NUMBER_FIELDS:
+            p.number(getattr(e, name))
+        p.street(e.location_street)
+        p.postcode(e.location_postcode)
+        p.city(e.location_city)
+        if e.last_order_number:
+            p.order_number(e.last_order_number)
+
+    @staticmethod
+    def _entry(p: Pseudonymiser, e: DirectoryEntry) -> dict:
+        out = {}
+        for f in fields(DirectoryEntry):
+            value = getattr(e, f.name)
+            if f.name in _COMPANY_FIELDS:
+                value = p.company(value)
+            elif f.name in _NUMBER_FIELDS:
+                value = p.number(value)
+            elif f.name == "location_street":
+                value = p.street(value)
+            elif f.name == "location_postcode":
+                value = p.postcode(value)
+            elif f.name == "location_city":
+                value = p.city(value)
+            elif f.name == "last_order_number":
+                value = p.order_number(value) if value else None
+            elif f.name == "last_seen_at":
+                value = None
+            elif f.name == "last_order_date":
+                value = value.isoformat() if value else None
+            out[f.name] = value
+        return out
+
+    @staticmethod
+    def _draft(p: Pseudonymiser, d) -> dict:
+        return {
+            "state": d.state.value,
+            "customer_number": p.number(d.customer_number),
+            "customer_name": p.company(d.customer_name),
+            "location_id": p.number(d.location_id),
+            "location_name": p.company(d.location_name),
+            "location_address": p.text(d.location_address),
+            "service_point": p.number(d.service_point),
+            "action": d.action,
+            "container": d.container,
+            "waste_type": d.waste_type,
+            "quantity": d.quantity,
+            "requested_date": d.requested_date.isoformat() if d.requested_date else None,
+            "confirmation_rounds": d.confirmation_rounds,
+        }
+
+    @staticmethod
+    def _key(p: Pseudonymiser, key: str | None) -> str | None:
+        if not key:
+            return key
+        cn, _, lid = key.partition("/")
+        return candidate_key(p.number(cn) if cn else cn, p.number(lid) if lid else lid)
+
+    def _pseudonymise_outcome(self, p: Pseudonymiser, value: dict) -> dict:
+        out = dict(value)
+        if "candidate" in out:
+            out["candidate"] = self._key(p, out["candidate"])
+        if isinstance(out.get("fields"), dict):
+            fields_ = dict(out["fields"])
+            for name in ("container", "waste_type"):
+                if isinstance(fields_.get(name), str):
+                    fields_[name] = p.text(fields_[name])
+            out["fields"] = fields_
+        if isinstance(out.get("reason"), str):
+            out["reason"] = p.text(out["reason"])
+        return out

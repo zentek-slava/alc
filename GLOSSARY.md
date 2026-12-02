@@ -91,3 +91,11 @@ _Avoid_: Bug, flag, incorrect email
 **Benchmark**:
 The full set of Feedback Cases, re-run to score the agent.
 _Avoid_: Eval set, test set
+
+**Benchmark run**:
+One replay of every open and addressed Feedback Case through the agent's interpretation in a dry run, scored exactly; a what-if run also treats open Knowledge Proposals (or working-copy prompts) as in effect.
+_Avoid_: Eval, test run
+
+**Regression**:
+A Feedback Case that passed in the baseline Benchmark run and fails in a later one.
+_Avoid_: Breakage

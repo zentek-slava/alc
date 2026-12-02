@@ -31,6 +31,9 @@ log = get_logger(__name__)
 STREAM = "ALC"
 SUBJECT = "alc.mail.inbound"
 CONSUMER = "worker"
+# Background jobs (alc.jobs: Feedback Case pseudonymisation, Benchmark runs) share the
+# stream under their own subjects and consumer; their messages carry only a job id.
+JOB_SUBJECTS = "alc.job.>"
 # ack_wait must stay comfortably above the worst-case time to handle one message:
 # one classify call is at most LLM_TIMEOUT_SECONDS (45 s) x (1 + LLM_MAX_RETRIES (1))
 # = 90 s (alc.adapters.llm), plus database round trips and the SDK's retry back-off.
@@ -88,7 +91,7 @@ def dedup_id(mail_id: uuid.UUID, attempts: int) -> str:
 def stream_config() -> StreamConfig:
     return StreamConfig(
         name=STREAM,
-        subjects=[SUBJECT],
+        subjects=[SUBJECT, JOB_SUBJECTS],
         retention=RetentionPolicy.WORK_QUEUE,
         storage=StorageType.FILE,
         duplicate_window=DUPLICATE_WINDOW_SECONDS,
@@ -238,6 +241,10 @@ class JetStreamQueue:
         if self._js is None:
             raise RuntimeError("queue not connected")
         return self._js
+
+    def jetstream(self) -> JetStreamContext:
+        """The JetStream context, for alc.jobs (raises while not connected)."""
+        return self._jetstream()
 
     async def publish_mail(self, mail_id: uuid.UUID, dedup_id: str | None = None) -> None:
         headers = {"Nats-Msg-Id": dedup_id} if dedup_id else None

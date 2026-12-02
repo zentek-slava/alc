@@ -1,0 +1,551 @@
+"""Feedback Cases and the Benchmark without a database: the form's expected values,
+exact scoring, run totals and regressions, the pg_trgm emulation, the dry-run harness
+(real Order Draft nodes, nothing sent or written), what-if knowledge, the runner, the
+job loop's dispatch and the candidate recorder. All data is invented."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import date
+
+import pytest
+
+from alc.adapters.llm import LLMError
+from alc.benchmark import harness, prompt_version
+from alc.benchmark.knowledge import InMemoryKnowledgeStore, WhatIfStore, proposal_as_entry
+from alc.benchmark.runner import score_case, score_cases
+from alc.candidates import RecordingAgent, RecordingDirectory, current_conversation
+from alc.domain import Category, Classification
+from alc.domain.directory import DirectoryEntry
+from alc.domain.feedback import (
+    NONE_OF_THESE,
+    SHOULD_BE_UNCLEAR,
+    CaseResult,
+    Stage,
+    WhatWrong,
+    candidate_key,
+    clean_note,
+    expected_calls,
+    expected_from_form,
+    normalise_date,
+    options_for,
+    regressions,
+    score,
+    stage_for,
+    summarise,
+)
+from alc.domain.knowledge import AppliesTo, EntryStatus, Kind, KnowledgeEntry
+from alc.domain.orders import Hints
+from alc.domain.trigram import similarity, word_similarity
+from alc.jobs import BENCHMARK_SUBJECT, FEEDBACK_SUBJECT, Jobs
+from alc.knowledge import KnowledgeBase
+from tests.fakes import FakeAgentModel, FakeClassifier, FakeEmbedder, FakeStatusStore
+
+# --- the form and scoring ----------------------------------------------------------------
+
+
+def test_a_mail_outside_a_conversation_can_only_be_wrong_in_category_or_otherwise():
+    assert options_for(False) == [WhatWrong.CATEGORY, WhatWrong.OTHER]
+    assert len(options_for(True)) == len(WhatWrong)
+
+
+@pytest.mark.parametrize(
+    ("what", "resolved", "stage"),
+    [
+        (WhatWrong.CATEGORY, False, Stage.CLASSIFICATION),
+        (WhatWrong.CUSTOMER_LOCATION, True, Stage.RESOLUTION),
+        (WhatWrong.ORDER_DETAILS, True, Stage.DETAILS),
+        (WhatWrong.ORDER_DETAILS, False, Stage.EXTRACTION),
+        (WhatWrong.ASKING, True, Stage.DETAILS),
+        (WhatWrong.REPLY_UNDERSTANDING, True, Stage.REPLY_INTERPRETATION),
+        (WhatWrong.OTHER, True, Stage.OTHER),
+    ],
+)
+def test_what_was_wrong_decides_the_stage(what, resolved, stage):
+    assert stage_for(what, resolved) is stage
+
+
+def test_expected_values_are_structured_and_validated():
+    ok, errors = expected_from_form(WhatWrong.CATEGORY, {"expected_category": "Reklamation"})
+    assert ok == {"category": "Reklamation"} and errors == {}
+    assert expected_from_form(WhatWrong.CATEGORY, {"expected_category": "Spam"})[0] is None
+
+    keys = ["4711/L1", "4712/L2"]
+    chosen, _ = expected_from_form(
+        WhatWrong.CUSTOMER_LOCATION, {"expected_candidate": "4712/L2"}, keys
+    )
+    assert chosen == {"candidate": "4712/L2", "outcome": "candidate"}
+    for outcome in (NONE_OF_THESE, SHOULD_BE_UNCLEAR):
+        got, _ = expected_from_form(
+            WhatWrong.CUSTOMER_LOCATION, {"expected_candidate": outcome}, keys
+        )
+        assert got == {"candidate": None, "outcome": outcome}
+    # a key the agent never saw cannot be chosen
+    assert (
+        expected_from_form(WhatWrong.CUSTOMER_LOCATION, {"expected_candidate": "9999/L9"}, keys)[0]
+        is None
+    )
+
+    details, errors = expected_from_form(
+        WhatWrong.ORDER_DETAILS,
+        {
+            "expected_action": "tauschen",
+            "expected_quantity": "2",
+            "expected_requested_date": "10.12.2026",
+            "expected_container": " 7 m³  Absetzmulde ",
+        },
+    )
+    assert errors == {}
+    assert details == {
+        "fields": {
+            "action": "tauschen",
+            "container": "7 m³ Absetzmulde",
+            "quantity": 2,
+            "requested_date": "2026-12-10",
+        },
+        "asks": None,
+    }
+    _, errors = expected_from_form(
+        WhatWrong.ORDER_DETAILS,
+        {"expected_action": "sprengen", "expected_quantity": "0", "expected_requested_date": "x"},
+    )
+    assert set(errors) == {"expected_action", "expected_quantity", "expected_requested_date"}
+    assert "expected_action" in expected_from_form(WhatWrong.ORDER_DETAILS, {})[1]
+    asking, _ = expected_from_form(WhatWrong.ASKING, {"expected_asks": "no"})
+    assert asking == {"fields": {}, "asks": False}
+    assert "expected_asks" in expected_from_form(WhatWrong.ASKING, {})[1]
+
+    assert expected_from_form(WhatWrong.REPLY_UNDERSTANDING, {"expected_intent": "decline"})[0] == {
+        "intent": "decline"
+    }
+    assert expected_from_form(WhatWrong.REPLY_UNDERSTANDING, {"expected_intent": "x"})[0] is None
+    assert expected_from_form(WhatWrong.OTHER, {}) == ({}, {})
+
+
+def test_the_note_is_limited_to_500_characters():
+    assert clean_note("  kurz \r\n ") == ("kurz", None)
+    assert clean_note("x" * 501)[1] is not None
+
+
+def test_dates_are_compared_as_iso_dates():
+    assert normalise_date("1.2.27") == "2027-02-01"
+    assert normalise_date("2026-12-10T00:00:00") == "2026-12-10"
+    assert normalise_date(date(2026, 12, 10)) == "2026-12-10"
+    assert normalise_date("31.02.2026") is None
+
+
+def test_scoring_is_exact_per_field():
+    assert score(Stage.CLASSIFICATION, {"category": "Reklamation"}, {"category": "Reklamation"})
+    assert not score(
+        Stage.CLASSIFICATION, {"category": "Reklamation"}, {"category": "General Inquiry"}
+    ).passed
+
+    want = {"candidate": "1/A", "outcome": "candidate"}
+    assert score(Stage.RESOLUTION, want, {"candidate": "1/A"}).passed
+    assert not score(Stage.RESOLUTION, want, {"candidate": "2/B"}).passed
+    unclear = {"candidate": None, "outcome": SHOULD_BE_UNCLEAR}
+    assert score(Stage.RESOLUTION, unclear, {"candidate": None}).passed
+    assert not score(Stage.RESOLUTION, unclear, {"candidate": "1/A"}).passed
+
+    want = {"fields": {"container": "7 m³ Absetzmulde", "requested_date": "2026-12-10"}}
+    got = {"fields": {"container": "7 m3  absetzmulde", "requested_date": "10.12.2026"}}
+    result = score(Stage.DETAILS, want, got)
+    assert result.passed and set(result.detail) == {"container", "requested_date"}
+    wrong = score(Stage.DETAILS, {"fields": {"quantity": 2}, "asks": False}, {"fields": {
+        "quantity": 2}, "asks": True})  # fmt: skip
+    assert not wrong.passed and wrong.detail["asks"]["ok"] is False
+
+    assert score(Stage.REPLY_INTERPRETATION, {"intent": "decline"}, {"intent": "decline"}).passed
+    assert not score(Stage.OTHER, {}, {}).passed
+
+
+def test_totals_per_stage_and_regressions():
+    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    totals = summarise(
+        [
+            CaseResult(a, Stage.CLASSIFICATION, True),
+            CaseResult(b, Stage.CLASSIFICATION, False),
+            CaseResult(c, Stage.DETAILS, None, {"error": "LLMError"}),
+        ]
+    )
+    assert totals["passed"] == 1 and totals["scored"] == 2 and totals["errors"] == 1
+    assert totals["score"] == 0.5
+    assert totals["per_stage"]["classification"] == {"passed": 1, "scored": 2}
+    assert totals["per_stage"]["details"] == {"passed": 0, "scored": 0}
+    # a pass that now fails is a regression; an error is not; a new failure is not
+    assert regressions({a: True, b: True, c: True}, {a: False, b: None, c: True}) == [a]
+    assert regressions({}, {a: False}) == []
+    assert expected_calls([Stage.CLASSIFICATION, Stage.RESOLUTION, Stage.OTHER]) == 3
+
+
+def test_prompt_version_names_the_prompts_in_effect():
+    version = prompt_version()
+    assert version.startswith("prompts-") and len(version) == len("prompts-") + 12
+    assert prompt_version() == version
+
+
+# --- pg_trgm emulation -------------------------------------------------------------------
+
+
+def test_trigram_similarity_follows_postgresql():
+    assert similarity("Musterstadt", "Musterstadt") == 1.0
+    assert similarity("Musterstadt", "Beispielhausen") < 0.3
+    assert word_similarity("Kranzhuber", "Kranzhuber Bau GmbH") == 1.0
+    assert word_similarity("Kranzhubr", "Kranzhuber Bau GmbH") >= 0.6
+    assert word_similarity("QZ-Wechsel", "Bitte QZ-Wechsel morgen") == 1.0
+    assert word_similarity("Umleerung", "Bitte QZ-Wechsel morgen") < 0.6
+
+
+# --- the dry-run harness -------------------------------------------------------------------
+
+
+def _entry(cn: str, lid: str, company: str, street: str, **values) -> dict:
+    base = {
+        "service_point": "1",
+        "customer_number": cn,
+        "customer_name": company,
+        "location_id": lid,
+        "location_name": company,
+        "location_street": street,
+        "location_postcode": "80331",
+        "location_city": "Musterstadt",
+        "container": "7 m³ Absetzmulde",
+        "waste_type": "Bauschutt",
+    }
+    return DirectoryEntry(**{**base, **values}).to_dict()
+
+
+CASE_INPUT = {
+    "mail": {
+        "subject": "Containertausch",
+        "body": "Bitte die Mulde in der Ahornweg 3 am 10.12.2026 tauschen. Gruss, Firma Kranzhuber",
+        "received_at": "2026-12-01T08:00:00+00:00",
+    },
+    "candidates": [
+        _entry("100001", "L1", "Kranzhuber Bau", "Ahornweg 3"),
+        _entry("100002", "L7", "Lindner Tiefbau", "Birkenallee 9", location_postcode="80999"),
+    ],
+    "draft": {
+        "state": "collecting_details",
+        "customer_number": "100001",
+        "customer_name": "Kranzhuber Bau",
+        "location_id": "L1",
+        "location_name": "Kranzhuber Bau",
+        "location_address": "Ahornweg 3, 80331 Musterstadt",
+        "service_point": "1",
+        "action": "tauschen",
+        "container": "7 m³ Absetzmulde",
+        "waste_type": "Bauschutt",
+        "quantity": 1,
+        "requested_date": "2026-12-10",
+    },
+}
+
+
+def _hints(**values) -> Hints:
+    return Hints(**values)
+
+
+async def test_replay_of_classification_uses_the_classifier_and_knowledge():
+    classifier = FakeClassifier(Classification(Category.REKLAMATION, 0.9, "invented"))
+    replayed = await harness.replay(
+        Stage.CLASSIFICATION, CASE_INPUT, classifier=classifier, model=None, retriever=None
+    )
+    assert replayed.observed == {"category": "Reklamation"} and replayed.calls == 1
+    assert classifier.calls == [("Containertausch", CASE_INPUT["mail"]["body"])]
+
+
+async def test_replay_of_resolution_searches_only_the_snapshot():
+    model = FakeAgentModel()
+    model.default = _hints(company="Kranzhuber Bau", street="Ahornweg 3", postcode="80331")
+    replayed = await harness.replay(
+        Stage.RESOLUTION, CASE_INPUT, classifier=None, model=model, retriever=None
+    )
+    assert replayed.observed == {"candidate": candidate_key("100001", "L1")}
+    assert replayed.calls >= 1
+
+
+async def test_replay_of_resolution_without_a_match_chooses_nothing():
+    model = FakeAgentModel()
+    model.default = _hints(company="Gänzlich Unbekannt", postcode="01001")
+    replayed = await harness.replay(
+        Stage.RESOLUTION, CASE_INPUT, classifier=None, model=model, retriever=None
+    )
+    assert replayed.observed == {"candidate": None}
+
+
+async def test_replay_of_order_details_collects_on_the_resolved_location():
+    model = FakeAgentModel()
+    model.default = _hints(action="tauschen", requested_date="2026-12-10", quantity=1)
+    replayed = await harness.replay(
+        Stage.DETAILS, CASE_INPUT, classifier=None, model=model, retriever=None
+    )
+    fields = replayed.observed["fields"]
+    assert fields["action"] == "tauschen" and fields["requested_date"] == "2026-12-10"
+    assert fields["container"] == "7 m³ Absetzmulde"
+
+
+async def test_replay_of_a_reply_returns_the_models_reading():
+    model = FakeAgentModel()
+    model.intents = ["decline"]
+    replayed = await harness.replay(
+        Stage.REPLY_INTERPRETATION, CASE_INPUT, classifier=None, model=model, retriever=None
+    )
+    assert replayed.observed == {"intent": "decline"} and replayed.calls == 1
+
+
+async def test_the_dry_run_never_sends_or_writes():
+    sent = await harness.NullSender().send(type("Reply", (), {"subject": "s", "body": "b"})())
+    assert sent.state == "refused"
+    store = harness.DryRunStore(
+        harness._draft(CASE_INPUT, harness.DraftState.RESOLVING_CUSTOMER, resolved=False)
+    )
+    await store.record_outbound(uuid.uuid4(), "zentek", "dry_run", {})
+    await store.record_reply(uuid.uuid4(), None, "details")
+    assert store.outbound == ["zentek"] and store.replies == [harness.ReplyKind.DETAILS]
+    # The harness imports nothing that writes: no database, no queue, no HTTP sender.
+    from pathlib import Path
+
+    import alc.benchmark.harness as module
+
+    source = Path(module.__file__).read_text(encoding="utf-8")  # noqa: ASYNC240
+    imports = [line for line in source.splitlines() if line.startswith(("import ", "from "))]
+    for forbidden in ("alc.db", "sqlalchemy", "alc.queue", "httpx", "nats"):
+        assert not any(forbidden in line for line in imports), forbidden
+
+
+async def test_a_provider_failure_is_not_scored():
+    model = FakeAgentModel()
+    model.fail = LLMError("provider down")
+
+    @dataclass
+    class Case:
+        id: uuid.UUID = field(default_factory=uuid.uuid4)
+        stage: str = "details"
+        input: dict = field(default_factory=lambda: CASE_INPUT)
+        expected: dict = field(default_factory=lambda: {"fields": {"quantity": 1}})
+
+    result = await score_case(Case(), classifier=None, model=model, retriever=None)
+    assert result.passed is None and result.detail == {"error": "LLMError"}
+
+    model.fail = None
+    model.default = _hints(action="tauschen", requested_date="2026-12-10", quantity=1)
+    seen = []
+
+    async def on_result(r):
+        seen.append(r.case_id)
+
+    cases = [Case(), Case()]
+    results = await score_cases(
+        cases, classifier=None, model=model, retriever=None, on_result=on_result
+    )
+    assert [r.passed for r in results] == [True, True] and len(seen) == 2
+
+
+# --- what-if knowledge ----------------------------------------------------------------------
+
+
+def _knowledge(title: str, body: str, **values) -> KnowledgeEntry:
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    base = {
+        "id": uuid.uuid4(),
+        "title": title,
+        "body": body,
+        "kind": Kind.DEFINITION,
+        "applies_to": AppliesTo.EXTRACTION,
+        "status": EntryStatus.ACTIVE,
+        "version": 1,
+        "created_by": "admin",
+        "created_at": now,
+        "updated_at": now,
+        "searchable": False,
+    }
+    return KnowledgeEntry(**{**base, **values})
+
+
+async def test_what_if_treats_open_proposals_as_active_without_approving():
+    existing = _knowledge("QZ-Wechsel", "Alt.")
+    inner = InMemoryKnowledgeStore([existing])
+    change = proposal_as_entry(
+        {
+            "id": str(uuid.uuid4()),
+            "entry_id": str(existing.id),
+            "base_version": 1,
+            "title": "QZ-Wechsel",
+            "body": "Neu: voller Container gegen leeren.",
+            "kind": "definition",
+            "applies_to": "extraction",
+        }
+    )
+    new = proposal_as_entry(
+        {
+            "id": str(uuid.uuid4()),
+            "entry_id": None,
+            "base_version": None,
+            "title": "Umleerung",
+            "body": "Umleerung heisst leeren.",
+            "kind": "definition",
+            "applies_to": "all",
+        }
+    )
+    kb = KnowledgeBase(
+        store=WhatIfStore(inner, [change, new]),
+        embedder=FakeEmbedder(configured=False),
+        status=FakeStatusStore(),
+    )
+    found = await kb.retrieve("Bitte QZ-Wechsel und Umleerung", AppliesTo.EXTRACTION)
+    assert {e.title: e.body for e in found} == {
+        "QZ-Wechsel": "Neu: voller Container gegen leeren.",
+        "Umleerung": "Umleerung heisst leeren.",
+    }
+    assert change.version == 2 and new.version == 1
+    # without the proposals, only what is in effect
+    plain = KnowledgeBase(
+        store=inner, embedder=FakeEmbedder(configured=False), status=FakeStatusStore()
+    )
+    assert [e.body for e in await plain.retrieve("QZ-Wechsel", AppliesTo.EXTRACTION)] == ["Alt."]
+
+
+# --- jobs and the candidate recorder ----------------------------------------------------------
+
+
+class _Builder:
+    def __init__(self):
+        self.processed = []
+
+    async def process(self, case_id):
+        self.processed.append(case_id)
+        return "done"
+
+
+class _Feedback:
+    def __init__(self, pending=(), old=(), stale=()):
+        self.pending, self.old, self.stale = list(pending), list(old), list(stale)
+        self.blocked = []
+        self.recorded = []
+
+    async def pending_case_ids(self, older_than, limit=20):
+        from alc.feedback import PENDING_MAX_AGE
+
+        return self.old if older_than == PENDING_MAX_AGE else self.pending
+
+    async def block_case(self, case_id, reason):
+        self.blocked.append((case_id, reason))
+
+    async def stale_runs(self, older_than):
+        return self.stale
+
+    async def record_candidates(self, conversation_id, seen):
+        self.recorded.append((conversation_id, list(seen)))
+
+
+async def test_jobs_dispatch_by_subject_and_the_sweep_takes_over_lost_work():
+    builder, runs = _Builder(), []
+
+    async def execute(run_id):
+        runs.append(run_id)
+        return run_id
+
+    case_id, run_id, old = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    feedback = _Feedback(pending=[case_id], old=[old], stale=[run_id])
+    jobs = Jobs(builder=builder, feedback=feedback, execute_run=execute)
+    await jobs.handle(FEEDBACK_SUBJECT, case_id)
+    await jobs.handle(BENCHMARK_SUBJECT, run_id)
+    await jobs.handle("alc.job.unknown", run_id)
+    assert builder.processed == [case_id] and runs == [run_id]
+
+    await jobs.sweep()
+    assert builder.processed == [case_id, case_id]
+    assert feedback.blocked == [(old, "pending_too_long")]
+    assert runs == [run_id, None]  # the oldest claimable run
+
+
+class _Directory:
+    async def search(self, **kwargs):
+        from alc.domain.directory import Candidate
+
+        entry = DirectoryEntry(service_point="1", customer_number="100001", location_id="L1")
+        return [Candidate.from_entries([entry], score=0.8)]
+
+    async def location_entries(self, customer_number, location_id):
+        return [DirectoryEntry(service_point="1")] if customer_number else []
+
+
+async def test_candidates_are_recorded_for_the_current_conversation_only():
+    feedback = _Feedback()
+    directory = RecordingDirectory(_Directory(), feedback)
+    await directory.search(company="x")  # outside an agent turn: nothing recorded
+    assert feedback.recorded == []
+
+    conversation_id = uuid.uuid4()
+
+    class Agent:
+        async def advance(self, mail_id):
+            assert current_conversation.get() == conversation_id
+            await directory.search(company="x")
+            await directory.location_entries("100002", "L2")
+            await directory.location_entries(None, None)
+            return "ok"
+
+    class Mails:
+        async def get(self, mail_id):
+            return type("Mail", (), {"conversation_id": conversation_id})()
+
+    assert await RecordingAgent(Agent(), Mails()).advance(uuid.uuid4()) == "ok"
+    assert current_conversation.get() is None
+    assert feedback.recorded == [
+        (conversation_id, [("100001", "L1", 0.8)]),
+        (conversation_id, [("100002", "L2", None)]),
+    ]
+
+
+async def test_a_failing_recorder_never_blocks_the_agent():
+    class Broken(_Feedback):
+        async def record_candidates(self, conversation_id, seen):
+            raise RuntimeError("db down")
+
+    directory = RecordingDirectory(_Directory(), Broken())
+    token = current_conversation.set(uuid.uuid4())
+    try:
+        assert len(await directory.search(company="x")) == 1
+    finally:
+        current_conversation.reset(token)
+
+
+# --- the command line -------------------------------------------------------------------------
+
+
+def test_cli_prints_counts_and_ids_only(monkeypatch):
+    from alc.benchmark import __main__ as cli
+
+    case = str(uuid.uuid4())
+    text = cli._summary(
+        {
+            "id": "r1",
+            "mode": "external",
+            "trigger": "skill",
+            "what_if": True,
+            "state": "finished",
+            "totals": {
+                "passed": 1,
+                "scored": 2,
+                "score": 0.5,
+                "per_stage": {"details": {"passed": 1, "scored": 2}},
+            },
+            "previous_run_id": "r0",
+            "previous_totals": {"passed": 0, "scored": 2},
+            "regressions": [],
+            "results": [{"case_id": case, "passed": True, "detail": {"observed": "secret"}}],
+        }
+    )
+    assert "passed 1 of 2 (50 %)" in text and "regressions: none" in text and case in text
+    assert "secret" not in text and "what-if" in text
+    assert cli._ids(f" {case} ,") == [case]
+    with pytest.raises(ValueError):
+        cli._ids("not-an-id")
+    monkeypatch.delenv("SKILL_API_TOKEN", raising=False)
+    with pytest.raises(SystemExit, match="SKILL_API_TOKEN"):
+        cli.main(["cases", "--api", "http://127.0.0.1:9"])
