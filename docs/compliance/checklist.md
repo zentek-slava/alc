@@ -23,7 +23,7 @@ Each item is answered **pass**, **fail**, or **n/a** with a one-line reason. Any
 - **B4 Write guards (ADR-0004)** — No new Real write to a remote system. The SendGrid recipient allowlist and the Salesforce Case switch are not weakened or bypassed. The mailbox is not modified.
 - **B5 Input handling** — Mail content is treated as untrusted: it is escaped when rendered, never executed, never interpolated into SQL, and cannot instruct the agent to change recipients, skip confirmation, or call tools outside its step.
 - **B6 Transport and storage encryption** — New remote calls use TLS with certificate verification enabled. No `verify=False`.
-- **B7 Supply chain (NIS2 Art. 21(2)(d))** — New dependencies are pinned, come from the official registry, are actively maintained, and are necessary. Container images are pinned by tag or digest.
+- **B7 Supply chain (NIS2 Art. 21(2)(d))** — New dependencies, including build-time ones and what they pull in, are pinned to exact versions, come from the official registry, are actively maintained, and are necessary. Container images are pinned by tag or digest.
 - **B8 Availability and recovery (NIS2 Art. 21(2)(c))** — Workers remain stateless; work is not lost when a pod is killed (queue redelivery, checkpointed agent state). Infrastructure changes are expressed in `infra/` only.
 - **B9 Incident detection (NIS2 Art. 21(2)(b), Art. 23)** — Failures of external systems and guard refusals are logged as events and visible on the Architecture page; they are not swallowed silently.
 - **B10 Least privilege** — New credentials, Kubernetes service accounts and database roles have only the permissions the component needs.

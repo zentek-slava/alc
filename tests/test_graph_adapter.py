@@ -269,7 +269,9 @@ async def test_unparseable_list_response_is_a_graph_error(response):
 async def test_a_next_link_outside_the_graph_base_url_is_not_followed(next_link):
     rec = Recorder([{"value": [graph_message(1)], "@odata.nextLink": next_link}])
     with capture_logs() as logs:
-        mails = await make_source(rec).list_inbox_since(datetime(2026, 12, 1, tzinfo=UTC))
+        source = make_source(rec)
+        mails = await source.list_inbox_since(datetime(2026, 12, 1, tzinfo=UTC))
+    assert source.last_read_cut_short == "Next page link refused"
     assert [m.graph_id for m in mails] == ["graph-1"]
     assert [r.url.host for r in rec.requests if r.method == "GET"] == ["graph.microsoft.com"]
     assert any(e["event"] == "graph_next_link_refused" for e in logs)

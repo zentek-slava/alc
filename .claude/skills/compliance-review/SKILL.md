@@ -15,7 +15,7 @@ Merging into `main` is blocked by `.claude/hooks/compliance-gate.sh` until a pas
 4. **Evaluate every checklist item** (A1–A8, B1–B10) against the diff: `pass`, `fail`, or `n/a`, with a one-line reason citing `file:line` for anything that is not `n/a`. Read the surrounding code where the diff alone does not show whether a guard holds. Judge the change, not the whole repository; a known open item fails only if the diff makes it worse.
 5. **Run the mechanical checks** and include their results:
    - `gitleaks detect --no-banner --redact --log-opts="$(git merge-base main <sha>)..<sha>"` (B1, A8)
-   - `grep -rnE "verify\s*=\s*False" services/ packages/` (B6)
+   - `grep -rnE "verify\s*=\s*False" src/ infra/` (B6)
    - any new entry in a dependency manifest or image reference is pinned (B7)
 6. **Write the report** to `.compliance/<full-sha>.md`. The first line is exactly `RESULT: PASS` or `RESULT: FAIL`; then the commit, date, the item table, and for a fail the findings with the fix needed. One `fail` item means `RESULT: FAIL`.
 7. **On fail:** report the findings and stop. Fixes create a new commit, which needs a new review; never edit a report to turn a fail into a pass.

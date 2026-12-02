@@ -72,7 +72,7 @@ class Poller:
             # mails stored in an earlier cycle still need their queue message
             await self._publish(self._unpublished)
             return 0
-        cut_short = getattr(self._source, "last_read_cut_short", None)
+        cut_short = self._source.last_read_cut_short
         if cut_short:
             # A guard stopped the read early: visible as degraded, not silently healthy.
             await self._status.report(c.GRAPH, c.SINGLETON, "degraded", cut_short, ok=False)

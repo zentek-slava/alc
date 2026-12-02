@@ -36,6 +36,7 @@ class FakeMailSource:
         self.mails = mails or []
         self.error = error
         self.calls: list[datetime] = []
+        self.last_read_cut_short: str | None = None
 
     async def list_inbox_since(self, since: datetime) -> list[FetchedMail]:
         self.calls.append(since)

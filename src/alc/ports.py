@@ -13,6 +13,9 @@ from alc.domain import Classification, FetchedMail, InboundMail
 class MailSource(Protocol):
     """Read-only access to the mailbox (ADR-0004)."""
 
+    # Why the last read stopped early (a guard refused to continue), or None.
+    last_read_cut_short: str | None
+
     async def list_inbox_since(self, since: datetime) -> list[FetchedMail]: ...
 
 
