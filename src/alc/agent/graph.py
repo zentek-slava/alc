@@ -18,7 +18,6 @@ a crash or a redelivery does not send twice.
 from __future__ import annotations
 
 import asyncio
-import re
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -35,6 +34,7 @@ from alc.domain.answers import checked_intent
 from alc.domain.directory import (
     Candidate,
     DirectoryEntry,
+    cited_contradicted,
     decide_resolution,
     entries_from_rows,
     group_by_location,
@@ -468,19 +468,16 @@ class OrderDraftSteps:
         return candidates
 
     async def _cited_agrees(self, hints: Hints, cited: Candidate) -> bool:
-        """A cited order decides alone, unless the same mail names a company or address
-        that it contradicts (S4): then its postcode must be the mail's, its Customer name
-        similar to the mail's company, or the directory search must find it too."""
-        if not any((hints.company, hints.street, hints.postcode, hints.city)):
-            return True
-        if hints.postcode and cited.location_postcode == hints.postcode.strip():
-            return True
-        if (
-            hints.company
-            and company_similarity(
-                hints.company, cited.customer_name, cited.customer_name_2, cited.location_name
-            )
-            >= COMPANY_AGREES
+        """A cited order decides alone, unless the same mail says something about the
+        Customer or Location that contradicts it (S4, review 4: cited_contradicted, a
+        company must match exactly). Then only a decisive directory match for that same
+        Location (exact company and agreeing postcode or street) keeps it."""
+        if not cited_contradicted(
+            cited,
+            company=hints.company,
+            street=hints.street,
+            postcode=hints.postcode,
+            city=hints.city,
         ):
             return True
         found = await self.d.directory.search(
@@ -491,7 +488,8 @@ class OrderDraftSteps:
             free_text=hints.site_name,
         )
         return any(
-            (c.customer_number, c.location_id) == (cited.customer_number, cited.location_id)
+            c.strong
+            and (c.customer_number, c.location_id) == (cited.customer_number, cited.location_id)
             for c in found
         )
 
@@ -502,14 +500,19 @@ class OrderDraftSteps:
         chosen: Candidate | None = None
         cited = await self._cited_candidates(hints)
         contradicted = False
-        if len(cited) == 1:
+        if len(cited) > 1:
+            # Cited orders at different Customers or Locations: the Sender says which
+            # (review 4); neither the model nor the directory picks one of them.
+            contradicted = True
+            log.info("cited_orders_disagree", conversation_id=state["conversation_id"])
+        elif len(cited) == 1:
             if await self._cited_agrees(hints, cited[0]):
                 chosen = cited[0]
             else:
                 contradicted = True  # ask the Sender rather than trust either side
                 log.info("cited_order_contradicted", conversation_id=state["conversation_id"])
         else:
-            candidates = cited or await self.d.directory.search(
+            candidates = await self.d.directory.search(
                 company=hints.company,
                 street=hints.street,
                 postcode=hints.postcode,
@@ -533,9 +536,10 @@ class OrderDraftSteps:
                 candidates=len(candidates),
                 resolved=chosen is not None,
             )
-        found = {"candidates": 1 if len(cited) == 1 else len(candidates)}
         if contradicted:
             found = {"candidates": 0}
+        else:
+            found = {"candidates": 1 if cited else len(candidates)}
         if chosen is not None:
             await self.d.store.update_draft(
                 draft.id,
@@ -792,28 +796,6 @@ def confirmed_point(draft: OrderDraft, live: DirectoryEntry) -> DirectoryEntry:
         waste_type_number=live.waste_type_number if same_waste else None,
         avv_code=live.avv_code if same_waste else None,
     )
-
-
-# Words that say nothing about which company is meant (legal forms, trades).
-_GENERIC_COMPANY_WORDS = frozenset(
-    "gmbh mbh ag kg ohg ug gbr se ek e.k co cokg und u bau service services handel "
-    "logistik transport transporte recycling entsorgung gruppe holding international "
-    "deutschland".split()
-)
-_COMPANY_WORD = re.compile(r"[a-zäöüß0-9]{2,}")
-COMPANY_AGREES = 0.5
-
-
-def company_similarity(company: str | None, *names: str | None) -> float:
-    """Share of the mail's distinctive company words found in the best of `names`."""
-    wanted = {w for w in _COMPANY_WORD.findall((company or "").lower())} - _GENERIC_COMPANY_WORDS
-    if not wanted:
-        return 0.0
-    best = 0.0
-    for name in names:
-        have = set(_COMPANY_WORD.findall((name or "").lower())) - _GENERIC_COMPANY_WORDS
-        best = max(best, len(wanted & have) / len(wanted))
-    return best
 
 
 def _route(state: AgentState) -> str:

@@ -8,9 +8,11 @@ import pytest
 from alc.domain.directory import (
     FULL_PATTERN_LENGTH,
     ROW_CAP,
+    Candidate,
     OrderRow,
     ScanCursor,
     ScoredEntry,
+    cited_contradicted,
     decide_resolution,
     entries_from_rows,
     minimise_row,
@@ -397,3 +399,35 @@ def test_house_numbers_must_be_equal_when_both_are_given(given, known, agree):
     from alc.domain.directory import house_numbers_agree
 
     assert house_numbers_agree(given, known) is agree
+
+
+# --- review 4: what a mail says against the order it cites ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fields", "contradicted"),
+    [
+        ({}, False),
+        ({"company": "Beispiel"}, False),
+        ({"company": "Beispiel Bau"}, False),
+        ({"company": "beispiel gmbh"}, False),
+        ({"company": "Bespiel Bau"}, True),  # similar is not the same
+        ({"company": "Beispiel Nord Bau"}, True),
+        ({"company": "Bau GmbH"}, True),  # nothing distinctive
+        ({"postcode": "12345"}, False),
+        ({"postcode": "12346"}, True),
+        ({"street": "Musterweg 1"}, False),
+        ({"street": "Musterweg"}, False),
+        ({"street": "musterweg 1a"}, True),
+        ({"street": "Musterweg 2"}, True),
+        ({"street": "Mustergasse 1"}, False),  # the same name, another kind word
+        ({"street": "Bahnhofstraße 1"}, True),
+        ({"city": "Musterstadt"}, False),
+        ({"city": "Muster"}, False),  # a short form
+        ({"city": "Beispielhausen"}, True),
+        ({"company": "Beispiel", "postcode": "99999"}, True),
+    ],
+)
+def test_cited_contradicted(fields, contradicted):
+    cited = Candidate.from_entries(entries_from_rows([minimise_row(raw_row())]))
+    assert cited_contradicted(cited, **fields) is contradicted

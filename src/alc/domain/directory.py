@@ -598,6 +598,71 @@ class Candidate:
         return ", ".join(p for p in (self.location_street, town) if p)
 
 
+_STREET_WORD = re.compile(r"(strasse|str\.?)(?=\s|$)")
+
+
+def _street_name(street: str) -> str:
+    """A street without its house number, folded ("Hauptstr. 5" -> "hauptstrasse")."""
+    name = street.casefold().translate(_FOLD).strip().rstrip(".")
+    match = _HOUSE_NUMBER.search(name)
+    if match:
+        name = name[: match.start()]
+    name = _NON_WORD.sub("", _STREET_WORD.sub("strasse", name.strip()))
+    # Compared on what names the street, not on its kind ("Bahnhofstraße" and
+    # "Hafenstraße" share "strasse" but are different streets).
+    core = _STREET_KIND.sub("", name)
+    return core if len(core) >= 3 else name
+
+
+_STREET_KIND = re.compile(r"(strasse|weg|platz|allee|ring|gasse|damm|ufer|chaussee)$")
+
+
+def _place_differs(given: str | None, known: str | None, field: str) -> bool:
+    """Whether a street (or city) named in a mail is another one than the directory's:
+    a street must agree (AGREES), a city must not contradict (CONTRADICTS) and may be
+    the short form of the other ("Frankfurt" for "Frankfurt am Main")."""
+    if not given or not given.strip() or not known or not known.strip():
+        return False
+    if field == "street":
+        a, b = _street_name(given), _street_name(known)
+    else:
+        a, b = (_NON_WORD.sub("", v.casefold().translate(_FOLD)) for v in (given, known))
+    if not a or not b:
+        return False
+    if field == "city" and (a.startswith(b) or b.startswith(a)):
+        return False
+    ratio = SequenceMatcher(None, a, b).ratio()
+    return ratio < (AGREES if field == "street" else CONTRADICTS)[field]
+
+
+def cited_contradicted(
+    cited: Candidate,
+    *,
+    company: str | None = None,
+    street: str | None = None,
+    postcode: str | None = None,
+    city: str | None = None,
+) -> bool:
+    """Whether what the mail says about Customer and Location contradicts the one of an
+    order it cites (review 4). A company given must match exactly (company_exact; a
+    merely similar name is a contradiction), a postcode given must be the Location's,
+    a street given must name the same street with the same house number, a city must
+    not be another one. Fields the mail or the directory lacks contradict nothing."""
+    if company and company.strip():
+        names = (cited.customer_name, cited.customer_name_2, cited.location_name)
+        if not company_exact(company, *names):
+            return True
+    if postcode and postcode.strip() and cited.location_postcode:
+        if postcode.strip() != cited.location_postcode.strip():
+            return True
+    if street and cited.location_street:
+        if not house_numbers_agree(street, cited.location_street):
+            return True
+        if _place_differs(street, cited.location_street, "street"):
+            return True
+    return _place_differs(city, cited.location_city, "city")
+
+
 def group_by_location(entries: Iterable[DirectoryEntry]) -> list[Candidate]:
     groups: dict[tuple[str, str], list[DirectoryEntry]] = {}
     for e in entries:

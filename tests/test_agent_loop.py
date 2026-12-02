@@ -798,12 +798,142 @@ async def test_a_cited_order_that_contradicts_the_mail_is_not_trusted(h):
     assert h.kinds() == [ReplyKind.CLARIFICATION]
 
 
-async def test_a_cited_order_with_the_same_postcode_resolves(h):
+async def test_a_cited_order_with_the_same_postcode_but_another_company_is_asked(h):
+    """Review 4: an agreeing postcode does not outweigh a company that is not the
+    cited order's Customer."""
     h.history.raw_rows = _cited()
     conversation, _, _ = await h.request(
         Hints(order_numbers=["EN26000042"], company="Irgendwer GmbH", postcode="54321")
     )
+    assert (await h.store.draft(conversation.id)).customer_number is None
+    assert h.kinds() == [ReplyKind.CLARIFICATION]
+
+
+async def test_a_cited_order_with_the_exact_company_and_postcode_resolves(h):
+    h.history.raw_rows = _cited()
+    conversation, _, _ = await h.request(
+        Hints(order_numbers=["EN26000042"], company="Anders GmbH", postcode="54321")
+    )
     assert (await h.store.draft(conversation.id)).customer_number == "1000005"
+
+
+@pytest.mark.parametrize(
+    "hints",
+    [
+        # a merely similar company (one letter apart) is not the Customer
+        {"company": "Andres Recycling"},
+        # the company has a word the Customer's name lacks
+        {"company": "Anders Schrott Recycling"},
+        # the same street with another house number
+        {"street": "Hafenstraße 5"},
+        # another street
+        {"street": "Bahnhofstraße 3"},
+        # another town
+        {"city": "Beispielhausen"},
+    ],
+)
+async def test_a_cited_order_the_mail_contradicts_is_asked_even_with_a_directory(h, hints):
+    """Review 4, with a populated directory: the cited Location is known, and a
+    look-alike Customer elsewhere is known too; neither is chosen."""
+    h.history.raw_rows = _cited()
+    await h.known(
+        entry(
+            "905001",
+            customer_number="1000005",
+            customer_name="Anders Recycling AG",
+            location_id="905",
+            location_street="Hafenstraße 3",
+            location_postcode="54321",
+            location_city="Andersstadt",
+        ),
+        entry(
+            "906001",
+            customer_number="1000006",
+            customer_name="Andres Recycling GmbH",
+            location_id="906",
+            location_street="Hafenstraße 5",
+            location_postcode="54321",
+            location_city="Andersstadt",
+        ),
+    )
+    conversation, _, _ = await h.request(Hints(order_numbers=["EN26000042"], **hints))
+    assert (await h.store.draft(conversation.id)).customer_number is None
+    assert h.kinds() == [ReplyKind.CLARIFICATION]
+
+
+@pytest.mark.parametrize(
+    "hints",
+    [
+        {"street": "Hafenstr. 3"},
+        {"street": "Hafenstrasse"},
+        {"city": "andersstadt", "postcode": "54321"},
+        {"company": "ANDERS"},
+    ],
+)
+async def test_a_cited_order_the_mail_agrees_with_resolves(h, hints):
+    h.history.raw_rows = _cited()
+    conversation, _, _ = await h.request(Hints(order_numbers=["EN26000042"], **hints))
+    assert (await h.store.draft(conversation.id)).customer_number == "1000005"
+
+
+def _two_cited(**second):
+    return [
+        *_cited(),
+        raw_row(
+            **{
+                "AUFTRAG_NR": "EN26000043",
+                "KUNDE_NR": "1000005",
+                "CUSTOMER_NAME": "Anders Recycling AG",
+                "LOCATION_ID": 907,
+                "LEISTUNGSORT_NR": "907001",
+                "STANDORT_STRASSE": "Kanalweg 9",
+                "STANDORT_POSTLEITZAHL": "54322",
+                "STANDORT_ORT": "Andersstadt",
+                **second,
+            }
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {},  # the same Customer, another Location
+        {"KUNDE_NR": "1000009", "CUSTOMER_NAME": "Zweite Firma KG", "LOCATION_ID": 909},
+    ],
+)
+async def test_two_cited_orders_at_different_locations_are_asked(h, second):
+    """Review 4: two cited orders that disagree are not settled by the tie-break or the
+    directory, even when the mail's company and the directory point to one of them."""
+    h.history.raw_rows = _two_cited(**second)
+    await h.known(
+        entry(
+            "905001",
+            customer_number="1000005",
+            customer_name="Anders Recycling AG",
+            location_id="905",
+            location_street="Hafenstraße 3",
+            location_postcode="54321",
+            location_city="Andersstadt",
+        )
+    )
+    conversation, _, _ = await h.request(
+        Hints(
+            order_numbers=["EN26000042", "EN26000043"],
+            company="Anders Recycling",
+            postcode="54321",
+        )
+    )
+    assert (await h.store.draft(conversation.id)).customer_number is None
+    assert h.kinds() == [ReplyKind.CLARIFICATION]
+    assert h.model.tie_breaks == 0
+
+
+async def test_two_cited_orders_at_the_same_location_resolve(h):
+    h.history.raw_rows = _two_cited(LOCATION_ID=905, LEISTUNGSORT_NR="905002")
+    conversation, _, _ = await h.request(Hints(order_numbers=["EN26000042", "EN26000043"]))
+    draft = await h.store.draft(conversation.id)
+    assert (draft.customer_number, draft.location_id) == ("1000005", "905")
 
 
 async def test_a_cited_order_with_a_similar_company_resolves(h):
