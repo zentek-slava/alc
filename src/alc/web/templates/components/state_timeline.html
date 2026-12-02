@@ -26,6 +26,8 @@
         {%- elif s.in_progress %}<strong>Running now</strong>
         {%- elif s.waited is not none %}Waited {{ s.waited|duration }} for the Sender
         {%- else %}Took {{ s.duration|duration }}{% endif %}
+        {%- set skipped = s.events|selectattr("simulated")|sum(attribute="days") %}
+        {%- if skipped %} (plus {{ skipped|days }} skipped, simulated){% endif %}
         {%- if s.next %} · then {{ labels.get(s.next, s.next) }}{% endif %}
       </p>
       {%- if s.events %}

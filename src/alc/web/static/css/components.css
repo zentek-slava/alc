@@ -484,6 +484,9 @@ tr:hover .row-link { color: var(--zt-blue-700); }
 .card__meta { font-size: var(--text-xs); }
 .card__action { margin-left: auto; }
 .stack .card .payload { margin-top: var(--space-2); }
+/* a stored payload can hold one long line (a Case's Description): wrap it in the card */
+.card .disclosure { min-width: 0; }
+.card .payload__body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .disclosure__summary { display: list-item; padding: var(--space-2) 0; min-height: var(--target-min); box-sizing: border-box; cursor: pointer; font-size: var(--text-xs); font-weight: 500; color: var(--zt-blue-700); }
 .disclosure__summary:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
 .col-token { width: 132px; }

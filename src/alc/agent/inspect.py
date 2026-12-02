@@ -145,6 +145,7 @@ class RunEvent:
     label: str
     simulated: bool = False
     tone: str = "neutral"
+    days: float = 0  # a "Skip time" jump's days (added to the shown waiting time)
 
 
 @dataclass(frozen=True)
@@ -548,9 +549,12 @@ def _timer_event(r: StepRecord) -> RunEvent | None:
 
 def skip_event(at: datetime, days: Any) -> RunEvent:
     """A "Skip time" developer tool use: simulated, never real waiting."""
-    return RunEvent(
-        at, "time_skipped", f"Skipped {days} days (simulated)", simulated=True, tone="amber"
-    )
+    try:
+        amount = float(days)
+    except (TypeError, ValueError):
+        amount = 0
+    label = f"Skipped {days} days (simulated)"
+    return RunEvent(at, "time_skipped", label, simulated=True, tone="amber", days=amount)
 
 
 def case_event(
