@@ -808,3 +808,13 @@ async def test_a_cited_order_alone_is_enough(h):
     h.history.raw_rows = _cited()
     conversation, _, _ = await h.request(Hints(order_numbers=["EN26000042"]))
     assert (await h.store.draft(conversation.id)).customer_number == "1000005"
+
+
+async def test_a_requested_date_that_has_passed_is_asked_for_again(h):
+    """S5: a date taken in earlier is checked again when the draft is filled."""
+    await h.known(entry("900001"))
+    past = Hints(**{**CLEAR.to_dict(), "requested_date": "2026-11-27"})
+    conversation, _, _ = await h.request(past)
+    draft = await h.store.draft(conversation.id)
+    assert draft.requested_date is None and draft.state == DraftState.COLLECTING_DETAILS
+    assert h.kinds() == [ReplyKind.DETAILS] and "Datum" in h.sender.sent[0].body

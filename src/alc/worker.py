@@ -275,6 +275,9 @@ async def _run() -> None:
             return
         try:
             await sender.report_readiness()
+            if zentek.not_configured_reason and zentek.not_configured_reason != "not configured":
+                why = f"Not configured ({zentek.not_configured_reason})"
+                await status.report(c.ZENTEK_CONNECT, "lookup", "degraded", why, ok=False)
         except Exception as exc:  # the status row is informational only
             log.warning("readiness_report_failed", error=type(exc).__name__)
         async with open_pooled_checkpointer(settings.database_url) as checkpointer:

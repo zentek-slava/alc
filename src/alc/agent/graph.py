@@ -55,6 +55,7 @@ from alc.domain.orders import (
     fill_details,
     merge_hints,
     missing_details,
+    plausible_requested_date,
     summary_fingerprint,
 )
 from alc.domain.outbound import mynature_payload, zentek_connect_payload
@@ -534,6 +535,10 @@ class OrderDraftSteps:
             details.update(service_point=None, container=None, waste_type=None)
         if details["requested_date"] is None and draft.requested_date is not None:
             details["requested_date"] = draft.requested_date
+        # A date taken in earlier may have passed meanwhile: then it is asked for again.
+        details["requested_date"] = plausible_requested_date(
+            details["requested_date"], self.d.clock()
+        )
         missing = missing_details(
             details["service_point"], details["action"], details["requested_date"]
         )
