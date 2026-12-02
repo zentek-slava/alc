@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     dev_tools_enabled: bool = False
 
     # Bearer token of the internal API for the improvement skill (/api/knowledge). The
-    # API is switched off (404) while it is empty.
+    # API is switched off (404) while it is empty or shorter than 32 characters.
     skill_api_token: SecretStr = SecretStr("")
     # Timers (alc.timers): a reminder after REMINDER_AFTER_DAYS of waiting for the
     # Sender, Stalled after STALL_AFTER_DAYS; the scheduler's pass every few minutes.

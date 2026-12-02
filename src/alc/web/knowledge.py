@@ -3,18 +3,22 @@ for the improvement skill.
 
 UI routes need a session, and every form post a CSRF token. The API under
 /api/knowledge is authenticated by its own bearer token (SKILL_API_TOKEN), is switched
-off (404) while that token is empty, can only read entries and create proposals, and is
-rate-limited per process. Entry text is shown escaped and never logged or audited.
+off (404) while that token is empty or shorter than 32 characters, can only read entries
+and create proposals, and is rate-limited per process once authenticated; callers
+without the token are limited per client and audited in aggregate (SkillApiGate).
+Entry text is shown escaped and never logged or audited.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
+import secrets
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -51,6 +55,14 @@ SKILL_ACTOR = "improvement_skill"
 API_RATE_LIMIT = 60  # calls per API_RATE_WINDOW seconds, per web process
 API_RATE_WINDOW = 60.0
 API_MAX_BODY = 32 * 1024
+# Callers without the token: ANON_RATE_LIMIT per API_RATE_WINDOW per client address,
+# for at most ANON_MAX_CLIENTS addresses; their refusals go into one audit row at most
+# every REFUSED_AUDIT_EVERY seconds.
+ANON_RATE_LIMIT = 10
+ANON_MAX_CLIENTS = 1024
+REFUSED_AUDIT_EVERY = 60.0
+# A shorter SKILL_API_TOKEN switches the API off, as if it were unset.
+SKILL_TOKEN_MIN_LENGTH = 32
 
 SEARCHABLE_SOON = "It becomes searchable once the worker has embedded it."
 DONE_MESSAGES = {
@@ -124,14 +136,65 @@ class RateLimit:
         self.limit, self.window, self.clock = limit, window, clock
         self.calls: deque[float] = deque()
 
-    def allow(self) -> bool:
-        now = self.clock()
+    def allow(self, now: float | None = None) -> bool:
+        now = self.clock() if now is None else now
         while self.calls and self.calls[0] <= now - self.window:
             self.calls.popleft()
         if len(self.calls) >= self.limit:
             return False
         self.calls.append(now)
         return True
+
+
+class SkillApiGate:
+    """Who may call the Skill API, and how often.
+
+    The bearer token is checked first, so callers without it cannot use up the skill's
+    per-process limit. Unauthenticated callers get their own, smaller limit per client
+    address, kept for at most `max_clients` addresses (least recently seen dropped
+    first). Addresses are held only as keyed hashes with a per-process random key, as
+    the login throttle does (checklist A1). Refusals are counted, not audited one by
+    one: `refusal()` says when an aggregated audit row is due.
+    """
+
+    def __init__(
+        self, token: str, *, clock=time.monotonic, max_clients: int = ANON_MAX_CLIENTS
+    ) -> None:
+        self.token = token.encode()
+        self.clock = clock
+        self.max_clients = max_clients
+        self.authenticated = RateLimit(API_RATE_LIMIT, API_RATE_WINDOW)
+        self.clients: OrderedDict[str, RateLimit] = OrderedDict()
+        self._key = secrets.token_bytes(32)
+        self._refused = 0
+        self._last_audit: float | None = None
+
+    def authenticated_request(self, authorization: str) -> bool:
+        scheme, _, given = authorization.partition(" ")
+        same = hmac.compare_digest(given.strip().encode(), self.token)
+        return scheme.lower() == "bearer" and same
+
+    def allow_authenticated(self) -> bool:
+        return self.authenticated.allow(self.clock())
+
+    def allow_anonymous(self, client: str) -> bool:
+        key = hmac.new(self._key, client.encode(), hashlib.sha256).hexdigest()
+        limit = self.clients.pop(key, None) or RateLimit(ANON_RATE_LIMIT, API_RATE_WINDOW)
+        self.clients[key] = limit
+        while len(self.clients) > self.max_clients:
+            self.clients.popitem(last=False)
+        return limit.allow(self.clock())
+
+    def refusal(self) -> int:
+        """Count one refused request. Returns the number of refusals to audit now (all
+        since the last audit row), or 0 while the last row is younger than
+        REFUSED_AUDIT_EVERY."""
+        self._refused += 1
+        now = self.clock()
+        if self._last_audit is not None and now - self._last_audit < REFUSED_AUDIT_EVERY:
+            return 0
+        count, self._refused, self._last_audit = self._refused, 0, now
+        return count
 
 
 CHECK_WAIT_SECONDS = 20.0  # how long "Check again now" waits for a worker's answer
@@ -435,25 +498,33 @@ def add_knowledge_routes(app: FastAPI, *, settings, render, svc) -> None:
 
     # --- internal API for the improvement skill ----------------------------------------
 
-    limiter = RateLimit(API_RATE_LIMIT, API_RATE_WINDOW)
+    token = settings.skill_api_token.get_secret_value()
+    if token and len(token) < SKILL_TOKEN_MIN_LENGTH:
+        log.warning("skill_api_token_too_short")
+        token = ""
+    gate = app.state.skill_api_gate = SkillApiGate(token)
 
     async def skill_caller(request: Request) -> None:
-        token = settings.skill_api_token.get_secret_value()
         if not token or svc(request).knowledge is None:
             raise HTTPException(status_code=404)
-        if not limiter.allow():
-            raise HTTPException(status_code=429, detail="Too many requests. Wait a minute.")
-        scheme, _, given = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(
-            given.strip().encode(), token.encode()
-        ):
-            await svc(request).audit.record("anonymous", "skill_api_refused")
-            log.info("skill_api_refused")
-            raise HTTPException(
-                status_code=401,
-                detail="Missing or wrong bearer token.",
-                headers={"WWW-Authenticate": "Bearer"},
+        if gate.authenticated_request(request.headers.get("authorization", "")):
+            if not gate.allow_authenticated():
+                raise HTTPException(status_code=429, detail="Too many requests. Wait a minute.")
+            return
+        allowed = gate.allow_anonymous(request.client.host if request.client else "unknown")
+        count = gate.refusal()
+        if count:
+            await svc(request).audit.record(
+                "anonymous", "skill_api_refused", detail={"count": count}
             )
+            log.info("skill_api_refused", count=count)
+        if not allowed:
+            raise HTTPException(status_code=429, detail="Too many requests. Wait a minute.")
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or wrong bearer token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     @app.get("/api/knowledge/entries", dependencies=[Depends(skill_caller)])
     async def api_entries(request: Request, status: str = "active") -> JSONResponse:
