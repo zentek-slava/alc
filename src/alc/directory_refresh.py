@@ -11,7 +11,10 @@ point, keeping the newest order. Entries not seen for 13 months are deleted.
 
 A prefix whose call keeps failing (three runs in a row) is split one digit deeper, or,
 as a full order number, skipped for the rest of the cycle; the Snowflake component
-then shows it, so one bad prefix never stops the scan for good.
+then shows it, so one bad prefix never stops the scan for good. Only a failure of that
+prefix counts: when the service is unavailable (it cannot be reached or says so) or a
+probe lookup of another order number fails too, the whole service is out, the cursor
+stays as it is and the next run tries the same prefix again.
 
 Run by the scheduler (alc.scheduler) at start and then every few hours.
 """
@@ -43,6 +46,14 @@ log = get_logger(__name__)
 RETENTION = timedelta(days=395)  # 13 months
 INSTANCE = "directory"  # the Snowflake status row written by this job
 _REASON = re.compile(r"\(([^()]+)\)$")
+# Failures that say the service is unavailable, whatever was asked: the request did not
+# reach it, or it answered that it is overloaded, down or refusing this client.
+_UNAVAILABLE = re.compile(
+    r"not configured|URL must use https|HTTP (401|403|429|502|503|504)"
+    r"|ConnectError|ConnectTimeout|PoolTimeout|UnsupportedProtocol|ProxyError"
+)
+# An order number that matches nothing: a cheap lookup that only shows the service works.
+PROBE_PATTERN = "EN00000000"
 
 
 def _gave_up_detail(action: str, prefix: str) -> str:
@@ -98,6 +109,17 @@ class DirectoryRefresher:
                 await self._sleep(max(1.0, self._delay * 2) * 2**attempt)
         raise AssertionError("unreachable")  # pragma: no cover
 
+    async def _prefix_at_fault(self, exc: OrderHistoryError) -> bool:
+        """Whether a failed call is the prefix's fault rather than an outage: the failure
+        is not an availability error and a probe lookup of another order number works."""
+        if _UNAVAILABLE.search(reason_of(exc)):
+            return False
+        try:
+            await self._history.orders_matching(PROBE_PATTERN)
+        except OrderHistoryError:
+            return False
+        return True
+
     async def run_once(self) -> RefreshResult:
         now = self._clock()
         if not getattr(self._history, "configured", True):
@@ -119,6 +141,9 @@ class DirectoryRefresher:
                 rows = await self._call(pattern_for(prefix))
             except OrderHistoryError as exc:
                 error = reason_of(exc)
+                if not await self._prefix_at_fault(exc):
+                    log.warning("directory_refresh_service_unavailable", error=error)
+                    break  # an outage: the same prefix is tried again next run
                 cursor, action = next_cursor_after_failure(cursor, prefix)
                 if action is not None:
                     gave_up = _gave_up_detail(action, prefix)

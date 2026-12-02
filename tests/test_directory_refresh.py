@@ -2,9 +2,11 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from alc.adapters.order_history import OrderHistoryError
 from alc.directory_refresh import RETENTION, DirectoryRefresher
-from alc.domain.directory import ScanCursor
+from alc.domain.directory import MAX_FAILED_RUNS, ScanCursor
 from tests.fakes import FakeDirectory, FakeOrderHistory, FakeStatusStore
 from tests.test_directory_domain import raw_row
 
@@ -242,3 +244,48 @@ def test_the_failure_count_survives_a_json_round_trip():
     again = ScanCursor.from_json(cursor.to_json())
     assert (again.failed_prefix, again.failed_runs, again.skipped) == ("EN26", 2, ["EN25"])
     assert ScanCursor.from_json('{"pending": []}').failed_runs == 0
+
+
+# --- an outage of the whole service is not a poison prefix --------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Order history call failed (HTTP 500)",  # every call fails the same way
+        "Order history call failed (HTTP 503)",
+        "Order history unreachable (ConnectError)",
+        "Order history unreachable (ReadTimeout)",
+    ],
+)
+async def test_a_total_outage_never_splits_or_skips_a_prefix(error):
+    directory, status = FakeDirectory(), FakeStatusStore()
+    directory.cursor = ScanCursor(pending=["EN25", "EN26000001"])
+    history = FakeOrderHistory(rows("EN26", 3), fail=OrderHistoryError(error))
+    r, _ = refresher(history, directory, status, retries=0)
+
+    for _ in range(3 * MAX_FAILED_RUNS):
+        result = await r.run_once()
+        assert result.error
+        assert directory.cursor.pending == ["EN25", "EN26000001"]  # retried next run
+        assert directory.cursor.skipped == []
+    assert status.last("snowflake")["state"] == "offline"
+
+
+async def test_an_availability_error_on_one_prefix_is_not_counted_against_it():
+    """A connection error says nothing about the prefix, even if other calls work."""
+
+    class Unreachable(FailsOn):
+        async def orders_matching(self, pattern):
+            if pattern.rstrip("%") == self.bad:
+                self.patterns.append(pattern)
+                raise OrderHistoryError("Order history unreachable (ConnectError)")
+            return await FakeOrderHistory.orders_matching(self, pattern)
+
+    directory = FakeDirectory()
+    directory.cursor = ScanCursor(pending=["EN25", "EN26"])
+    r, _ = refresher(Unreachable(rows("EN26", 3), bad="EN26"), directory, retries=0)
+    for _ in range(3 * MAX_FAILED_RUNS):
+        await r.run_once()
+        assert directory.cursor.pending == ["EN25", "EN26"]
+        assert directory.cursor.failed_runs == 0

@@ -372,7 +372,8 @@ def next_cursor_after_failure(
     """Count a run that failed on `prefix`. After `max_failed_runs` such runs in a row the
     prefix is split into its ten one-digit-longer prefixes ("split") or, when it is a
     full order number, dropped for this cycle ("skipped"); otherwise nothing changes
-    but the count (None)."""
+    but the count (None). Only for a failure of this prefix: an outage of the whole
+    service leaves the cursor as it is (alc.directory_refresh)."""
     runs = cursor.failed_runs + 1 if cursor.failed_prefix == prefix else 1
     if runs < max_failed_runs:
         return replace(cursor, failed_prefix=prefix, failed_runs=runs), None
