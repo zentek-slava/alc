@@ -14,8 +14,14 @@ worker then leaves the mail for later without counting an attempt, and work resu
 by itself the next day or once the limit is raised.
 
 The guard is race-tolerant, not exact: workers check and record independently, so
-calls already past the check when the limit is reached still finish. The overshoot is
-at most one call per worker in flight (a few cents with the configured models).
+calls already past the check when the limit is reached still finish. Every chat call
+is bounded: its input by the mail cap (alc.adapters.llm.MAX_BODY_CHARS, 12,000
+characters, plus the prompt and at most four Knowledge Entries: about 8,000 tokens)
+and its output by `max_completion_tokens` per purpose (MAX_COMPLETION_TOKENS, reasoning
+included). So the worst-case overshoot is one call per worker in flight, each at most
+8,000 input tokens plus its output cap: with gpt-5.4 at $2.50 / $15 per 1M tokens and
+the default caps, at most about $0.08 per call (extraction: 0.02 + 0.06) and 12,000
+tokens beyond the token cap. A model without a price is bounded by the token cap only.
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import StrEnum
 
 from alc.llm_prices import Price, estimate_cost, price_for
@@ -38,10 +44,15 @@ log = get_logger(__name__)
 LIMIT_KEY = "llm_daily_budget_usd"
 TOKEN_CAP_KEY = "llm_daily_token_cap"  # noqa: S105 - a setting name
 DEFAULT_LIMIT_USD = Decimal("5.00")
+MIN_LIMIT_USD = Decimal("0.01")
 MAX_LIMIT_USD = Decimal(1000)
 DEFAULT_TOKEN_CAP = 2_000_000
 MIN_TOKEN_CAP = 1_000
 MAX_TOKEN_CAP = 100_000_000
+# A stored limit that cannot be read (0, garbage, out of range) fails closed to these,
+# never to the defaults: a broken setting must not raise the budget.
+SAFE_LIMIT_USD = Decimal("0.50")
+SAFE_TOKEN_CAP = 100_000
 WARN_AT = Decimal("0.8")
 SETTINGS_CACHE_SECONDS = 10.0  # every pod sees a changed limit within this
 BUDGET_RETRY = timedelta(minutes=5)  # how long a refused mail waits before the sweep
@@ -53,6 +64,10 @@ class Purpose(StrEnum):
     RESOLUTION_TIEBREAK = "resolution_tiebreak"
     REPLY_INTERPRETATION = "reply_interpretation"
     EMBEDDING = "embedding"
+    # The worker's background jobs (alc.jobs): a Benchmark replay's calls (each capped
+    # like the step it replays) and the model pass of Feedback Case pseudonymisation.
+    BENCHMARK = "benchmark"
+    PSEUDONYMISATION = "pseudonymisation"
 
 
 PURPOSE_NAMES = {
@@ -61,7 +76,59 @@ PURPOSE_NAMES = {
     Purpose.RESOLUTION_TIEBREAK: "Choosing the Customer",
     Purpose.REPLY_INTERPRETATION: "Reading the answer",
     Purpose.EMBEDDING: "Knowledge search",
+    Purpose.BENCHMARK: "Benchmark runs",
+    Purpose.PSEUDONYMISATION: "Pseudonymising Feedback Cases",
 }
+
+
+# The output cap of one chat call per purpose (`max_completion_tokens`, which counts
+# reasoning tokens too). Overridden per purpose with LLM_MAX_COMPLETION_TOKENS_JSON,
+# e.g. {"extraction": 6000}; values outside MIN..MAX_COMPLETION_TOKENS are ignored.
+# A Benchmark replay's call is capped like the step it replays (and only recorded as
+# `benchmark`); embeddings produce no output tokens (their input is capped instead).
+MAX_COMPLETION_TOKENS = {
+    Purpose.CLASSIFICATION: 2_000,
+    Purpose.EXTRACTION: 4_000,
+    Purpose.RESOLUTION_TIEBREAK: 2_000,
+    Purpose.REPLY_INTERPRETATION: 2_000,
+    Purpose.PSEUDONYMISATION: 4_000,  # a list of at most 100 short spans
+}
+MIN_COMPLETION_TOKENS = 256
+MAX_COMPLETION_TOKENS_LIMIT = 32_000
+
+
+def completion_caps(override_json: str = "") -> dict[Purpose, int]:
+    """MAX_COMPLETION_TOKENS with the configured overrides; an unknown purpose or an
+    invalid value is ignored with a warning (never fails start-up)."""
+    import json
+
+    caps = dict(MAX_COMPLETION_TOKENS)
+    if not override_json.strip():
+        return caps
+    try:
+        given = json.loads(override_json)
+    except ValueError:
+        log.warning("llm_completion_caps_invalid", reason="not JSON")
+        return caps
+    if not isinstance(given, dict):
+        log.warning("llm_completion_caps_invalid", reason="not an object")
+        return caps
+    for name, value in given.items():
+        try:
+            purpose = Purpose(name)
+        except ValueError:
+            log.warning("llm_completion_caps_invalid", reason="unknown purpose")
+            continue
+        if (
+            purpose in caps
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+            and MIN_COMPLETION_TOKENS <= value <= MAX_COMPLETION_TOKENS_LIMIT
+        ):
+            caps[purpose] = value
+        else:
+            log.warning("llm_completion_caps_invalid", reason="value", purpose=purpose.value)
+    return caps
 
 
 class BudgetExceeded(Exception):
@@ -141,14 +208,15 @@ class BudgetState:
 
 
 def validate_limit(value: str) -> Decimal:
-    """A daily limit in USD from a form: 0 < x <= 1000, two decimals."""
+    """A daily limit in USD from a form: $0.01 to $1,000, rounded half up to cents. A
+    value below one cent is refused (it would be stored as $0.00)."""
     try:
         number = Decimal(str(value).strip().replace(",", ".").lstrip("$"))
     except (InvalidOperation, ValueError):
         raise ValueError("Enter an amount in US dollars, for example 5.00.") from None
-    if not number.is_finite() or number <= 0 or number > MAX_LIMIT_USD:
-        raise ValueError("The daily limit must be more than $0 and at most $1,000.")
-    return number.quantize(Decimal("0.01"))
+    if not number.is_finite() or number < MIN_LIMIT_USD or number > MAX_LIMIT_USD:
+        raise ValueError("The daily limit must be at least $0.01 and at most $1,000.")
+    return number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def validate_token_cap(value: str) -> int:
@@ -161,12 +229,16 @@ def validate_token_cap(value: str) -> int:
     return number
 
 
-def berlin_day_start(now: datetime) -> datetime:
-    """Midnight Europe/Berlin of `now`'s day, in UTC."""
+def berlin_day_start(now: datetime, days_back: int = 0) -> datetime:
+    """Midnight Europe/Berlin of `now`'s day, or of the calendar day `days_back` days
+    before it, in UTC. Counted in Berlin calendar days, so a window across a daylight
+    saving change still starts at local midnight (a day there has 23 or 25 hours)."""
+    from datetime import time as clock_time
+
     from alc.domain.orders import BERLIN
 
-    local = now.astimezone(BERLIN)
-    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    day = now.astimezone(BERLIN).date() - timedelta(days=days_back)
+    return datetime.combine(day, clock_time(0), tzinfo=BERLIN).astimezone(UTC)
 
 
 class LlmMeter:
@@ -227,9 +299,7 @@ class LlmMeter:
     ) -> None:
         """One llm_usage row; never raises (cost recording must not fail a call)."""
         who = current_attribution()
-        cost = estimate_cost(
-            price_for(self._prices, model), input_tokens, cached_input_tokens, output_tokens
-        )
+        cost = self._cost(model, input_tokens, cached_input_tokens, output_tokens)
         try:
             await self._usage.record(
                 purpose=purpose.value,
@@ -246,6 +316,19 @@ class LlmMeter:
         except Exception as exc:
             log.warning("llm_usage_not_recorded", purpose=purpose.value, error=type(exc).__name__)
 
+    def _cost(self, model: str, *tokens: int) -> Decimal | None:
+        """The estimate, or None (unpriced: the token cap bounds it) when the configured
+        price cannot produce a finite amount."""
+        try:
+            cost = estimate_cost(price_for(self._prices, model), *tokens)
+        except ArithmeticError:
+            cost = None
+        else:
+            if cost is None or cost.is_finite():
+                return cost
+        log.warning("llm_price_unusable", model=model[:100])
+        return None
+
 
 async def read_budget(settings) -> Budget:
     values = await settings.get_many([LIMIT_KEY, TOKEN_CAP_KEY])
@@ -255,11 +338,13 @@ async def read_budget(settings) -> Budget:
             limit = validate_limit(str(values[LIMIT_KEY]))
     except ValueError:
         log.warning("llm_budget_setting_invalid", key=LIMIT_KEY)
+        limit = SAFE_LIMIT_USD  # fail closed, not back to the default
     try:
         if values.get(TOKEN_CAP_KEY) is not None:
             cap = validate_token_cap(str(values[TOKEN_CAP_KEY]))
     except ValueError:
         log.warning("llm_budget_setting_invalid", key=TOKEN_CAP_KEY)
+        cap = SAFE_TOKEN_CAP
     return Budget(limit, cap)
 
 
@@ -333,3 +418,43 @@ class CostService:
         await self._settings.set(TOKEN_CAP_KEY, value, actor, previous=current)
         log.info("llm_budget_changed", key=TOKEN_CAP_KEY)
         return value
+
+    async def set_limits(self, limit_text: str, cap_text: str, actor: str) -> list[str]:
+        """The limit editor: both values are validated before either is stored, and
+        only a value that changes is stored and audited. Raises LimitError naming the
+        field(s) with a fixed message each. Returns the keys changed."""
+        errors: dict[str, str] = {}
+        limit = cap = None
+        if limit_text.strip():
+            try:
+                limit = validate_limit(limit_text)
+            except ValueError as exc:
+                errors["limit"] = str(exc)
+        if cap_text.strip():
+            try:
+                cap = validate_token_cap(cap_text)
+            except ValueError as exc:
+                errors["token_cap"] = str(exc)
+        if not errors and limit is None and cap is None:
+            errors["limit"] = "Enter an amount in US dollars, for example 5.00."
+        if errors:
+            raise LimitError(errors)
+        current = await read_budget(self._settings)
+        changed = []
+        if limit is not None and limit != current.limit_usd:
+            await self._settings.set(LIMIT_KEY, str(limit), actor, previous=str(current.limit_usd))
+            changed.append(LIMIT_KEY)
+        if cap is not None and cap != current.token_cap:
+            await self._settings.set(TOKEN_CAP_KEY, cap, actor, previous=current.token_cap)
+            changed.append(TOKEN_CAP_KEY)
+        for key in changed:
+            log.info("llm_budget_changed", key=key)
+        return changed
+
+
+class LimitError(ValueError):
+    """The limit editor's input was refused; `errors` maps the field to the message."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__("; ".join(errors.values()))
+        self.errors = errors

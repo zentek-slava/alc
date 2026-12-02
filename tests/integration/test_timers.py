@@ -344,3 +344,62 @@ async def test_the_timer_pass_logs_reminder_and_stall_in_the_step_log(sessions):
     # Only timer rows (this draft never ran the graph): no steps to put markers on.
     run = await AgentInspector(SqlAgentLog(sessions)).run(conversation.id)
     assert run.current == "Stalled" and run.source == "none"
+
+
+async def test_stalled_is_set_once_and_never_left(sessions):
+    """The timer pass stalls a waiting draft once; a second pass (or a second scheduler)
+    finds nothing to do, and nothing (the store, a raw UPDATE, the timer) moves the draft
+    out of Stalled: the store refuses it and the database trigger too. A burst mail with
+    the thread token never holds the stall."""
+    from sqlalchemy.exc import DBAPIError
+
+    from alc.domain.orders import DraftIsFinal
+
+    store, _, conversation = await waiting(sessions, since=datetime.now(UTC) - timedelta(days=8))
+    async with sessions.begin() as s:
+        s.add(
+            InboundMailRow(
+                graph_id="g-burst-token",
+                internet_message_id="<burst-token@load-test.invalid>",
+                sender_address=SENDER,
+                subject=f"AW: [{conversation.thread_token}] Test",
+                received_at=func.now(),
+                load_test=True,
+                simulated=True,
+            )
+        )
+    assert not await store.sender_mail_pending(conversation.id)
+    from alc.timers import TimerReport
+
+    first, second = TimerReport(), TimerReport()
+    await timers(store).handle(conversation.id, first)
+    await timers(store).handle(conversation.id, second)
+    assert first.stalled == 1 and second.stalled == 0
+    draft = await store.draft(conversation.id)
+    assert draft.state == DraftState.STALLED
+    assert await store.stall(draft.id, datetime.now(UTC)) is None
+    try:
+        await store.update_draft(draft.id, state=DraftState.CONFIRMED)
+        raise AssertionError("left Stalled")
+    except DraftIsFinal:
+        pass
+    try:
+        async with sessions.begin() as s:
+            await s.execute(
+                update(OrderDraftRow)
+                .where(OrderDraftRow.id == draft.id)
+                .values(state=DraftState.AWAITING_CONFIRMATION.value)
+            )
+        raise AssertionError("the trigger let the draft leave Stalled")
+    except DBAPIError as exc:
+        assert "is final" in str(exc.orig)
+    async with sessions() as s:
+        audits = (
+            await s.scalars(
+                select(AuditLogRow).where(
+                    AuditLogRow.subject_id == str(draft.id), AuditLogRow.action == "draft_state"
+                )
+            )
+        ).all()
+    assert [a.detail["to"] for a in audits].count(DraftState.STALLED.value) == 1
+    assert (await store.draft(conversation.id)).state == DraftState.STALLED

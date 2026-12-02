@@ -2,21 +2,19 @@
 
 What ALC consists of, what each part is responsible for, where data lives, how a message moves and what happens when something fails. Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md); decisions are in [`docs/adr/`](adr/); the cluster itself is described in [`infra/README.md`](../infra/README.md).
 
-Sections marked **Placeholder** describe work that happens on other branches and was not visible when this document was written. The integrator must confirm or replace them.
-
 ## Components and responsibilities
 
 | Component | Runs as | Responsible for |
 |---|---|---|
 | **Poller** (`alc.poller`) | 1 pod, `Recreate` | Every 60 s reads new mail from the shared mailbox through Microsoft Graph (read-only, a lookback of 3 days), stores each new one as an Inbound Mail (de-duplicated by its internet message id), and publishes its id to the queue. Ignores mail from ALC's own sender address (loop prevention). Never modifies the mailbox. |
-| **Queue** (NATS JetStream) | 1 pod, file store | Stream `ALC`, durable pull consumer `worker`. Carries Inbound Mail ids only, never mail content. Work-queue retention, explicit acks. |
-| **Worker** (`alc.worker`) | 2..6 pods, scaled by KEDA | Takes one mail id at a time. A reply whose subject carries a known Thread token is attached to its Conversation and handed to the agent; any other mail gets its Category from the language model; a New Order Request starts a Conversation and the agent's first run. Burst mail from the developer tool is categorised by a stand-in and goes no further. |
+| **Queue** (NATS JetStream) | 1 pod, file store | Stream `ALC`: durable pull consumer `worker` for Inbound Mail ids (`alc.mail.inbound`) and `jobs` for background jobs (`alc.job.feedback`, `alc.job.benchmark`). Carries ids only, never mail content. Work-queue retention, explicit acks. |
+| **Worker** (`alc.worker`) | 2..6 pods, scaled by KEDA | Takes one mail id at a time. A reply whose subject carries a known Thread token is attached to its Conversation and handed to the agent; any other mail gets its Category from the language model; a New Order Request starts a Conversation and the agent's first run. Burst mail from the developer tool is categorised by a stand-in and goes no further. Also runs the background jobs: pseudonymising Feedback Cases, Benchmark runs, and embedding new Knowledge Entry versions. |
 | **Agent** (`alc.agent`, inside the Worker) | | The Order Draft loop as a LangGraph graph, one thread per Conversation: read the mail, find the Customer, collect the details, send the summary, wait for the Sender, read the answer, record the order. Writes Draft State changes, Agent Replies, Outbound Requests and the Step log. |
-| **Scheduler** (`alc.scheduler`) | 1 pod, `Recreate` | Every 2 min re-queues work nobody is doing (the sweep). Daily: the retention purge. Every 6 h: refreshes the Location directory from order history. Every 10 s: records a scaling sample (queue depth, running Workers). |
-| **Web** (`alc.web`) | 2..5 pods, HPA on CPU | The UI (Inbox, Inbound Mail, Conversation, Outbox, Agent, Architecture), sign-in, health probes. Reads the database; reads Deployment replica counts from the Kubernetes API; publishes to the queue only for the developer tools. |
+| **Scheduler** (`alc.scheduler`) | 1 pod, `Recreate` | Every 2 min re-queues work nobody is doing (the sweep). Every few minutes: the timer pass (Reminders, Stalled, Salesforce Cases). Daily: the retention purge. Every 6 h: refreshes the Location directory from order history. Every 10 s: records a scaling sample (queue depth, running Workers). |
+| **Web** (`alc.web`) | 2..5 pods, HPA on CPU | The UI (Inbox, Inbound Mail, Conversation, Outbox, Knowledge, Feedback, Agent, Architecture), the skill API, sign-in, health probes. Reads the database; writes what a person decides (settings, Knowledge Entries and Proposals, Feedback Cases); reads Deployment replica counts from the Kubernetes API; publishes ids to the queue for jobs and the developer tools. Has no model access. |
 | **Migrate** (`alc.migrate`) | Helm pre-install/pre-upgrade Job | Applies Alembic migrations, creates the LangGraph checkpoint tables, seeds the admin account. |
 | **PostgreSQL** | 1 pod, StatefulSet | All state. |
-| **KEDA** | namespace `keda` | Scales the Workers on the consumer's pending count. |
+| **KEDA** | namespace `keda` | Scales the Workers on the lag of the consumers `worker` and `jobs`. |
 
 External systems, and what ALC may do with each, are listed in [`docs/compliance/processors.md`](compliance/processors.md): Microsoft Graph (read), OpenAI API (request/response), Snowflake order history (read), SendGrid (Real write, allowlist), Salesforce test org (Real write, switched off), MyNature (Stubbed), Zentek Connect (read; its order request Stubbed).
 
@@ -30,7 +28,7 @@ All tables are in PostgreSQL and change only through Alembic migrations (`src/al
 |---|---|---|---|
 | `inbound_mail` | Each Inbound Mail: subject, body text, Sender name and address, received time, Category with confidence and reason, classify and agent attempt counters and claims, its Conversation, flags `simulated` and `load_test` | **Yes**: mail content, Sender name and address | 90 days after receipt (`RETENTION_DAYS`), or with its Conversation |
 | `conversation` | Thread token, created and last activity time | No | 90 days after its last activity, with everything below |
-| `order_draft` | One per Conversation: Draft State, Customer and Location (name, address, ids), service point, action, container, waste type, quantity, date, notes, round counters, Hand-over reason | Business data; `notes` may carry text from a mail | With its Conversation |
+| `order_draft` | One per Conversation: Draft State, Customer and Location (name, address, ids), service point, action, container, waste type, quantity, date, round counters, Hand-over reason. A database trigger refuses any change of a final Draft State | Business data (`notes` is no longer written) | With its Conversation |
 | `agent_reply` | Each Agent Reply: kind, intended and actual recipient, subject, body, delivery state, provider message id | **Yes**: recipient addresses, reply text | With its Conversation |
 | `outbound_request` | Each Stubbed request: target, mode, payload (Customer number, Location and service point ids, order positions) | Business data | With its Conversation |
 | `agent_step` | The Step log: node, times, trigger, next node and a snapshot of the draft's structured fields; never mail text | No mail text | With its Conversation |
@@ -41,6 +39,14 @@ All tables are in PostgreSQL and change only through Alembic migrations (`src/al
 | `audit_log` | Who did what when: actor, action, subject id, small detail (ids and counts) | Actor usernames | After 400 days |
 | `component_status` | Heartbeats and last-call state per component and instance | No | Rows untouched for 1 day |
 | `scaling_sample` | Every 10 s: queue depth and running Workers | No | After 24 hours |
+| `llm_usage` | One row per language-model call: time, purpose, model, tokens, estimated cost, outcome, and the Conversation, Inbound Mail and agent step it served; no prompt or response text | No (ids only; the references become empty when the mail or Conversation is purged) | 400 days: it is the cost record |
+| `app_setting` | Settings changed in the UI (daily budget, token cap, shared embedding back-off), who changed them and when | Username | Overwritten on change; every change is in `audit_log` |
+| `knowledge_entry`, `knowledge_entry_version` | Knowledge Entries (title, text, kind, what they apply to, status, embedding) and every state each one had | Business rules; a person may write a name into one, so entries are reviewed when approved | By hand (archived in the UI); versions with their entry |
+| `knowledge_proposal` | Suggested new or changed Knowledge Entries, with rationale, source and the decision | As above | By hand; with its entry |
+| `knowledge_use` | Which entry versions went into which language-model call (ids only) | No | With its Inbound Mail |
+| `conversation_candidate` | The Customers and Locations the agent saw for a Conversation (directory ids and the search used), for building Feedback Cases | Business data | With its Conversation |
+| `feedback_case` | A Feedback Case: stage, what was wrong, the correction, status, and the **pseudonymised** record (input mail, what the agent did, what was expected, candidate entries, Knowledge used, prompt version); references to its Inbound Mail and Conversation | Pseudonymised only (checklist A4); a case that fails the verifier is `blocked` and keeps no text | **Exempt from the 90-day purge** (checklist "Retention"): kept as the Benchmark; the purge empties its references (`ON DELETE SET NULL`). Dismissed by a person in the UI |
+| `benchmark_run`, `benchmark_result` | Benchmark runs (who, when, mode, state, knowledge snapshot, totals, progress, estimated cost) and each case's pass/fail with the field-level detail | No (pseudonymised values in the detail) | Kept with the Benchmark; results with their run or case |
 
 A Sender's data stays findable and deletable because every table that holds it references the Inbound Mail or Conversation it came from (checklist A6).
 
@@ -49,7 +55,7 @@ A Sender's data stays findable and deletable because every table that holds it r
 1. The Poller stores a new Inbound Mail and publishes its id with a de-duplication id (`<mail id>:<attempts>`); JetStream drops a second publish of the same id within 2 minutes.
 2. A Worker pulls one message. If the mail is burst mail it is claimed, categorised by the stand-in and acked. If the subject carries a known Thread token the mail is attached to that Conversation and the agent resumes the parked graph. Otherwise the Worker **claims** the mail (one row update that also counts the attempt) and asks the language model for its Category.
 3. The Category and an audit row are stored in one transaction; then the message is acked. A New Order Request received within 7 days starts a Conversation and the agent's first run.
-4. The agent runs under a per-Conversation advisory lock, after **claiming** the mail for the Order Draft loop (its own counter and claim). It runs until it parks at "Wait for the Sender" or reaches an end state, then marks the mail handled.
+4. The agent runs under a per-Conversation advisory lock, after **claiming** the mail for the Order Draft loop (its own counter and claim). It runs until it parks at "Wait for the Sender" or reaches an end state, then marks the mail handled. Mails of one Conversation are taken in the order received (a later one waits while an earlier one is pending), and the latest has the last word: an answer is not acted on while a newer Sender mail waits to be read. A final Draft State is never left; a reply the graph never took in before the draft ended is detached and categorised like a new mail that follows the Conversation.
 
 ### Failure handling
 
@@ -62,7 +68,8 @@ A Sender's data stays findable and deletable because every table that holds it r
 
 ## Scaling model
 
-- **Workers** scale on the queue: KEDA's `nats-jetstream` scaler reads the pending count of consumer `worker` every 10 s and asks for one replica per 5 pending (`lagThreshold`), between the floor `worker.minReplicas` (2, the owner's choice) and the ceiling `worker.maxReplicas` (6). Workers above the floor leave after the HPA's scale-down window (300 s); with a floor of 0 the last leaves after `cooldownPeriod` (120 s), and the first pending message wakes one again. `values.demo.yaml` (`make demo-scaling`) sets floor 0, cooldown 60 s and a 30 s window for the demo.
+- **Workers** scale on the queue: KEDA's `nats-jetstream` scaler reads the lag (pending plus unacknowledged) of consumer `worker` every 10 s and asks for one replica per 5 (`lagThreshold`), between the floor `worker.minReplicas` (2, the owner's choice) and the ceiling `worker.maxReplicas` (6). Workers above the floor leave after the HPA's scale-down window (300 s); with a floor of 0 the last leaves after `cooldownPeriod` (120 s), and the first pending message wakes one again. `values.demo.yaml` (`make demo-scaling`) sets floor 0, cooldown 60 s and a 30 s window for the demo.
+- A second trigger on consumer `jobs` (activation at any lag) wakes a Worker for a queued Feedback Case or Benchmark run even at a floor of 0. A job's message stays unacknowledged with progress heartbeats while it runs, so a running Benchmark keeps its Worker; a Worker stopped mid-job hands the message back.
 - Workers are stateless and every message is independent, so any number can run; the claims above keep them from doing the same work twice.
 - **Web** scales on CPU (2..5). **Poller** and **Scheduler** are singletons (`Recreate`), because two pollers would only duplicate reads and two schedulers would duplicate the sweep and the refresh.
 - The Architecture page shows scaling as it happens: the "Worker scaling" strip (running, wanted, floor, ceiling, waiting, and 10-minute sparklines from the Scheduler's samples), one tile per Worker with "Starting" and "Stopping" states, and faster dots on the queue edges under a backlog.
@@ -91,12 +98,29 @@ From the compliance checklist's known open items:
 
 Also not built: Real order-creating requests to MyNature and Zentek Connect, and any deployment beyond the local k3d cluster.
 
-## Placeholder: work on other branches
+## Language-model cost and the daily budget
 
-The integrator must confirm each of the following against the merged code and replace this section with the real description.
+- Every model call (classification, extraction, the resolution tie-break, reading the Sender's answer, embeddings, Benchmark replays, pseudonymisation) is recorded in `llm_usage` from the provider's token counts, with an estimated cost from `alc.llm_prices`. No prompt or response text is stored.
+- Every chat call carries an output cap (`max_completion_tokens` per purpose, `LLM_MAX_COMPLETION_TOKENS_JSON` overrides it; a Benchmark replay is capped like the step it replays); embeddings have no output and a capped input.
+- Before each call a guard compares today's spend (Europe/Berlin day) with the **daily budget** (default 5 USD) and the **daily token cap** (default 2 million tokens, which also bounds models without a price). Both are changed on the Agent page and audited. At or above either, the call is refused: a mail is left for later without counting an attempt (the sweep retries it after 5 min), a Feedback Case waits pending without using an attempt, and a Benchmark run stops as "Stopped: daily budget" with the results so far. Work resumes by itself the next day or once the limit is raised. The guard is race-tolerant: at most one call per Worker in flight can overshoot.
+- The Agent page shows today's spend against the budget, the last 14 days, cost by purpose (Benchmark runs and Feedback Case pseudonymisation under their own purposes) and the cost of each Conversation and step. The OpenAI tile on the Architecture page shows today's spend against the budget, warns from 80 % and turns degraded with "Daily budget reached".
+- **Burst mail is excluded:** its stand-in makes no model call, records no usage, adds no cost, retrieves no knowledge and is never refused by the guard.
 
-- **Language-model cost and daily budget.** Confirm: where usage and cost are recorded (table, retention), what pauses when the budget is reached and how it shows on the Architecture page, and whether burst mail (stand-in, no model calls) is excluded from it.
-- **Knowledge Entries and Knowledge Proposals.** Confirm: the tables, how retrieval works (embeddings or titles), which page approves a Knowledge Proposal, what the skill API exposes and how it is authenticated.
-- **Feedback Cases and the Benchmark.** Confirm: how a person marks an Inbound Mail as wrongly handled, how pseudonymisation is done before storage, how a Benchmark run is started and scored.
-- **Timers, Stalled and the Salesforce Case.** Confirm: the reminder schedule, when an Order Draft becomes Stalled, the switch that enables the Salesforce Case, "Skip time" as a developer tool, and the Salesforce tile on the Architecture page.
-- **Data model rows** for the tables these add, with their personal data and retention.
+## Knowledge
+
+- **Knowledge Entries** (`knowledge_entry`, every state in `knowledge_entry_version`) are definitions and rules the agent consults. A person creates, edits and archives them on the Knowledge page; a **Knowledge Proposal** (`knowledge_proposal`) is approved or rejected there, and approval writes the new entry version.
+- **Retrieval:** the worker embeds each new entry version (`text-embedding-3-small`, stored with pgvector); before each model call that reads a mail (categorising, reading the mail, the Customer Resolution tie-break, reading the Sender's answer) it embeds the mail's subject and first 1500 characters and puts the up to four closest active entries for that step into the system prompt (reading the Sender's answer gets definitions only). Until an entry is embedded, when embedding fails or when the model is refused (a shared one-hour back-off), a trigram title match is used instead. Retrieval never blocks the agent. Which entry versions went into which call is recorded in `knowledge_use` and shown on the Inbound Mail page.
+- **The skill API** (`/api/knowledge`, `/api/feedback`, `/api/benchmark`) is for the improvement skill on a developer machine: a bearer token (`SKILL_API_TOKEN`, compared in constant time, rate-limited) and switched off (404) while the token is empty. It can read entries, Feedback Cases and Benchmark runs, create Knowledge Proposals, post Benchmark runs replayed outside the cluster and mark cases addressed; it cannot approve anything. `make skill-env` prints the URL and token as shell exports.
+
+## Feedback Cases and the Benchmark
+
+- **Marking:** "Mark as incorrect" on an Inbound Mail, a Conversation or the Agent page's run view opens a form: the stage that went wrong (Category, reading the mail, Customer Resolution, order details, reading the Sender's answer, other), the expected values and an optional note. The web stores that with references to the mail and Conversation and queues the case; it never calls the model.
+- **Pseudonymisation** runs in a Worker (job `alc.job.feedback`): it builds the case's record (the relevant mail, what the agent did, the candidate directory entries it saw) and pseudonymises all of it in one pass: the structured knowns (Sender, Customer, Location), patterns (e-mail addresses, phone numbers, IBANs, order numbers, postcodes, streets, names after a greeting), a model pass that lists remaining personal spans (purpose `pseudonymisation`, budgeted), then a **fail-closed verifier**. Only a verified record is stored; otherwise the case is `blocked` and keeps no text. No raw mail text is written into a case or logged.
+- **The Benchmark** is every open and addressed Feedback Case. "Run Benchmark" on the Feedback page queues a run (job `alc.job.benchmark`, one at a time); a Worker replays each case through the agent's current steps in a dry run (no mail sent, nothing recorded outside the run; the same strict resolution, confirmation backstop and date checks, with the mail's received time as today), at most two at once with a pause after each so mail handling continues, and scores each exactly against the expected values. A what-if run also treats open Knowledge Proposals as in effect. The run's cost is read back from `llm_usage`; it stops cleanly at the daily budget. A case that passed in the baseline and fails later is a Regression.
+- The `improve-interpretation` skill reads cases through the skill API, proposes Knowledge Proposals for a person to approve, and puts only prompt and code changes into pull requests ([ADR-0002](adr/0002-public-repo-domain-data-in-database.md)).
+
+## Timers, Stalled and the Salesforce Case
+
+- The Scheduler's **timer pass** looks at every Order Draft waiting for its Sender. After 3 days (`REMINDER_AFTER_DAYS`) it sends one **Reminder** per waiting period (in Awaiting Confirmation the summary again if it is not known to have arrived). After 7 days (`STALL_AFTER_DAYS`) the draft becomes **Stalled**, a final Draft State, once (a conditional update) and never while an answer is waiting to be processed; nothing moves it out of Stalled afterwards. A later mail from the Sender is a new Inbound Mail that follows the Conversation.
+- For each Stalled draft a **Salesforce Case** is created in the test org only while `SALESFORCE_CASE_ENABLED` is true (default false, sandbox hosts only); otherwise its payload is recorded as Stubbed. It is recorded before it is sent and never sent twice. The Salesforce tile on the Architecture page shows whether the switch is on and the Cases recorded as Stubbed or created.
+- **"Skip time"** (developer tools, Conversation page) moves a Conversation's waiting period 1, 3 or 7 days into the past so the next timer pass acts on it.

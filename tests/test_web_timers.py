@@ -3,6 +3,7 @@ the timeline, Stalled under "Needs a person", Salesforce requests in the Outbox,
 the Scheduler's timer pass triggered by a skip. All data is invented."""
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -266,3 +267,22 @@ async def test_cases_to_check_by_hand_are_named_under_needs_a_person(client, env
         and 'href="/outbox?target=salesforce"' in page
     )
     assert "to check by hand" not in client.get("/inbox").text  # only under Needs a person
+
+
+async def test_a_wait_on_an_unconfirmed_reply_is_shown_under_needs_a_person(client, env):
+    """Review 7: a question that may not have reached the Sender is not a silent wait."""
+    conv = await waiting(env)
+    login(client)
+    page = client.get("/inbox?view=needs-person").text
+    assert f"/conversations/{conv.id}" not in page and "may not have reached" not in page
+
+    # The summary was cut off while being sent: it may or may not have left.
+    replies = env.conversations.replies
+    (i,) = [i for i, r in enumerate(replies) if r.conversation_id == conv.id]
+    replies[i] = replace(replies[i], state=ReplyState.SENDING)
+    await env.conversations.mark_reply_unconfirmed(replies[i].id)
+    assert await env.conversations.unconfirmed_waits() == 1
+    page = client.get("/inbox?view=needs-person").text
+    assert f"/conversations/{conv.id}" in page
+    assert ">1</strong> Conversation waits on a reply that may not have reached" in page
+    assert "may not have reached" not in client.get("/inbox").text

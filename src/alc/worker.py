@@ -91,10 +91,14 @@ class Worker:
         self._stand_in = stand_in
 
     async def handle(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
-        if self._stand_in is not None:
-            mail = await self._store.get(mail_id)
-            if mail is not None and mail.load_test:
-                return await self._classify_burst(mail_id, delivery)
+        mail = await self._store.get(mail_id)
+        if mail is not None and mail.load_test:
+            # Burst mail never reaches a Conversation (not even by a thread token), the
+            # received-order checks of the Order Draft loop, or the language model.
+            if self._stand_in is None:
+                log.info("burst_mail_skipped", inbound_mail_id=str(mail_id))
+                return Ack()
+            return await self._classify_burst(mail_id, delivery)
         if self._agent is not None:
             outcome = await self._conversation_step(mail_id)
             if outcome is not None:

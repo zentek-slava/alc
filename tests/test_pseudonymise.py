@@ -199,6 +199,23 @@ def test_verifier_fails_closed_on_any_remaining_known_value_or_pattern():
     assert ps.verify([placeholder]).ok
 
 
+def test_values_kept_on_purpose_are_not_number_leaks_but_known_values_still_are():
+    """Waste catalogue (AVV) codes and their descriptions are public classification
+    values the case keeps; "17 09 04" looks like a six-digit run to the pattern check."""
+    ps = p()
+    ps.person("Theodor Quastenberg")
+    code = ps.keep("17 09 04")
+    text = ps.keep("Bauabfälle mit Ausnahme derjenigen, die unter 17 09 01 und 17 09 03 fallen")
+    assert code == "17 09 04" and text.endswith("17 09 03 fallen")
+    assert ps.verify([code, text]).ok
+    # only the kept literal is exempt: the same digits elsewhere, or a real name in a
+    # kept value, still fail closed
+    assert "pattern:number" in ps.verify(["Konto 17 09 04 55"]).leaks
+    assert "pattern:number" in ps.verify(["Telefon 170 904"]).leaks
+    assert "known:person" in ps.verify([ps.keep("17 09 04 Quastenberg")]).leaks
+    assert ps.keep(None) is None and ps.keep("") == ""
+
+
 def test_a_placeholder_house_number_cannot_mask_a_real_postcode():
     ps = p()
     ps.street("Lindwurmstraße 41")

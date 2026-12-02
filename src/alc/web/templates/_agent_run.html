@@ -26,6 +26,7 @@
     <dd>{% if feedback_cases %}{% for fc in feedback_cases %}<a href="/feedback/cases/{{ fc.id }}" class="tabular">Feedback Case {{ fc.short_id }}</a> {{ chip(status_names[fc.status], status_tones[fc.status]) }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<span class="muted">No Feedback Case yet.</span>{% endif %}
       <br><a class="link-action" href="/conversations/{{ run.conversation.id }}/feedback">{{ icon("feedback") }}Mark as incorrect</a></dd>
     {%- endif %}
+    {%- if run.history_cut %}<dt>History</dt><dd class="muted">Only the latest steps are shown.</dd>{% endif %}
     {%- if run.source == "step log" %}
     <dt>Source</dt>
     <dd class="muted">Step log only: the agent's saved state is no longer kept for this Conversation.</dd>

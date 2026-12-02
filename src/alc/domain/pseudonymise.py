@@ -263,6 +263,7 @@ class Pseudonymiser:
         self._placeholder_bases: set[str] = set()
         self._collision = False
         self._slots: list[str] = []
+        self._kept: set[str] = set()  # public values kept as they are (see `keep`)
 
     # --- helpers -------------------------------------------------------------------
 
@@ -592,6 +593,15 @@ class Pseudonymiser:
         s = LONG_DIGITS.sub(lambda m: self._slot(self.number(m[0])), s)
         return SENTINEL.sub(lambda m: self._slots[ord(m[1]) - _SLOT_BASE], s)
 
+    def keep(self, value: str | None) -> str | None:
+        """A public value the case keeps unchanged on purpose (a waste catalogue code
+        such as "17 09 04", or its description, which cites more codes). The verifier's
+        pattern checks skip exactly this text; the known-value checks still see it, so a
+        real name inside a kept value still fails closed."""
+        if value:
+            self._kept.add(value)
+        return value
+
     # --- the verifier ---------------------------------------------------------------
 
     def _mask(self, text: str) -> str:
@@ -619,6 +629,11 @@ class Pseudonymiser:
                 pattern = r"[\s-]?".join(re.escape(c) for c in real)
                 if re.search(rf"(?<![\w]){pattern}(?![\w])", masked, re.IGNORECASE):
                     leaks.add(f"known:{kind}")
+            unkept = masked
+            for kept in sorted(self._kept, key=len, reverse=True):
+                # Only where it stands alone: "17 09 04 55" is still a longer number.
+                alone = rf"(?<![\w])(?<![\d][ -]){re.escape(kept)}(?![ -]?\d)(?![\w])"
+                unkept = re.sub(alone, " ", unkept)
             for name, rx in (
                 ("email", EMAIL),
                 ("url", URL),
@@ -629,7 +644,7 @@ class Pseudonymiser:
                 ("postcode", POSTCODE),
                 ("number", LONG_DIGITS),
             ):
-                if rx.search(masked):
+                if rx.search(unkept):
                     leaks.add(f"pattern:{name}")
             for word in _WORDS.findall(masked):
                 if base_form(word) in CITIES and self.distinctive(word):

@@ -26,8 +26,8 @@ def stand_in() -> StandInClassifier:
     return StandInClassifier(min_seconds=2.0, max_seconds=4.0, sleep=no_sleep)
 
 
-async def insert_burst(store: FakeMailStore, count: int) -> list[uuid.UUID]:
-    mails = [m for m, _ in burst_mails(count, BASE_TIME + timedelta(minutes=5), batch="t")]
+async def insert_burst(store: FakeMailStore, count: int, batch: str = "t") -> list[uuid.UUID]:
+    mails = [m for m, _ in burst_mails(count, BASE_TIME + timedelta(minutes=5), batch=batch)]
     ids = await store.insert_new(mails)
     for mail_id in ids:
         store.rows[mail_id] = replace(store.rows[mail_id], load_test=True, simulated=True)
@@ -182,3 +182,38 @@ async def test_burst_mail_bypasses_knowledge_retrieval_and_the_budget_guard():
     assert _NoKnowledge.calls == 0
     rows = [await h.mails.get(i) for i in ids]
     assert all(r.category is not None for r in rows)  # not deferred by the budget
+
+
+async def test_burst_mail_with_a_thread_token_is_never_attached_and_never_delays_a_reply():
+    """Burst mail bypasses the Order Draft loop's received-order and final-state logic:
+    even a burst mail carrying an open Conversation's thread token and Sender stays
+    detached, and the Sender's real reply is not held back by it."""
+    from tests.test_agent_loop import CLEAR, SENDER
+    from tests.test_orders_domain import entry
+
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    draft = await h.store.draft(conversation.id)
+    (burst_id,) = await insert_burst(h.mails, 1)
+    h.mails.rows[burst_id] = replace(
+        h.mails.rows[burst_id],
+        subject=f"AW: [{conversation.thread_token}] Test",
+        sender_address=SENDER,
+        received_at=BASE_TIME,  # before any reply
+    )
+    model = FakeClassifier()
+    assert await worker_for(h, model).handle(burst_id, 1) == Ack()
+    burst = await h.mails.get(burst_id)
+    assert burst.conversation_id is None and burst.follows_conversation_id is None
+    assert model.calls == []
+    assert (await h.store.draft(conversation.id)).state == draft.state
+
+    # without a stand-in (not wired), burst mail is skipped, never classified
+    worker = Worker(store=h.mails, classifier=model, status=h.status, instance="w")
+    (other,) = await insert_burst(h.mails, 1, batch="u")
+    assert await worker.handle(other, 1) == Ack()
+    assert (await h.mails.get(other)).category is None and model.calls == []
+
+    await h.reply(conversation, intent="confirm")
+    assert (await h.store.draft(conversation.id)).state.value == "Confirmed"

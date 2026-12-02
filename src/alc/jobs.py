@@ -188,14 +188,14 @@ def benchmark_adapters(settings, meter):
     budget and recorded with the purpose `benchmark` (embeddings included)."""
     from alc.adapters.embeddings import OpenAIEmbedder
     from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier
-    from alc.job_usage import JobPurpose, PurposeMeter
+    from alc.llm_usage import Purpose
 
-    metered = PurposeMeter(meter, JobPurpose.BENCHMARK) if meter is not None else None
+    as_benchmark = {"meter": meter, "recorded_as": Purpose.BENCHMARK}
     return SimpleNamespace(
-        meter=metered,
-        embedder=OpenAIEmbedder.from_settings(settings, meter=metered),
-        classifier=OpenAIClassifier.from_settings(settings, meter=metered),
-        model=OpenAIAgentModel.from_settings(settings, meter=metered),
+        meter=meter,
+        embedder=OpenAIEmbedder.from_settings(settings, **as_benchmark),
+        classifier=OpenAIClassifier.from_settings(settings, **as_benchmark),
+        model=OpenAIAgentModel.from_settings(settings, **as_benchmark),
     )
 
 
@@ -213,7 +213,6 @@ def build_jobs(*, sessions, settings, meter) -> Jobs:
     from alc.db.knowledge import SqlKnowledgeStore
     from alc.db.repositories import SqlMailStore
     from alc.feedback import CaseBuilder
-    from alc.job_usage import JobPurpose, PurposeMeter
 
     feedback = SqlFeedbackStore(sessions)
     knowledge = SqlKnowledgeStore(sessions)
@@ -224,11 +223,8 @@ def build_jobs(*, sessions, settings, meter) -> Jobs:
         conversations=SqlConversationStore(sessions),
         directory=SqlLocationDirectory(sessions),
         knowledge=knowledge,
-        spans=OpenAISpanFinder(
-            OpenAIAgentModel.from_settings(
-                settings, meter=PurposeMeter(meter, JobPurpose.PSEUDONYMISATION)
-            )
-        ),
+        # Its calls are guarded, capped and recorded as Purpose.PSEUDONYMISATION.
+        spans=OpenAISpanFinder(OpenAIAgentModel.from_settings(settings, meter=meter)),
         prompt_version=prompt_version(),
     )
 

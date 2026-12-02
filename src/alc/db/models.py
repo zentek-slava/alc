@@ -55,6 +55,7 @@ class InboundMailRow(Base):
             name="ck_inbound_mail_confidence",
         ),
         Index("ix_inbound_mail_received_at", "received_at"),
+        Index("ix_inbound_mail_follows_conversation_id", "follows_conversation_id"),
         Index(
             "ix_inbound_mail_unclassified",
             "received_at",

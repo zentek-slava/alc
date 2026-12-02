@@ -94,7 +94,7 @@ async def test_a_confirmed_run_from_checkpoints_and_step_log():
     assert changed["Requested date"] == "04.12.2026"
     assert changed["Draft State"] == "Confirmed"
     assert changed["Candidates found"] == "1"
-    assert changed["Notes"].startswith("hidden (")
+    assert "Notes" not in changed  # notes are not kept on the Order Draft (review 12)
     assert changed["Extracted notes"] == f"hidden ({len(SECRET_NOTE)} characters)"
     assert changed["Extracted street"].startswith("hidden (")
     text = all_text(run)
@@ -155,6 +155,29 @@ def test_position_follows_the_last_step():
     assert position(c, parked) == "wait"
     done = ConversationRef(c.id, "ALC-X", DraftState.DECLINED, BASE_TIME)
     assert position(done, step) == "Declined"
+
+
+def test_only_directory_values_and_fixed_vocabularies_are_shown():
+    from alc.agent.inspect import state_changes
+    from tests.test_web_agent import FREE_TEXT
+    from tests.test_web_agent import MARK as mark
+
+    hints = dict.fromkeys(FREE_TEXT, mark)
+    changes = {c.field: c.new for c in state_changes({}, {"hints": hints})}
+    assert mark not in " ".join(str(v) for v in changes.values())
+    assert all(v == f"hidden ({len(mark)} characters)" for v in changes.values())
+    good = {"action": "leeren", "requested_date": "2026-12-04", "quantity": 2}
+    shown = {c.field: c.new for c in state_changes({}, {"hints": good})}
+    assert shown == {
+        "Extracted action": "Empty the container",
+        "Extracted date": "04.12.2026",
+        "Extracted quantity": "2",
+    }
+    snap = {"action": mark, "quantity": mark, "requested_date": mark, "container": "AM 10"}
+    drafted = {c.field: c.new for c in draft_changes(None, snap)}
+    assert drafted["Action"] == drafted["Quantity"] == f"hidden ({len(mark)} characters)"
+    assert drafted["Requested date"] == f"hidden ({len(mark)} characters)"
+    assert drafted["Container"] == "AM 10"  # the service point's, from the directory
 
 
 def test_draft_changes_show_structured_values_only():

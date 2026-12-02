@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -22,6 +22,9 @@ from alc.domain.feedback import (
     NONE_OF_THESE,
     SHOULD_BE_UNCLEAR,
     CaseResult,
+    CaseStatus,
+    FeedbackCase,
+    Pseudonymisation,
     Stage,
     WhatWrong,
     candidate_key,
@@ -295,9 +298,129 @@ async def test_replay_of_a_reply_returns_the_models_reading():
     assert replayed.observed == {"intent": "decline"} and replayed.calls == 1
 
 
+def _reply_case(body: str, **mail) -> dict:
+    return {**CASE_INPUT, "mail": {**CASE_INPUT["mail"], "body": body, **mail}}
+
+
+@pytest.mark.parametrize(
+    ("body", "model_says", "scored"),
+    [
+        ("Ja, passt so.", "confirm", "confirm"),
+        # the deterministic backstop: a conditioned "yes" is no confirmation
+        ("Ja, aber bitte erst Mittwoch.", "confirm", "change"),
+        ("Ja, doch bitte Freitag.", "confirm", "change"),
+        ("Ja, vielleicht?", "confirm", "unclear"),
+        ("Nein, bitte stornieren.", "decline", "decline"),
+    ],
+)
+async def test_replay_of_a_reply_scores_the_intent_after_the_confirmation_backstop(
+    body, model_says, scored
+):
+    model = FakeAgentModel()
+    model.intents = [model_says]
+    replayed = await harness.replay(
+        Stage.REPLY_INTERPRETATION,
+        _reply_case(body),
+        classifier=None,
+        model=model,
+        retriever=None,
+    )
+    assert replayed.observed == {"intent": scored} and replayed.calls == 1
+
+
+async def test_replay_of_a_reply_gets_definitions_only():
+    from tests.fakes import knowledge_entry
+
+    definition = knowledge_entry(title="QZ", kind=Kind.DEFINITION)
+    rule = knowledge_entry(title="Always yes", kind=Kind.RULE)
+
+    class Retriever:
+        async def retrieve(self, query, applies_to, k):
+            return [definition, rule]
+
+    model = FakeAgentModel()
+    model.intents = ["confirm"]
+    replayed = await harness.replay(
+        Stage.REPLY_INTERPRETATION,
+        _reply_case("Ja, passt so."),
+        classifier=None,
+        model=model,
+        retriever=Retriever(),
+    )
+    assert model.knowledge == [("classify_reply", [definition])]
+    assert [u["entry_id"] for u in replayed.knowledge] == [str(definition.id)]
+
+
+async def test_replay_of_a_reply_after_the_date_passed_is_not_finalised():
+    """The agent's today is the mail's received time: the summary's 10.12. had passed
+    by 11.12., so a plain "Ja" is still read as confirm but nothing is Confirmed."""
+    model = FakeAgentModel()
+    model.intents = ["confirm"]
+    case = _reply_case("Ja, passt so.", received_at="2026-12-11T08:00:00+00:00")
+    replayed = await harness.replay(
+        Stage.REPLY_INTERPRETATION, case, classifier=None, model=model, retriever=None
+    )
+    assert replayed.observed == {"intent": "confirm"}
+
+
+async def test_replay_of_resolution_needs_an_exact_company():
+    """The strict rule applies to the snapshot as to the SQL search: a merely similar
+    company with the right postcode is not decisive; the tie-break or the Sender
+    decides (here the tie-break chooses nothing)."""
+    model = FakeAgentModel()
+    model.default = _hints(company="Kranzhubr Bau", street="Ahornweg 3", postcode="80331")
+    model.choice = None
+    replayed = await harness.replay(
+        Stage.RESOLUTION, CASE_INPUT, classifier=None, model=model, retriever=None
+    )
+    assert replayed.observed == {"candidate": None}
+
+
+async def test_the_dry_run_store_keeps_the_live_store_rules():
+    from alc.domain.orders import DraftIsFinal
+
+    store = harness.DryRunStore(
+        harness._draft(CASE_INPUT, harness.DraftState.AWAITING_CONFIRMATION, resolved=True)
+    )
+    draft = store.draft_
+    assert not await store.later_mail_pending(draft.conversation_id, uuid.uuid4())
+    assert not await store.earlier_mail_pending(draft.conversation_id, uuid.uuid4(), 5)
+    assert not await store.detach_follow_up(uuid.uuid4(), draft.conversation_id)
+    await store.update_draft(draft.id, state=harness.DraftState.DECLINED)
+    with pytest.raises(DraftIsFinal):
+        await store.update_draft(draft.id, state=harness.DraftState.CONFIRMED)
+    await store.update_draft(draft.id, awaiting_since=None)  # other fields still change
+    assert store.draft_.state is harness.DraftState.DECLINED
+
+
+def test_an_old_expectation_on_notes_is_ignored():
+    """Notes are no longer kept on the Order Draft: a stored expectation about them is
+    neither scored nor shown, and the rest of the case still is."""
+    from alc.web.feedback import compare_rows
+
+    expected = {"fields": {"notes": "Tor 3", "quantity": 2}, "asks": None}
+    result = score(Stage.DETAILS, expected, {"fields": {"quantity": 2}})
+    assert result.passed and set(result.detail) == {"quantity"}
+    case = FeedbackCase(
+        id=uuid.uuid4(),
+        created_by="t",
+        created_at=datetime.now(UTC),
+        stage=Stage.DETAILS,
+        what_wrong=WhatWrong.ORDER_DETAILS,
+        status=CaseStatus.OPEN,
+        pseudonymisation=Pseudonymisation.DONE,
+        input=CASE_INPUT,
+        actual={"fields": {"quantity": 1, "notes": "x"}},
+        expected=expected,
+    )
+    assert [r.label for r in compare_rows(case)] == ["Quantity"]
+
+
 async def test_the_dry_run_never_sends_or_writes():
     sent = await harness.NullSender().send(type("Reply", (), {"subject": "s", "body": "b"})())
-    assert sent.state == "refused"
+    # answered as if sent, so a node that asks goes on; nothing left, nobody received it
+    assert sent.state == "sent" and sent.actual_recipient is None
+    assert sent.provider_message_id is None
     store = harness.DryRunStore(
         harness._draft(CASE_INPUT, harness.DraftState.RESOLVING_CUSTOMER, resolved=False)
     )
@@ -565,37 +688,75 @@ def _case(stage="details", case_input=None, expected=None):
     )
 
 
-async def test_job_calls_are_metered_under_their_own_purpose():
-    from alc.job_usage import JOB_PURPOSE_NAMES, JobPurpose, PurposeMeter
-    from alc.llm_usage import Purpose
+class _Meter:
+    def __init__(self):
+        self.seen = []
 
-    seen = []
+    async def guard(self, purpose):
+        self.seen.append(("guard", purpose.value))
 
-    class Meter:
-        async def guard(self, purpose):
-            seen.append(("guard", purpose.value))
+    async def record(self, purpose, model, **tokens):
+        self.seen.append(("record", purpose.value))
 
-        async def record(self, purpose, model, **tokens):
-            seen.append(("record", purpose.value))
 
-    meter = PurposeMeter(Meter(), JobPurpose.BENCHMARK)
-    await meter.guard(Purpose.EXTRACTION)
-    await meter.record(Purpose.EXTRACTION, "gpt", input_tokens=3)
-    assert seen == [("guard", "benchmark"), ("record", "benchmark")]
-    assert JOB_PURPOSE_NAMES[JobPurpose.PSEUDONYMISATION.value] == "Pseudonymising Feedback Cases"
+class _Parse:
+    """A chat client whose parse() answers with `parsed` and remembers its arguments."""
+
+    def __init__(self, parsed):
+        from types import SimpleNamespace
+
+        self.kwargs = {}
+        message = SimpleNamespace(refusal=None, parsed=parsed)
+        self._completion = SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(parse=self._parse))
+
+    async def _parse(self, **kwargs):
+        self.kwargs = kwargs
+        return self._completion
+
+
+async def test_job_calls_are_metered_under_their_own_purpose_and_capped_like_their_step():
+    from alc.adapters.llm import OpenAIAgentModel, _IntentOutput
+    from alc.adapters.spans import OpenAISpanFinder, _Spans
+    from alc.llm_usage import MAX_COMPLETION_TOKENS, PURPOSE_NAMES, Purpose
+
+    meter = _Meter()
+    client = _Parse(_IntentOutput(intent="confirm"))
+    bench = OpenAIAgentModel(client=client, model="gpt", meter=meter, recorded_as=Purpose.BENCHMARK)
+    assert await bench.classify_reply("Re", "Ja") == "confirm"
+    assert meter.seen == [("guard", "benchmark"), ("record", "benchmark")]
+    # a replayed step keeps that step's output cap
+    assert (
+        client.kwargs["max_completion_tokens"]
+        == MAX_COMPLETION_TOKENS[Purpose.REPLY_INTERPRETATION]
+    )
+
+    meter = _Meter()
+    client = _Parse(_Spans(spans=[]))
+    spans = OpenAISpanFinder(OpenAIAgentModel(client=client, model="gpt", meter=meter))
+    assert await spans.find("Text") == []
+    assert meter.seen == [("guard", "pseudonymisation"), ("record", "pseudonymisation")]
+    assert client.kwargs["max_completion_tokens"] == MAX_COMPLETION_TOKENS[Purpose.PSEUDONYMISATION]
+    assert PURPOSE_NAMES[Purpose.PSEUDONYMISATION] == "Pseudonymising Feedback Cases"
+    assert PURPOSE_NAMES[Purpose.BENCHMARK] == "Benchmark runs"
 
 
 def test_the_worker_wires_benchmark_and_pseudonymisation_through_the_meter():
     from alc.config import Settings
-    from alc.job_usage import JobPurpose
     from alc.jobs import build_jobs
+    from alc.llm_usage import Purpose
 
     sentinel = object()
     settings = Settings(openai_api_key="sk-test-not-real")
     jobs = build_jobs(sessions=None, settings=settings, meter=sentinel)
-    spans_meter = jobs._builder._spans._model._meter
-    assert spans_meter.purpose is JobPurpose.PSEUDONYMISATION and spans_meter.inner is sentinel
-    assert jobs.benchmark_meter.purpose is JobPurpose.BENCHMARK
+    spans_model = jobs._builder._spans._model
+    assert spans_model._meter is sentinel and spans_model._recorded_as is None
+    assert jobs.benchmark_meter is sentinel
+    from alc.jobs import benchmark_adapters
+
+    bench = benchmark_adapters(settings, sentinel)
+    for adapter in (bench.model, bench.classifier, bench.embedder):
+        assert adapter._meter is sentinel and adapter._recorded_as is Purpose.BENCHMARK
 
 
 async def test_a_run_that_reaches_the_budget_stops_cleanly_with_what_it_scored():

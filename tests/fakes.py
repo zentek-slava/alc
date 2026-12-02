@@ -356,7 +356,13 @@ class FakeDirectory:
         return len(entries)
 
     async def search(self, company=None, street=None, postcode=None, city=None, free_text=None):
-        from alc.domain.directory import ScoredEntry, company_agreement, rank_candidates
+        from alc.domain.directory import (
+            ScoredEntry,
+            company_agreement,
+            company_exact,
+            house_numbers_agree,
+            rank_candidates,
+        )
 
         self.searches.append(
             {"company": company, "street": street, "postcode": postcode, "city": city}
@@ -378,6 +384,10 @@ class FakeDirectory:
                 street=sim(street, e.location_street),
                 postcode=None if postcode is None else float(e.location_postcode == postcode),
                 city=sim(city, e.location_city),
+                company_exact=company_exact(
+                    company, e.customer_name, e.customer_name_2, e.location_name
+                ),
+                house_number_agrees=house_numbers_agree(street, e.location_street),
             )
             if s.score > 0:
                 scored.append(s)
@@ -480,8 +490,12 @@ class FakeConversationStore:
         return mails[0].sender_address if mails else None
 
     async def update_draft(self, draft_id, *, state=None, actor="agent", **values):
+        from alc.domain.orders import FINAL_STATES, DraftIsFinal
+
         (cid,) = [k for k, d in self.drafts.items() if d.id == draft_id]
         draft = self.drafts[cid]
+        if draft.state in FINAL_STATES and state is not None and state != draft.state:
+            raise DraftIsFinal(draft.state.value)
         if state is not None and draft.state != state:
             self.audit.append(
                 {
@@ -567,6 +581,38 @@ class FakeConversationStore:
             r.actual_recipient for r in self.replies if r.conversation_id == conversation_id
         }
         return {a.strip().lower() for a in found if a}
+
+    def _in_conversation(self, conversation_id, mail_id):
+        this = self.mails.rows[mail_id]
+        others = [
+            m
+            for m in self.mails.rows.values()
+            if m.conversation_id == conversation_id
+            and m.id != mail_id
+            and m.agent_handled_at is None
+        ]
+        return this, others
+
+    async def later_mail_pending(self, conversation_id, mail_id):
+        this, others = self._in_conversation(conversation_id, mail_id)
+        return any(m.received_at > this.received_at for m in others)
+
+    async def earlier_mail_pending(self, conversation_id, mail_id, max_attempts):
+        this, others = self._in_conversation(conversation_id, mail_id)
+        return any(
+            m.received_at < this.received_at and m.agent_attempts < max_attempts for m in others
+        )
+
+    async def detach_follow_up(self, mail_id, conversation_id):
+        row = self.mails.rows.get(mail_id)
+        if row is None or row.conversation_id != conversation_id or row.category is not None:
+            return False
+        self.mails.rows[mail_id] = replace(
+            row, conversation_id=None, follows_conversation_id=conversation_id
+        )
+        self.agent_claimed[mail_id] = None
+        self.audit.append({"action": "mail_detached", "subject_id": str(conversation_id)})
+        return True
 
     async def link_follow_up(self, mail_id, conversation_id):
         row = self.mails.rows.get(mail_id)
@@ -826,12 +872,31 @@ def _fake_web_reads():
             last_error=o["last_error"],
         )
 
+    def _unconfirmed_wait(self, conversation_id) -> bool:
+        from alc.domain.orders import FINAL_STATES, ReplyState
+
+        draft = self.drafts.get(conversation_id)
+        own = [r for r in self.replies if r.conversation_id == conversation_id]
+        return (
+            draft is not None
+            and draft.state not in FINAL_STATES
+            and bool(own)
+            and own[-1].state == ReplyState.UNCONFIRMED
+        )
+
+    async def unconfirmed_waits(self):
+        return sum(self._unconfirmed_wait(c) for c in self.drafts)
+
     async def inbox(self, view="all", limit=200):
         rows = []
         for m in sorted(self.mails.rows.values(), key=lambda m: m.received_at, reverse=True):
             draft = self.drafts.get(m.conversation_id) if m.conversation_id else None
             state = draft.state if draft else None
-            if view == "needs-person" and state not in NEEDS_A_PERSON:
+            if (
+                view == "needs-person"
+                and state not in NEEDS_A_PERSON
+                and not (draft and self._unconfirmed_wait(m.conversation_id))
+            ):
                 continue
             if view == "waiting" and (
                 draft is None
@@ -926,7 +991,16 @@ def _fake_web_reads():
         )
         return mail_id
 
-    for f in (inbox, view, outbound_requests, agent_replies, outbound_counts, add_simulated_reply):
+    for f in (
+        _unconfirmed_wait,
+        unconfirmed_waits,
+        inbox,
+        view,
+        outbound_requests,
+        agent_replies,
+        outbound_counts,
+        add_simulated_reply,
+    ):
         setattr(FakeConversationStore, f.__name__, f)
 
 
@@ -1118,8 +1192,10 @@ class FakeKnowledge:
         self.entries = list(entries or [])
         self.uses: list[tuple[uuid.UUID, str, list[tuple[uuid.UUID, int]]]] = []
 
-    async def for_mail(self, mail, applies_to, k: int = 4):
+    async def for_mail(self, mail, applies_to, k: int = 4, kinds=None):
         chosen = [e for e in self.entries if e.applies_to.value in (applies_to.value, "all")][:k]
+        if kinds is not None:
+            chosen = [e for e in chosen if e.kind in kinds]
         if chosen:
             self.uses.append((mail.id, applies_to.value, [(e.id, e.version) for e in chosen]))
         return chosen

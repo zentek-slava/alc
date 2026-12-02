@@ -184,7 +184,7 @@ async def test_proposals_are_approved_or_rejected_once(sessions):
 
 # --- the Knowledge page and the skill API ----------------------------------------------
 
-SKILL_TOKEN = "skill-token-test-only"
+SKILL_TOKEN = "skill-token-test-only-padded-to-32-chars"
 
 
 def _csrf(html: str) -> str:
@@ -422,10 +422,17 @@ def test_skill_api_is_rate_limited(web):
     client, _ = web
     import alc.web.knowledge as module
 
+    # Without the token: a small limit per client, which leaves the skill's own alone.
     hits = [
-        client.get("/api/knowledge/entries").status_code for _ in range(module.API_RATE_LIMIT + 1)
+        client.get("/api/knowledge/entries").status_code for _ in range(module.ANON_RATE_LIMIT + 1)
     ]
     assert set(hits[:-1]) == {401} and hits[-1] == 429
+    auth = {"Authorization": f"Bearer {SKILL_TOKEN}"}
+    hits = [
+        client.get("/api/knowledge/entries", headers=auth).status_code
+        for _ in range(module.API_RATE_LIMIT + 1)
+    ]
+    assert set(hits[:-1]) == {200} and hits[-1] == 429
 
 
 def test_knowledge_pages_use_no_inline_style_or_script(web):

@@ -22,7 +22,7 @@
       {{ budget_meter(s.today.cost_usd, b.limit_usd, st.share, st.reached, st.warning) }}
       <p class="costs__line tabular">{{ s.today.tokens|thousands }} tokens of {{ b.token_cap|thousands }} · {{ s.today.calls }} call{{ "" if s.today.calls == 1 else "s" }}{% if s.today.unpriced_calls %} · {{ s.today.unpriced_calls }} call{{ "" if s.today.unpriced_calls == 1 else "s" }} without a price{% endif %}</p>
       {%- if st.reached %}
-      <p class="costs__state">{{ status("degraded", "Daily budget reached — paused until tomorrow or until the limit is raised. No mail is lost: it waits and continues by itself.") }}</p>
+      <p class="costs__state">{{ status("degraded", "Daily budget reached — paused. Waiting mail continues by itself within about 5 minutes after midnight (Europe/Berlin) or after the limit that was reached is raised. No mail is lost.") }}</p>
       {%- elif st.warning %}
       <p class="costs__state">{{ status("degraded", "More than 80 % of today's budget used.") }}</p>
       {%- endif %}
@@ -62,7 +62,7 @@
   <div class="costs__limit">
     <div>
       <h3 class="costs__title">Daily limit</h3>
-      <p class="costs__line tabular">{{ b.limit_usd|usd }} per day (Europe/Berlin) · at most {{ b.token_cap|thousands }} tokens. When either is reached, the agent pauses until midnight or until the limit is raised; mail waits and is not lost.</p>
+      <p class="costs__line tabular">{{ b.limit_usd|usd }} per day (Europe/Berlin) · at most {{ b.token_cap|thousands }} tokens. When either is reached, the agent pauses: waiting mail is picked up again within about 5 minutes after midnight (Europe/Berlin) or after the limit that was reached is raised. No mail is lost.</p>
       {%- if costs.changes %}
       <ul class="costs__changes">
         {%- for c in costs.changes %}
@@ -71,8 +71,9 @@
       </ul>
       {%- endif %}
     </div>
-    {% call confirm_dialog("Change daily limit", "/agent/budget", csrf_token, "The new limit applies to every worker within 10 seconds, and the change is recorded with your name. A lower limit pauses the agent as soon as today's spend reaches it.", "Set limit", kind="secondary", id="budget-dialog", open=limit_error is not none) %}
-      {{ field("Daily limit in US dollars", "limit", value=limit_value or b.limit_usd, hint="More than $0 and at most $1,000, for example 5.00.", error=limit_error, required=True) }}
+    {% call confirm_dialog("Change daily limits", "/agent/budget", csrf_token, "The new limits apply to every worker within 10 seconds, and each change is recorded with your name. A lower limit pauses the agent as soon as today's spend or tokens reach it.", "Set limits", kind="secondary", id="budget-dialog", open=limit_error is not none or token_cap_error is not none) %}
+      {{ field("Daily limit in US dollars", "limit", value=limit_value or b.limit_usd, hint="At least $0.01 and at most $1,000, for example 5.00.", error=limit_error, required=True) }}
+      {{ field("Daily token cap", "token_cap", value=token_cap_value or b.token_cap, hint="A whole number from 1,000 to 100,000,000; it also bounds models without a price.", error=token_cap_error, required=True) }}
     {% endcall %}
   </div>
   <p class="costs__prices muted">Prices (USD per 1M tokens):

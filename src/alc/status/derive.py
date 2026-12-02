@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from alc.queue import QueueDepth
-from alc.runtime import STOPPED, STOPPING
+from alc.runtime import STOPPED, STOPPING, WAITING_FOR_QUEUE
 from alc.status import components as c
 
 HEARTBEAT_FRESH = timedelta(seconds=30)
@@ -230,10 +230,18 @@ def _current(fresh: Sequence[StatusRowLike], replicas: Replicas | None) -> list[
     return ranked[: replicas.desired]
 
 
-def _instance(inp: StatusInputs, r: StatusRowLike) -> InstanceView:
+def _online(r: StatusRowLike) -> bool:
+    return r.state == "online" or r.state not in c.STATES
+
+
+def _instance(inp: StatusInputs, r: StatusRowLike, queue_reached: bool = False) -> InstanceView:
     assert inp.now is not None
-    if r.state == "online" or r.state not in c.STATES:
+    if _online(r):
         return InstanceView(r.instance, "online", f"Heartbeat {_ago(inp.now - r.updated_at)} ago")
+    if r.detail == WAITING_FOR_QUEUE and queue_reached:
+        # A new pod's first heartbeat, before it connected, while another replica shows
+        # the queue is reachable: a scale-up, not a fault.
+        return InstanceView(r.instance, "unknown", STARTING)
     return InstanceView(r.instance, r.state, r.detail)
 
 
@@ -244,7 +252,8 @@ def _instances(
     starting: bool = False,
 ) -> tuple[InstanceView, ...]:
     """One entry per replica: each pod with a fresh heartbeat, then any not-ready ones."""
-    running = tuple(_instance(inp, r) for r in sorted(current, key=lambda r: r.instance))
+    reached = any(_online(r) for r in current)
+    running = tuple(_instance(inp, r, reached) for r in sorted(current, key=lambda r: r.instance))
     missing = max(0, replicas.desired - len(running)) if replicas else 0
     if starting:
         return running + tuple(InstanceView("", "unknown", STARTING) for _ in range(missing))
@@ -271,7 +280,11 @@ def _service(key: str, inp: StatusInputs) -> ComponentView:
     instances = _instances(inp, fresh, replicas, starting=bool(fresh) or waking) + stopping
 
     if fresh:
-        waiting = [i for i in instances if i.name and i.state != "online" and i not in stopping]
+        waiting = [
+            i
+            for i in instances
+            if i.name and i.state != "online" and i not in stopping and i.label != STARTING
+        ]
         if waiting:
             return _view(
                 key,

@@ -119,3 +119,21 @@ async def test_the_models_own_date_is_bounded_like_the_resolver(iso, expected):
     m, _ = model(lambda r: httpx2.Response(200, json=completion(out)))
     hints = await m.extract("Mulde tauschen", "Bitte tauschen.", RECEIVED)
     assert hints.requested_date == expected
+
+
+@pytest.mark.parametrize(
+    "text, iso, expected",
+    [
+        ("Montag oder Dienstag", "2026-12-08", "2026-12-08"),  # alternative: the model's
+        ("bis spätestens 10.12.", "2026-12-09", "2026-12-09"),  # deadline: the model's
+        ("Montag oder Dienstag", "2025-12-08", None),  # the model's, bounded the same way
+        ("am 10.12.", "2026-12-24", "2026-12-10"),  # unambiguous: the resolver's
+    ],
+)
+async def test_an_expression_the_resolver_does_not_parse_defers_to_the_models_date(
+    text, iso, expected
+):
+    out = {**EXTRACTION, "requested_date_text": text, "requested_date": iso}
+    m, _ = model(lambda r: httpx2.Response(200, json=completion(out)))
+    hints = await m.extract("Mulde tauschen", "Bitte tauschen.", RECEIVED)
+    assert hints.requested_date == expected

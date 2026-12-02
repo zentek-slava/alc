@@ -159,13 +159,18 @@ async def test_resolution_needs_two_agreeing_fields_and_a_distinctive_name(sessi
     _, decision = await _resolve(directory, street="Lindenallee 12")
     assert decision.resolved is None
 
-    # company and a second field resolve
-    _, decision = await _resolve(directory, company="Weber Logistik", city="Weststadt")
+    # an exact company and the postcode or street resolve
+    _, decision = await _resolve(directory, company="Weber Logistik", postcode="20003")
+    assert decision.resolved is not None and decision.resolved.customer_number == "2000003"
+    _, decision = await _resolve(directory, company="Weber", street="Lindenallee 12")
     assert decision.resolved is not None and decision.resolved.customer_number == "2000003"
 
-    # street and postcode resolve without a company
+    # a town is not an address; street and postcode without a company never resolve
+    _, decision = await _resolve(directory, company="Weber Logistik", city="Weststadt")
+    assert decision.resolved is None
     _, decision = await _resolve(directory, street="Lindenallee 12", postcode="20003")
-    assert decision.resolved is not None and decision.resolved.customer_number == "2000003"
+    assert decision.resolved is None
+    assert [c.customer_number for c in decision.needs_tie_break] == ["2000003"]
 
     # near-duplicate names: the city fits both, so the tie-break decides ...
     _, decision = await _resolve(directory, company="Müller Bau GmbH", city="Oststadt")
@@ -205,3 +210,72 @@ async def test_cursor_and_stats_round_trip(sessions):
     await directory.upsert(entries(), SEEN)
     stats = await directory.stats()
     assert stats.entries == 1 and stats.last_success_at == SEEN
+
+
+async def test_a_location_with_many_service_points_does_not_hide_a_second_one(sessions):
+    """Rows are grouped into Locations before the search's limit, so one Location with
+    more service points than the limit cannot crowd out another matching Location."""
+    async with sessions.begin() as s:
+        await s.execute(text("DELETE FROM directory_entry"))
+    directory = SqlLocationDirectory(sessions)
+    rows = [
+        place(f"93{i:04d}", "3000001", 931, "Kranich Bau GmbH", "Feldweg 2", "30001", "Hochdorf")
+        for i in range(250)
+    ]
+    rows.append(
+        place("939999", "3000002", 932, "Kranich Bau GmbH", "Seeweg 8", "30002", "Tiefdorf")
+    )
+    await directory.upsert(entries_from_rows([minimise_row(r) for r in rows]), SEEN)
+
+    candidates = await directory.search(company="Kranich Bau", street="Feldweg 2")
+    assert {c.customer_number for c in candidates} == {"3000001", "3000002"}
+    first = next(c for c in candidates if c.customer_number == "3000001")
+    assert len(first.service_points) == 250
+
+
+async def test_near_miss_names_house_numbers_and_twin_locations(sessions):
+    """Review finding 3, on real pg_trgm: only an exact distinctive name plus an agreeing
+    postcode or street (same house number) resolves, and only when one candidate does."""
+    async with sessions.begin() as s:
+        await s.execute(text("DELETE FROM directory_entry"))
+    directory = SqlLocationDirectory(sessions)
+    rows = [
+        place("920001", "3000001", 901, "Möller Bau GmbH", "Hafenstraße 2", "30001", "Hafenstadt"),
+        place(
+            "920002", "3000002", 902, "Müller & Söhne Bau GmbH", "Deichweg 5", "30001", "Hafenstadt"
+        ),
+        place("920003", "3000003", 903, "Moeller Transporte KG", "Kaiweg 9", "30001", "Hafenstadt"),
+        # one Customer, the same name at two Locations in one postcode
+        place("920004", "3000004", 904, "Zander Beispiel GmbH", "Ringweg 3", "30002", "Feldstadt"),
+        place("920005", "3000004", 905, "Zander Beispiel GmbH", "Ringweg 7", "30002", "Feldstadt"),
+    ]
+    await directory.upsert(entries_from_rows([minimise_row(r) for r in rows]), SEEN)
+
+    # "Müller" + postcode: the exact name wins, the near misses never resolve
+    _, decision = await _resolve(directory, company="Müller", postcode="30001")
+    assert decision.resolved is not None and decision.resolved.customer_number == "3000002"
+    _, decision = await _resolve(directory, company="Mueller", postcode="30001")
+    assert decision.resolved is not None and decision.resolved.customer_number == "3000002"
+    # "Möller": exactly one of the two Möller/Moeller firms is "Möller" ... both fold to
+    # "moeller", so both are exact and the tie-break decides
+    _, decision = await _resolve(directory, company="Möller", postcode="30001")
+    assert decision.resolved is None
+    assert {"3000001", "3000003"} <= {c.customer_number for c in decision.needs_tie_break}
+    # a fuzzy-only name ("Mülller") never resolves
+    _, decision = await _resolve(directory, company="Mülller", postcode="30001")
+    assert decision.resolved is None
+
+    # street + postcode without a company: no deterministic answer
+    _, decision = await _resolve(directory, street="Deichweg 5", postcode="30001")
+    assert decision.resolved is None
+
+    # twin Locations: the postcode fits both, so nothing resolves ...
+    _, decision = await _resolve(directory, company="Zander Beispiel", postcode="30002")
+    assert decision.resolved is None
+    assert {c.location_id for c in decision.needs_tie_break} == {"904", "905"}
+    # ... the street with its house number tells them apart ...
+    _, decision = await _resolve(directory, company="Zander Beispiel", street="Ringweg 7")
+    assert decision.resolved is not None and decision.resolved.location_id == "905"
+    # ... and a house number that neither has resolves nothing
+    _, decision = await _resolve(directory, company="Zander Beispiel", street="Ringweg 5")
+    assert decision.resolved is None

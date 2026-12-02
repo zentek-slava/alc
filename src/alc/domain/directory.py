@@ -62,9 +62,10 @@ MAX_TEXT = 300
 
 # Order history writes order numbers as "En" + 8 digits; Senders and models write "EN".
 # Both are matched against the whole string (`fullmatch`): with `match`, a `$` would
-# also accept a trailing newline.
-ORDER_NUMBER = re.compile(r"EN\d{8}", re.IGNORECASE)
-PATTERN = re.compile(r"EN\d{0,8}%?")
+# also accept a trailing newline. Digits are ASCII only: `\d` (and str.isdigit) would also
+# take Arabic-Indic or fullwidth digits, which no order number has.
+ORDER_NUMBER = re.compile(r"EN[0-9]{8}", re.IGNORECASE | re.ASCII)
+PATTERN = re.compile(r"EN[0-9]{0,8}%?", re.ASCII)
 
 
 def is_order_number(value: object) -> bool:
@@ -371,7 +372,8 @@ def next_cursor_after_failure(
     """Count a run that failed on `prefix`. After `max_failed_runs` such runs in a row the
     prefix is split into its ten one-digit-longer prefixes ("split") or, when it is a
     full order number, dropped for this cycle ("skipped"); otherwise nothing changes
-    but the count (None)."""
+    but the count (None). Only for a failure of this prefix: an outage of the whole
+    service leaves the cursor as it is (alc.directory_refresh)."""
     runs = cursor.failed_runs + 1 if cursor.failed_prefix == prefix else 1
     if runs < max_failed_runs:
         return replace(cursor, failed_prefix=prefix, failed_runs=runs), None
@@ -461,6 +463,45 @@ def company_agreement(query: str | None, *names: str | None) -> float | None:
     return best
 
 
+def _stem(word: str) -> str:
+    """A word without a generic trailing part ("muellerbau" -> "mueller")."""
+    for generic in sorted(GENERIC_COMPANY_WORDS, key=len, reverse=True):
+        if len(generic) > 2 and word.endswith(generic) and len(word) - len(generic) >= 4:
+            return word[: -len(generic)]
+    return word
+
+
+def _company_tokens(name: str | None) -> set[str]:
+    return {_stem(w) for w in _distinctive_words(name or "")}
+
+
+def company_exact(query: str | None, *names: str | None) -> bool:
+    """Whether every distinctive word of the mail's company is exactly one of a name's
+    distinctive words, after normalisation (case, umlaut and ß folding, legal-form and
+    generic words removed, a generic tail cut off). No similarity: "Müller" never
+    matches "Möller", "Mueller" always matches "Müller". False without a distinctive
+    word in the query."""
+    wanted = _company_tokens(query)
+    if not wanted:
+        return False
+    return any(wanted <= _company_tokens(name) for name in names if name)
+
+
+_HOUSE_NUMBER = re.compile(r"\b(\d{1,4})\s*([a-z])?(?:\s*[-/]\s*\d{1,4}\s*[a-z]?)?\s*$")
+
+
+def house_number(street: str | None) -> str | None:
+    """The house number at the end of a street ("Musterweg 12 a" -> "12a"), if any."""
+    match = _HOUSE_NUMBER.search((street or "").casefold().strip().rstrip("."))
+    return f"{match[1]}{match[2] or ''}" if match else None
+
+
+def house_numbers_agree(given: str | None, known: str | None) -> bool:
+    """False only when both streets carry a house number and they differ."""
+    a, b = house_number(given), house_number(known)
+    return a is None or b is None or a == b
+
+
 @dataclass(frozen=True, slots=True)
 class ScoredEntry:
     """A directory entry with its similarity per search field (None: field not given).
@@ -473,6 +514,10 @@ class ScoredEntry:
     street: float | None = None
     postcode: float | None = None
     city: float | None = None
+    # The mail's company matches the Customer exactly (company_exact), not just similarly.
+    company_exact: bool = False
+    # False when the mail's street and the entry's carry different house numbers.
+    house_number_agrees: bool = True
 
     @property
     def score(self) -> float:
@@ -488,21 +533,26 @@ class ScoredEntry:
 
     @property
     def contradicted(self) -> bool:
-        """A field the mail gives that does not fit this entry."""
+        """A field the mail gives that does not fit this entry. A company that matches
+        exactly does not contradict, even when the Customer's name has more words
+        ("Müller" for "Müller & Söhne Bau GmbH")."""
         return any(
-            getattr(self, k) is not None and getattr(self, k) < CONTRADICTS[k] for k in WEIGHTS
+            getattr(self, k) is not None
+            and getattr(self, k) < CONTRADICTS[k]
+            and not (k == "company" and self.company_exact)
+            for k in WEIGHTS
         )
 
     @property
     def strong(self) -> bool:
-        """Decisive on its own: two independent fields agree (the company and one part
-        of the address, or street and postcode) and no given field contradicts."""
-        if self.contradicted:
+        """Decisive on its own: the company matches exactly (company_exact) and the
+        postcode or the street (with the same house number, when both have one) agrees,
+        and no given field contradicts. A company that is only similar, or no company at
+        all, is never decisive: the tie-break or the Sender decides."""
+        if self.contradicted or not self.company_exact:
             return False
-        address = self._agrees("street") or self._agrees("postcode") or self._agrees("city")
-        return (self._agrees("company") and address) or (
-            self._agrees("street") and self._agrees("postcode")
-        )
+        street = self._agrees("street") and self.house_number_agrees
+        return street or self._agrees("postcode")
 
 
 @dataclass(frozen=True, slots=True)
@@ -548,11 +598,115 @@ class Candidate:
         return ", ".join(p for p in (self.location_street, town) if p)
 
 
+_STREET_WORD = re.compile(r"(strasse|str\.?)(?=\s|$)")
+
+
+def _street_name(street: str) -> str:
+    """A street without its house number, folded ("Hauptstr. 5" -> "hauptstrasse")."""
+    name = street.casefold().translate(_FOLD).strip().rstrip(".")
+    match = _HOUSE_NUMBER.search(name)
+    if match:
+        name = name[: match.start()]
+    name = _NON_WORD.sub("", _STREET_WORD.sub("strasse", name.strip()))
+    # Compared on what names the street, not on its kind ("Bahnhofstraße" and
+    # "Hafenstraße" share "strasse" but are different streets).
+    core = _STREET_KIND.sub("", name)
+    return core if len(core) >= 3 else name
+
+
+_STREET_KIND = re.compile(r"(strasse|weg|platz|allee|ring|gasse|damm|ufer|chaussee)$")
+
+
+def _place_differs(given: str | None, known: str | None, field: str) -> bool:
+    """Whether a street (or city) named in a mail is another one than the directory's:
+    a street must agree (AGREES), a city must not contradict (CONTRADICTS) and may be
+    the short form of the other ("Frankfurt" for "Frankfurt am Main")."""
+    if not given or not given.strip() or not known or not known.strip():
+        return False
+    if field == "street":
+        a, b = _street_name(given), _street_name(known)
+    else:
+        a, b = (_NON_WORD.sub("", v.casefold().translate(_FOLD)) for v in (given, known))
+    if not a or not b:
+        return False
+    if field == "city" and (a.startswith(b) or b.startswith(a)):
+        return False
+    ratio = SequenceMatcher(None, a, b).ratio()
+    return ratio < (AGREES if field == "street" else CONTRADICTS)[field]
+
+
+def cited_contradicted(
+    cited: Candidate,
+    *,
+    company: str | None = None,
+    street: str | None = None,
+    postcode: str | None = None,
+    city: str | None = None,
+) -> bool:
+    """Whether what the mail says about Customer and Location contradicts the one of an
+    order it cites (review 4). A company given must match exactly (company_exact; a
+    merely similar name is a contradiction), a postcode given must be the Location's,
+    a street given must name the same street with the same house number, a city must
+    not be another one. Fields the mail or the directory lacks contradict nothing."""
+    if company and company.strip():
+        names = (cited.customer_name, cited.customer_name_2, cited.location_name)
+        if not company_exact(company, *names):
+            return True
+    if postcode and postcode.strip() and cited.location_postcode:
+        if postcode.strip() != cited.location_postcode.strip():
+            return True
+    if street and cited.location_street:
+        if not house_numbers_agree(street, cited.location_street):
+            return True
+        if _place_differs(street, cited.location_street, "street"):
+            return True
+    return _place_differs(city, cited.location_city, "city")
+
+
 def group_by_location(entries: Iterable[DirectoryEntry]) -> list[Candidate]:
     groups: dict[tuple[str, str], list[DirectoryEntry]] = {}
     for e in entries:
         groups.setdefault(e.location_key, []).append(e)
     return [Candidate.from_entries(g) for g in groups.values()]
+
+
+def score_found(
+    entry: DirectoryEntry,
+    *,
+    company: str | None,
+    street: str | None,
+    free: str | None,
+    s_street: float | None,
+    s_postcode: float | None,
+    s_city: float | None,
+) -> ScoredEntry:
+    """One entry the search found, scored for Customer Resolution. The search (SQL in
+    alc.db.directory, or a Feedback Case's snapshot in alc.benchmark.harness) finds the
+    rows and gives the street, postcode and city similarities; the company field is
+    scored here on its distinctive words (company_agreement, the better of the company
+    against the Customer's names and the Location name and of the site name against the
+    Location and Customer name), with the strict flags (company_exact, house numbers)."""
+    scores = [
+        s
+        for s in (
+            company_agreement(
+                company, entry.customer_name, entry.customer_name_2, entry.location_name
+            ),
+            company_agreement(free, entry.location_name, entry.customer_name),
+        )
+        if s is not None
+    ]
+    return ScoredEntry(
+        entry=entry,
+        company=max(scores) if scores else None,
+        street=s_street,
+        postcode=s_postcode,
+        city=s_city,
+        company_exact=company_exact(
+            company, entry.customer_name, entry.customer_name_2, entry.location_name
+        ),
+        house_number_agrees=house_numbers_agree(street, entry.location_street),
+    )
 
 
 def rank_candidates(scored: Iterable[ScoredEntry]) -> list[Candidate]:
@@ -581,9 +735,10 @@ class ResolutionDecision:
 def decide_resolution(candidates: Sequence[Candidate]) -> ResolutionDecision:
     """The deterministic rule of Customer Resolution (ADR-0003).
 
-    Exactly one strong candidate resolves: two independent fields of the mail agree with
-    it (ScoredEntry.strong) and none contradicts. A single field, however well it
-    matches, never resolves. Otherwise the plausible candidates go to the tie-break,
+    Exactly one strong candidate resolves: the company matches it exactly and the
+    postcode or street agrees (ScoredEntry.strong), and none contradicts; two such
+    candidates resolve nothing. A single field, however well it matches, never
+    resolves. Otherwise the plausible candidates go to the tie-break,
     which may only choose one of them, or the Sender is asked.
     """
     above = [c for c in candidates if c.strong]

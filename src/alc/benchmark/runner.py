@@ -7,7 +7,7 @@ every open and addressed case and saves each result as it comes. A replay that f
 (e.g. the provider is unavailable) is recorded as not scored, never as a pass or fail.
 
 Model calls go through the worker's budget guard and are recorded in `llm_usage` with
-the purpose `benchmark` (alc.job_usage). A run that reaches the daily budget stops
+the purpose `benchmark` (alc.llm_usage.Purpose; alc.jobs). A run that reaches the daily budget stops
 cleanly: the cases replayed so far keep their results, the rest are not replayed (no
 result row, so nothing is half-scored), and the run ends as `stopped` with the reason
 `daily_budget`; a stopped run is never a baseline. At most CONCURRENCY cases are

@@ -132,7 +132,7 @@ async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
             ).one()
             assert tuple(row) == ("recorded", 0, None)
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-            assert version == "0012"
+            assert version == "0013"  # review fixes: final Draft States kept
         async with engine.begin() as conn:
             await conn.run_sync(migrate("0009", down=True))
             await conn.run_sync(migrate("head"))
@@ -142,8 +142,8 @@ async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
 
 
 async def test_upgrade_from_0010_the_clusters_state_keeps_data_and_round_trips(postgres_url):
-    """The cluster runs 0010: 0011 (burst mail, scaling samples) and 0012 (Feedback
-    Cases, Benchmark, job purposes in llm_usage) keep existing rows and round-trip."""
+    """From 0010: 0011 (burst mail, scaling samples), 0012 (Feedback Cases, Benchmark,
+    job purposes in llm_usage) and 0013 keep existing rows and round-trip."""
     from alembic import command
 
     from alc.migrate import alembic_config
@@ -177,7 +177,7 @@ async def test_upgrade_from_0010_the_clusters_state_keeps_data_and_round_trips(p
             )
         async with engine.begin() as conn:
             await conn.run_sync(migrate("head"))
-            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0012"
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
             assert await conn.scalar(text("SELECT load_test FROM inbound_mail")) is False
             await conn.execute(
                 text(
@@ -190,5 +190,68 @@ async def test_upgrade_from_0010_the_clusters_state_keeps_data_and_round_trips(p
             assert await conn.scalar(text("SELECT count(*) FROM llm_usage")) == 1
             await conn.run_sync(migrate("head"))
             assert await conn.scalar(text("SELECT count(*) FROM inbound_mail")) == 1
+    finally:
+        await engine.dispose()
+
+
+async def test_upgrade_from_0012_the_clusters_state_keeps_final_drafts_final(postgres_url):
+    """The cluster runs 0012: 0013 adds the final-Draft-State trigger and the "follows"
+    index without touching rows; a final draft can no longer change its Draft State,
+    other drafts and other columns still can; it round-trips to 0012."""
+    from alembic import command
+    from sqlalchemy.exc import DBAPIError
+
+    from alc.migrate import alembic_config
+
+    url = await _fresh_database(postgres_url, "from_0012")
+    engine = make_engine(url)
+
+    def migrate(target: str, down: bool = False):
+        def run(sync_conn):
+            cfg = alembic_config()
+            cfg.attributes["connection"] = sync_conn
+            (command.downgrade if down else command.upgrade)(cfg, target)
+
+        return run
+
+    final = "00000000-0000-0000-0000-000000000022"
+    open_one = "00000000-0000-0000-0000-000000000024"
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0012"))
+            for statement in (
+                "INSERT INTO conversation (id, thread_token) VALUES "
+                "('00000000-0000-0000-0000-000000000021', 'ALC-TEST00000021'), "
+                "('00000000-0000-0000-0000-000000000023', 'ALC-TEST00000023')",
+                "INSERT INTO order_draft (id, conversation_id, state) VALUES "
+                "(:final, '00000000-0000-0000-0000-000000000021', 'Stalled'), "
+                "(:open, '00000000-0000-0000-0000-000000000023', 'Collecting Details')",
+            ):
+                await conn.execute(text(statement), {"final": final, "open": open_one})
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("head"))
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            assert await conn.scalar(text("SELECT count(*) FROM order_draft")) == 2
+            await conn.execute(
+                text("UPDATE order_draft SET state = 'Handed to Human' WHERE id = :id"),
+                {"id": open_one},
+            )
+            await conn.execute(
+                text("UPDATE order_draft SET notes = NULL WHERE id = :id"), {"id": final}
+            )
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE order_draft SET state = 'Confirmed' WHERE id = :id"),
+                    {"id": final},
+                )
+            raise AssertionError("a final Draft State was left")
+        except DBAPIError as exc:
+            assert "is final" in str(exc.orig)
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0012", down=True))
+            await conn.run_sync(migrate("head"))
+            states = (await conn.execute(text("SELECT state FROM order_draft ORDER BY id"))).all()
+            assert [s for (s,) in states] == ["Stalled", "Handed to Human"]
     finally:
         await engine.dispose()

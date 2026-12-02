@@ -5,19 +5,29 @@ Customer Resolution, order details and reply interpretation run the Order Draft 
 own nodes (alc.agent.graph.OrderDraftSteps) with the real model adapter and knowledge
 retrieval, but with dry-run dependencies:
 
-- the Conversation store is an in-memory Order Draft: no write to any table;
-- the mail sender never sends (an Agent Reply is only noted as "would have asked");
+- the Conversation store is an in-memory Order Draft: no write to any table. It keeps
+  the live store's rules (a final Draft State is never left: DraftIsFinal) and has no
+  other mail: no later mail waits (the case's mail is the latest), none is detached;
+- the mail sender never sends; it answers as if sent, so a node that asks the Sender
+  goes on as it would live (the reply is only noted as "would have asked");
 - Outbound Requests are only noted; Zentek Connect is not consulted;
 - the Location directory and order history are served from the case's pseudonymised
   candidate snapshot (scored like the SQL search, alc.domain.trigram);
-- knowledge use is not recorded against any mail;
-- the agent's clock is the mail's received time, so dates are read as they were then;
+- knowledge use is not recorded against any mail; a step that live gets only some kinds
+  of Knowledge Entries (reading the answer: definitions) gets only those here too;
+- the agent's clock is the mail's received time, so dates are read, and checked for
+  having passed, as they were then;
 - a mail that was a Sender reply (`is_reply`) is presented as one, so the nodes strip
   its quoted part exactly as they do live (alc.domain.quoting).
 
+What is scored is what the agent decided, not the model's raw answer: for reading the
+answer to a summary, the intent after the deterministic confirmation backstop
+(OrderDraftSteps.answer_intent); for Customer Resolution, the Location the strict rule,
+the cited-order check or the tie-break chose.
+
 The nodes are the current ones (whatever the review fixes changed in them); only their
 dependencies are replaced. Model calls go through the adapters given, which the worker
-meters under the purpose `benchmark` (alc.job_usage).
+meters under the purpose `benchmark` (alc.llm_usage.Purpose; alc.jobs).
 """
 
 from __future__ import annotations
@@ -34,12 +44,19 @@ from alc.domain.directory import (
     Candidate,
     DirectoryEntry,
     OrderRow,
-    ScoredEntry,
     rank_candidates,
+    score_found,
 )
 from alc.domain.feedback import Stage, candidate_key
 from alc.domain.knowledge import AppliesTo, query_text
-from alc.domain.orders import Conversation, DraftState, OrderDraft, ReplyKind
+from alc.domain.orders import (
+    FINAL_STATES,
+    Conversation,
+    DraftIsFinal,
+    DraftState,
+    OrderDraft,
+    ReplyKind,
+)
 from alc.domain.trigram import (
     SIMILARITY_THRESHOLD,
     WORD_SIMILARITY_THRESHOLD,
@@ -48,6 +65,8 @@ from alc.domain.trigram import (
 )
 
 DRY_RUN_TOKEN = "ALC-DRYRUN"  # noqa: S105 - a thread token, not a secret
+# Locations a search takes before scoring, as alc.db.directory.SEARCH_LOCATIONS.
+SEARCH_LOCATIONS = 40
 
 
 @dataclass
@@ -89,7 +108,22 @@ class DryRunStore:
         return self.draft_
 
     async def update_draft(self, draft_id, **values) -> None:
+        state = values.get("state")
+        if self.draft_.state in FINAL_STATES and state is not None and state != self.draft_.state:
+            raise DraftIsFinal(self.draft_.state.value)  # as SqlConversationStore
         self.draft_ = replace(self.draft_, **{k: v for k, v in values.items() if k in self._fields})
+
+    async def later_mail_pending(self, conversation_id, mail_id) -> bool:
+        return False  # the case's mail is the latest one
+
+    async def earlier_mail_pending(self, conversation_id, mail_id, max_attempts) -> bool:
+        return False
+
+    async def detach_follow_up(self, mail_id, conversation_id) -> bool:
+        return False
+
+    async def unconfirmed_waits(self) -> int:
+        return 0
 
     async def reply_exists(self, inbound_mail_id, kind) -> bool:
         return (inbound_mail_id, ReplyKind(kind)) in self._rows
@@ -141,10 +175,11 @@ class DryRunStore:
 
 
 class NullSender:
-    """Never sends anything."""
+    """Never sends anything. Answers `sent` (no recipient, no provider id), so a node that
+    asks the Sender goes on as live instead of failing the run (ReplyNotSent)."""
 
     async def send(self, reply) -> SendResult:
-        return SendResult("refused", None, None, reply.subject, reply.body, reason="dry run")
+        return SendResult("sent", None, None, reply.subject, reply.body, reason="dry run")
 
 
 class NullZentek:
@@ -182,14 +217,16 @@ class SnapshotDirectory:
     async def search(
         self, company=None, street=None, postcode=None, city=None, free_text=None
     ) -> list[Candidate]:
-        """The SQL search of alc.db.directory, over the snapshot."""
+        """The SQL search of alc.db.directory, over the snapshot: the same rows found,
+        grouped into Locations before the limit, then scored by the same function
+        (alc.domain.directory.score_found, with the strict flags)."""
         q = {k: " ".join((v or "").split())[:200] or None for k, v in (
             ("company", company), ("street", street), ("postcode", postcode),
             ("city", city), ("free", free_text),
         )}  # fmt: skip
         if not any(q.values()):
             return []
-        scored = []
+        found = []
         for e in self._entries:
             names = (e.customer_name or "", e.customer_name_2 or "", e.location_name or "")
             matches = (
@@ -216,22 +253,40 @@ class SnapshotDirectory:
                     word_similarity(f, e.location_name or ""),
                     word_similarity(f, e.customer_name or ""),
                 )
-            scored.append(
-                ScoredEntry(
-                    entry=e,
-                    company=s_company,
-                    street=None
-                    if q["street"] is None
-                    else word_similarity(q["street"], e.location_street or ""),
-                    postcode=None
-                    if q["postcode"] is None
-                    else (1.0 if e.location_postcode == q["postcode"] else 0.0),
-                    city=None
-                    if q["city"] is None
-                    else similarity(q["city"], e.location_city or ""),
-                )
+            s_street = (
+                None
+                if q["street"] is None
+                else word_similarity(q["street"], e.location_street or "")
             )
-        return rank_candidates(scored)
+            s_postcode = (
+                None
+                if q["postcode"] is None
+                else (1.0 if e.location_postcode == q["postcode"] else 0.0)
+            )
+            s_city = None if q["city"] is None else similarity(q["city"], e.location_city or "")
+            raw = (
+                0.5 * (s_company or 0) + 0.25 * (s_street or 0)
+                + 0.15 * (s_postcode or 0) + 0.1 * (s_city or 0)
+            )  # fmt: skip
+            found.append((e, raw, s_street, s_postcode, s_city))
+        best: dict[tuple[str, str], float] = {}
+        for e, raw, *_ in found:
+            key = (e.customer_number or "", e.location_id or "")
+            best[key] = max(best.get(key, 0.0), raw)
+        kept = set(sorted(best, key=lambda k: (-best[k], k))[:SEARCH_LOCATIONS])
+        return rank_candidates(
+            score_found(
+                e,
+                company=q["company"],
+                street=q["street"],
+                free=q["free"],
+                s_street=s_street,
+                s_postcode=s_postcode,
+                s_city=s_city,
+            )
+            for e, _, s_street, s_postcode, s_city in found
+            if (e.customer_number or "", e.location_id or "") in kept
+        )
 
 
 class SnapshotHistory:
@@ -292,6 +347,16 @@ class RecordingModel:
         return intent
 
 
+class ReplaySteps(OrderDraftSteps):
+    """The agent's own nodes; only notes how it read the Sender's answer."""
+
+    answer: str | None = None
+
+    async def answer_intent(self, mail, draft: OrderDraft) -> str:
+        self.answer = await super().answer_intent(mail, draft)
+        return self.answer
+
+
 class DryRunKnowledge:
     """KnowledgeBase.for_mail without recording the use against a mail."""
 
@@ -299,12 +364,14 @@ class DryRunKnowledge:
         self._retriever = retriever  # alc.knowledge.KnowledgeBase (any store)
         self.used: list[dict] = []
 
-    async def for_mail(self, mail, applies_to: AppliesTo, k: int = 4):
+    async def for_mail(self, mail, applies_to: AppliesTo, k: int = 4, kinds=None):
         if self._retriever is None:
             return []
         entries = await self._retriever.retrieve(
             query_text(mail.subject, mail.body_text), applies_to, k
         )
+        if kinds is not None:  # as KnowledgeBase.for_mail
+            entries = [e for e in entries if e.kind in kinds]
         self.used += [
             {"entry_id": str(e.id), "version": e.version, "step": applies_to.value} for e in entries
         ]
@@ -395,7 +462,7 @@ async def replay(stage: Stage | str, case_input: dict, *, classifier, model, ret
     else:
         draft = _draft(case_input, DraftState.RESOLVING_CUSTOMER, resolved=False)
     store = DryRunStore(draft)
-    steps = OrderDraftSteps(
+    steps = ReplaySteps(
         AgentDeps(
             store=store,
             mails=DryRunMails(mail),
@@ -422,8 +489,9 @@ async def replay(stage: Stage | str, case_input: dict, *, classifier, model, ret
     if stage is Stage.REPLY_INTERPRETATION:
         state["waiting_for"] = "confirmation"
         await steps.interpret(state)
-        intent = recording.intents[-1] if recording.intents else None
-        return Replay({"intent": intent}, knowledge.used, recording.calls)
+        # The intent the agent acted on: the model's reading after the confirmation
+        # backstop (a "Ja, aber erst Mittwoch" read as confirm is a change).
+        return Replay({"intent": steps.answer}, knowledge.used, recording.calls)
 
     state.update(await steps.extract(state))
     if stage is Stage.EXTRACTION:
