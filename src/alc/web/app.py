@@ -167,13 +167,15 @@ def _timeline(view) -> list[TimelineItem]:
 
 
 def _usd(value) -> str:
-    """Estimated US dollars: cents for amounts from $1, four decimals below."""
+    """Estimated US dollars: cents from $1 and for whole cents (a limit), else four
+    decimals (a small spend)."""
     if value is None:
         return "unknown"
     amount = Decimal(str(value))
     if amount == 0:
         return "$0.00"
-    places = Decimal("0.01") if abs(amount) >= 1 else Decimal("0.0001")
+    cents = Decimal("0.01")
+    places = cents if abs(amount) >= 1 or amount == amount.quantize(cents) else Decimal("0.0001")
     return f"${amount.quantize(places, rounding=ROUND_HALF_UP):,}"
 
 

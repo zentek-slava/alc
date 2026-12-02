@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -175,3 +176,14 @@ def test_amounts_are_estimates(client, a):
     p = panel(client.get("/agent").text)
     assert "estimate" in p.lower() and "invoice" in p.lower()
     assert "$5.00" in p  # the default limit
+
+
+def test_amounts_show_cents_unless_smaller_parts_matter():
+    from alc.web.app import _usd
+
+    assert _usd(Decimal("0.01")) == "$0.01"
+    assert _usd(Decimal("5")) == "$5.00"
+    assert _usd(Decimal("0.0175")) == "$0.0175"
+    assert _usd(Decimal("0.004")) == "$0.0040"
+    assert _usd(Decimal("1234.5")) == "$1,234.50"
+    assert _usd(None) == "unknown"
