@@ -87,7 +87,9 @@ resource "helm_release" "app" {
   wait      = true
   timeout   = 600
 
-  values = [yamlencode({
+  # values.local.yaml holds the local cluster's switches (dev tools on); the chart's
+  # own defaults keep them off.
+  values = [file("${local.chart_dir}/values.local.yaml"), yamlencode({
     components = { postgres = false, app = true }
     image      = { id = var.image_id }
     nats = {

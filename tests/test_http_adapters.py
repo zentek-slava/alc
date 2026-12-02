@@ -295,3 +295,69 @@ async def test_zentek_connect_takes_the_order_history_spelling_as_is():
 
     assert await zc(handler).has_order("En26000009") is False
     assert str(seen[0].url).endswith("/order-by-mynature-number/En26000009")
+
+
+# --- configuration: whole-string patterns and https only (N2, N3) -----------------
+
+
+async def test_order_history_refuses_a_pattern_with_a_trailing_newline():
+    calls = []
+    with pytest.raises(ValueError):
+        await history(lambda r: calls.append(r)).orders_matching("EN2621%\n")
+    assert calls == []
+
+
+async def test_zentek_connect_refuses_an_order_number_with_a_trailing_newline():
+    calls = []
+    with pytest.raises(ValueError):
+        await zc(lambda r: calls.append(r)).has_order("EN26000009\n")
+    assert calls == []
+
+
+def test_sendgrid_addresses_must_match_as_a_whole():
+    from alc.adapters.sendgrid import is_address
+
+    assert is_address("pruefung@zentek-test.example")
+    assert not is_address("pruefung@zentek-test.example\n")
+
+
+@pytest.mark.parametrize(
+    "url", ["http://orders.example.test/api", "ftp://orders.example.test", "orders.example.test"]
+)
+async def test_order_history_refuses_a_url_without_https(url):
+    calls = []
+    h = HttpOrderHistory(
+        url=url,
+        api_key="test-key-not-real",
+        http=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: calls.append(r))),
+    )
+    assert h.configured is False
+    assert h.not_configured_reason == "URL must use https"
+    with pytest.raises(OrderHistoryError, match=r"\(URL must use https\)"):
+        await h.orders_matching("EN2621%")
+    assert calls == []
+
+
+async def test_zentek_connect_refuses_a_url_without_https():
+    calls = []
+    reader = ZentekConnectReader(
+        base_url="http://connect.example.test",
+        username="api-user",
+        password="test-password-not-real",
+        http=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: calls.append(r))),
+    )
+    assert reader.configured is False
+    assert reader.not_configured_reason == "URL must use https"
+    with pytest.raises(ZentekConnectError, match=r"\(URL must use https\)"):
+        await reader.has_order("EN26000009")
+    assert calls == []
+
+
+def test_https_urls_and_local_http_are_accepted():
+    from alc.adapters import url_problem
+
+    assert url_problem("https://orders.example.test/x") is None
+    assert url_problem("http://localhost:8080/x") is None
+    assert url_problem("http://127.0.0.1:8080/x") is None
+    assert url_problem("http://orders.example.test/x") == "URL must use https"
+    assert url_problem("") == "not configured"

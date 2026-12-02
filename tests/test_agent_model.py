@@ -108,3 +108,14 @@ async def test_provider_failure_is_unavailable():
 async def test_not_configured():
     with pytest.raises(LLMUnavailable):
         await OpenAIAgentModel(client=None, model="m").extract("s", "b", RECEIVED)
+
+
+@pytest.mark.parametrize(
+    "iso, expected",
+    [("2026-11-20", None), ("2027-11-20", None), ("2026-12-10", "2026-12-10")],
+)
+async def test_the_models_own_date_is_bounded_like_the_resolver(iso, expected):
+    out = {**EXTRACTION, "requested_date_text": None, "requested_date": iso}
+    m, _ = model(lambda r: httpx2.Response(200, json=completion(out)))
+    hints = await m.extract("Mulde tauschen", "Bitte tauschen.", RECEIVED)
+    assert hints.requested_date == expected

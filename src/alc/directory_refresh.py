@@ -9,6 +9,10 @@ still to call) is saved after every call, so the next run continues where this o
 stopped and successive runs cover everything. Each call's rows are upserted per service
 point, keeping the newest order. Entries not seen for 13 months are deleted.
 
+A prefix whose call keeps failing (three runs in a row) is split one digit deeper, or,
+as a full order number, skipped for the rest of the cycle; the Snowflake component
+then shows it, so one bad prefix never stops the scan for good.
+
 Run by the scheduler (alc.scheduler) at start and then every few hours.
 """
 
@@ -22,9 +26,11 @@ from datetime import UTC, datetime, timedelta
 
 from alc.adapters.order_history import OrderHistoryError
 from alc.domain.directory import (
+    MAX_FAILED_RUNS,
     ROW_CAP,
     entries_from_rows,
     next_cursor_after_call,
+    next_cursor_after_failure,
     pattern_for,
     seed_cursor,
 )
@@ -37,6 +43,12 @@ log = get_logger(__name__)
 RETENTION = timedelta(days=395)  # 13 months
 INSTANCE = "directory"  # the Snowflake status row written by this job
 _REASON = re.compile(r"\(([^()]+)\)$")
+
+
+def _gave_up_detail(action: str, prefix: str) -> str:
+    if action == "split":
+        return f"Split a failing prefix ({prefix} after {MAX_FAILED_RUNS} failed runs)"
+    return f"Skipped an order number ({prefix} after {MAX_FAILED_RUNS} failed runs)"
 
 
 def reason_of(exc: Exception) -> str:
@@ -89,22 +101,33 @@ class DirectoryRefresher:
     async def run_once(self) -> RefreshResult:
         now = self._clock()
         if not getattr(self._history, "configured", True):
+            why = getattr(self._history, "not_configured_reason", None) or "not configured"
             await self._status.report(
-                c.SNOWFLAKE, INSTANCE, "offline", "Last refresh failed (not configured)", ok=False
+                c.SNOWFLAKE, INSTANCE, "offline", f"Last refresh failed ({why})", ok=False
             )
-            return RefreshResult(0, 0, False, "not configured")
+            return RefreshResult(0, 0, False, why)
 
         cursor = await self._directory.load_cursor()
         if not cursor.pending:
             cursor = seed_cursor(now.year, cycle=cursor.cycle)
         calls = upserted = 0
         error: str | None = None
+        gave_up: str | None = None  # a status line when a failing prefix was split/skipped
         while cursor.pending and calls < self._max_calls:
             prefix = cursor.pending[-1]
             try:
                 rows = await self._call(pattern_for(prefix))
             except OrderHistoryError as exc:
                 error = reason_of(exc)
+                cursor, action = next_cursor_after_failure(cursor, prefix)
+                if action is not None:
+                    gave_up = _gave_up_detail(action, prefix)
+                    log.warning(
+                        "directory_prefix_given_up",
+                        action=action,
+                        prefix=prefix,
+                        failed_runs=MAX_FAILED_RUNS,
+                    )
                 break
             calls += 1
             cursor = next_cursor_after_call(cursor, prefix, len(rows), self._row_cap)
@@ -120,10 +143,23 @@ class DirectoryRefresher:
 
         if error is None:
             await self._directory.save_cursor(cursor, success_at=now, run_at=now)
-            await self._status.report(c.SNOWFLAKE, INSTANCE, "online", "Last refresh succeeded")
+            if cursor.skipped:
+                n = len(cursor.skipped)
+                what = "order number" if n == 1 else "order numbers"
+                await self._status.report(
+                    c.SNOWFLAKE,
+                    INSTANCE,
+                    "degraded",
+                    f"Last refresh succeeded ({n} {what} skipped this cycle)",
+                    ok=False,
+                )
+            else:
+                await self._status.report(c.SNOWFLAKE, INSTANCE, "online", "Last refresh succeeded")
         else:
             await self._directory.save_cursor(cursor, error=error, run_at=now)
-            if calls:
+            if gave_up:
+                await self._status.report(c.SNOWFLAKE, INSTANCE, "degraded", gave_up, ok=False)
+            elif calls:
                 await self._status.report(
                     c.SNOWFLAKE, INSTANCE, "degraded", f"Refresh stopped early ({error})", ok=False
                 )

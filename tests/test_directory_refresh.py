@@ -155,3 +155,90 @@ async def test_not_configured_is_offline_without_calls():
     await r.run_once()
     assert history.patterns == []
     assert status.last("snowflake")["detail"] == "Last refresh failed (not configured)"
+
+
+async def test_a_url_without_https_is_offline_and_named():
+    from alc.adapters.order_history import HttpOrderHistory
+
+    history = HttpOrderHistory(url="http://orders.example.test/api", api_key="test-key-not-real")
+    status = FakeStatusStore()
+    r, _ = refresher(history, status=status)
+    result = await r.run_once()
+    await history.aclose()
+    assert result.error == "URL must use https"
+    assert status.last("snowflake")["detail"] == "Last refresh failed (URL must use https)"
+
+
+# --- a prefix that keeps failing does not block the scan (N5) --------------------
+
+
+class FailsOn(FakeOrderHistory):
+    """Fails every call for patterns starting with `bad`, answers the rest."""
+
+    def __init__(self, raw_rows, bad: str, cap: int = 400):
+        super().__init__(raw_rows, cap=cap)
+        self.bad = bad
+
+    async def orders_matching(self, pattern):
+        if pattern.rstrip("%") == self.bad:
+            self.patterns.append(pattern)
+            raise OrderHistoryError("Order history call failed (HTTP 500)")
+        return await super().orders_matching(pattern)
+
+
+async def test_a_prefix_failing_three_runs_is_split_one_digit_deeper():
+    directory, status = FakeDirectory(), FakeStatusStore()
+    directory.cursor = ScanCursor(pending=["EN25", "EN26"])
+    history = FailsOn(rows("EN26", 3), bad="EN26")
+    r, _ = refresher(history, directory, status, retries=0)
+
+    for _ in range(2):
+        await r.run_once()
+        assert directory.cursor.pending == ["EN25", "EN26"]
+    await r.run_once()
+
+    assert directory.cursor.pending[:1] == ["EN25"]
+    assert directory.cursor.pending[1:] == [f"EN26{d}" for d in range(10)]
+    assert directory.cursor.failed_runs == 0
+    report = status.last("snowflake")
+    assert report["state"] == "degraded"
+    assert report["detail"] == "Split a failing prefix (EN26 after 3 failed runs)"
+
+
+async def test_a_full_order_number_failing_three_runs_is_skipped_and_stays_visible():
+    directory, status = FakeDirectory(), FakeStatusStore()
+    directory.cursor = ScanCursor(pending=["EN25", "EN26000001"])
+    history = FailsOn(rows("EN25", 2), bad="EN26000001")
+    r, _ = refresher(history, directory, status, retries=0)
+
+    for _ in range(3):
+        await r.run_once()
+    assert "EN26000001" not in directory.cursor.pending
+    assert directory.cursor.skipped == ["EN26000001"]
+    assert status.last("snowflake")["detail"] == (
+        "Skipped an order number (EN26000001 after 3 failed runs)"
+    )
+
+    await r.run_once()  # the rest of the cycle still succeeds, the skip stays visible
+    report = status.last("snowflake")
+    assert report["state"] == "degraded"
+    assert report["detail"] == "Last refresh succeeded (1 order number skipped this cycle)"
+
+
+async def test_a_failing_prefix_that_recovers_resets_its_count():
+    directory = FakeDirectory()
+    directory.cursor = ScanCursor(pending=["EN25", "EN26"])
+    history = FailsOn(rows("EN26", 3), bad="EN26")
+    r, _ = refresher(history, directory, retries=0)
+    await r.run_once()
+    await r.run_once()
+    history.bad = "nothing"
+    await r.run_once()
+    assert directory.cursor.failed_runs == 0 and directory.cursor.failed_prefix is None
+
+
+def test_the_failure_count_survives_a_json_round_trip():
+    cursor = ScanCursor(pending=["EN26"], failed_prefix="EN26", failed_runs=2, skipped=["EN25"])
+    again = ScanCursor.from_json(cursor.to_json())
+    assert (again.failed_prefix, again.failed_runs, again.skipped) == ("EN26", 2, ["EN25"])
+    assert ScanCursor.from_json('{"pending": []}').failed_runs == 0

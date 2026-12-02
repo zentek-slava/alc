@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import httpx
 
-from alc.domain.directory import ORDER_NUMBER
+from alc.adapters import url_problem
+from alc.domain.directory import is_order_number
 
 TIMEOUT_SECONDS = 30.0  # the default of Settings.zentek_connect_timeout_seconds
 
@@ -31,22 +32,27 @@ class ZentekConnectReader:
     ) -> None:
         self._base = (base_url or "").rstrip("/")
         self._auth = httpx.BasicAuth(username or "", password or "")
-        self._configured = bool(base_url and username and password)
+        self._reason = url_problem(base_url) if username and password else "not configured"
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds))
 
     @property
+    def not_configured_reason(self) -> str | None:
+        """Why no lookup can be made ("not configured", "URL must use https"), or None."""
+        return self._reason
+
+    @property
     def configured(self) -> bool:
-        return self._configured
+        return self._reason is None
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
     async def has_order(self, order_number: str) -> bool:
         """True if Zentek Connect knows the order with this MyNature order number."""
-        if not isinstance(order_number, str) or not ORDER_NUMBER.match(order_number):
+        if not is_order_number(order_number):
             raise ValueError("order number must be EN + 8 digits")
-        if not self._configured:
-            raise ZentekConnectError("Lookup failed (not configured)")
+        if self._reason:
+            raise ZentekConnectError(f"Lookup failed ({self._reason})")
         url = f"{self._base}/public-api/order-by-mynature-number/{order_number}"
         try:
             response = await self._http.get(

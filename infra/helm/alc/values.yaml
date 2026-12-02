@@ -89,9 +89,9 @@ config:
   directoryRefreshDelaySeconds: 0.5
   directoryRefreshRetries: 2
   directoryRefreshEveryHours: 6
-  # The "Simulate Sender reply" dev tool on the Conversation page. These are the local
-  # cluster's values; the application default is off.
-  devToolsEnabled: true
+  # The "Simulate Sender reply" dev tool on the Conversation page. Off by default; the
+  # local cluster switches it on in values.local.yaml.
+  devToolsEnabled: false
 
 # Exec liveness probe of poller, worker and scheduler: the main loop touches
 # livenessFile every turn; a file older than maxAgeSeconds restarts the container.

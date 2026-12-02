@@ -22,9 +22,15 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
-from alc.domain.directory import ORDER_NUMBER, Candidate
+from alc.domain.directory import Candidate, is_order_number
 from alc.domain.knowledge import KnowledgeEntry, render_section
-from alc.domain.orders import BERLIN, Hints, parse_iso_date, resolve_german_date
+from alc.domain.orders import (
+    BERLIN,
+    Hints,
+    parse_iso_date,
+    plausible_requested_date,
+    resolve_german_date,
+)
 
 MAX_BODY_CHARS = 12_000
 # Worst-case time of one classify call is LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES);
@@ -254,9 +260,9 @@ class OpenAIAgentModel:
         out: _ExtractionOutput = await self._parse(
             with_knowledge(load_named_prompt("extract"), knowledge), user, _ExtractionOutput
         )
-        requested = resolve_german_date(out.requested_date_text, received_at) or parse_iso_date(
-            out.requested_date
-        )
+        requested = resolve_german_date(
+            out.requested_date_text, received_at
+        ) or plausible_requested_date(parse_iso_date(out.requested_date), received_at)
         quantity = (
             out.quantity if isinstance(out.quantity, int) and 0 < out.quantity < 100 else None
         )
@@ -267,7 +273,7 @@ class OpenAIAgentModel:
             city=_field(out.city),
             site_name=_field(out.site_name),
             order_numbers=[
-                n for n in (_field(x) or "" for x in out.order_numbers) if ORDER_NUMBER.match(n)
+                n for n in (_field(x) or "" for x in out.order_numbers) if is_order_number(n)
             ][:5],
             action=out.action,
             container=_field(out.container),

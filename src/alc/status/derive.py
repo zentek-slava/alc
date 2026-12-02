@@ -161,6 +161,7 @@ _PHRASES = {
     "ReadError": "Connection dropped",
     "RemoteProtocolError": "Connection dropped",
     "not configured": "Not configured",
+    "URL must use https": "Not configured (URL must use https)",
 }
 _HTTP = {401: "Not authorised", 403: "Access denied", 404: "Not found", 429: "Throttled"}
 _DETAIL = re.compile(r"^(?P<main>.+?) \((?P<why>[^()]+)\)$")

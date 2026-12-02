@@ -1,0 +1,6 @@
+# Overrides for the local k3d cluster only (`make up` adds this file through the
+# Terraform platform stage). Nothing here belongs in a shared or production deployment.
+config:
+  # The "Simulate Sender reply" developer tool on the Conversation page. It only adds a
+  # synthetic, marked Inbound Mail to a Conversation; it sends nothing.
+  devToolsEnabled: true

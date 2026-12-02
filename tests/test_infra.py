@@ -260,11 +260,44 @@ def test_web_code_only_reads_named_deployments():
 
 
 @needs_helm
-def test_local_values_switch_dev_tools_on_and_name_the_new_settings(manifests):
+def test_dev_tools_are_off_by_default_and_the_new_settings_are_named(manifests):
     env = {e["name"]: e.get("value") for e in _container(manifests, "web")["env"]}
-    assert env["DEV_TOOLS_ENABLED"] == "true"
+    assert env["DEV_TOOLS_ENABLED"] == "false"
+    assert _values()["config"]["devToolsEnabled"] is False
     scheduler = {e["name"]: e.get("value") for e in _container(manifests, "scheduler")["env"]}
     assert scheduler["DIRECTORY_REFRESH_MAX_CALLS"] == "300"
+
+
+@needs_helm
+def test_the_local_values_file_switches_dev_tools_on():
+    out = subprocess.run(  # noqa: S603 - fixed arguments
+        [  # noqa: S607
+            "helm",
+            "template",
+            "alc",
+            str(CHART),
+            "--namespace",
+            "alc",
+            "-f",
+            str(CHART / "values.local.yaml"),
+            "--set-json",
+            f'networkPolicy.kubeApi.cidrs=["{KUBE_API}"]',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    local = [d for d in yaml.safe_load_all(out) if d]
+    env = {e["name"]: e.get("value") for e in _container(local, "web")["env"]}
+    assert env["DEV_TOOLS_ENABLED"] == "true"
+
+
+def test_the_local_deployment_uses_the_local_values_file():
+    """`make up` applies the platform stage, whose app release adds values.local.yaml."""
+    main = (ROOT / "infra/terraform/platform/main.tf").read_text()
+    app = main[main.index('resource "helm_release" "app"') :]
+    app = app[: app.index("\n}\n")]
+    assert 'file("${local.chart_dir}/values.local.yaml")' in app
 
 
 def test_secret_key_names_are_required_by_terraform_and_listed_in_the_example():
