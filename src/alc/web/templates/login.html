@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/field.html" import field %}
+{% from "components/button.html" import button %}
+{% from "components/toast.html" import toast %}
+{% block title %}Sign in{% endblock %}
+{% block body %}
+{% if signed_out %}{{ toast("You are signed out.", "green") }}{% endif %}
+<main class="login" id="main">
+  <div class="login__panel">
+    {% call panel("Sign in to ALC", strong=True, heading="h1", id="login") %}
+    <p class="muted">ALC reads the shared mailbox and assigns each Inbound Mail its Category.</p>
+    <form class="login__form" method="post" action="/login{% if next %}?next={{ next|urlencode }}{% endif %}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ field("Username", "username", value=username or "", autocomplete="username", required=True, autofocus=True) }}
+      {{ field("Password", "password", type="password", autocomplete="current-password", required=True, error=error) }}
+      {{ button("Sign in", "primary", type="submit", block=True) }}
+    </form>
+    {% endcall %}
+  </div>
+</main>
+{% endblock %}

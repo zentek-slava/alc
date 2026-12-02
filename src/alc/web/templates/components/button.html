@@ -1,0 +1,10 @@
+{# button(label, kind="secondary", href=None, type="button", block=False, attrs={})
+   kind: primary | secondary | quiet | danger. Renders <a> when href is given. #}
+{% macro button(label, kind="secondary", href=None, type="button", block=False) -%}
+{%- set cls = "button button--" ~ kind ~ (" button--block" if block else "") -%}
+{%- if href -%}
+<a class="{{ cls }}" href="{{ href }}">{{ label }}</a>
+{%- else -%}
+<button class="{{ cls }}" type="{{ type }}">{{ label }}</button>
+{%- endif -%}
+{%- endmacro %}

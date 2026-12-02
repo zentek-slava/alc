@@ -1,0 +1,9 @@
+# Values for the official kedacore/keda chart (pinned in main.tf).
+image:
+  keda:
+    tag: "2.21.1"
+  metricsApiServer:
+    tag: "2.21.1"
+  webhooks:
+    tag: "2.21.1"
+  pullPolicy: IfNotPresent

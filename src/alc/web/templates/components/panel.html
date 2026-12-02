@@ -1,0 +1,15 @@
+{# panel(title, actions=None, strong=False, heading="h2", labelled=None) — the glass surface.
+   Use with {% call panel(...) %}…{% endcall %}. `actions` is optional HTML-safe markup
+   produced by other macros (e.g. button()). #}
+{% macro panel(title=None, actions=None, strong=False, heading="h2", id=None, extra_class="") -%}
+<section class="glass panel{% if strong %} glass--strong{% endif %}{% if extra_class %} {{ extra_class }}{% endif %}"
+         {%- if id %} id="{{ id }}"{% endif %}{% if title %} aria-labelledby="{{ id or title|lower|replace(' ', '-') }}-title"{% endif %}>
+  {%- if title or actions %}
+  <div class="panel__head">
+    {%- if title %}<{{ heading }} id="{{ id or title|lower|replace(' ', '-') }}-title">{{ title }}</{{ heading }}>{% endif %}
+    {%- if actions %}<div class="panel__actions">{{ actions }}</div>{% endif %}
+  </div>
+  {%- endif %}
+  {{ caller() }}
+</section>
+{%- endmacro %}

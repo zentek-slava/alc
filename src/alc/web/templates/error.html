@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/button.html" import button %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{% call panel(title, strong=True, heading="h1", id="error") %}
+<p>{{ message }}</p>
+<div>{{ button("Go to Inbox", "secondary", href="/inbox") }}</div>
+{% endcall %}
+{% endblock %}

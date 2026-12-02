@@ -1,0 +1,21 @@
+{# The graph's nodes, refreshed every 5 seconds (outerHTML swap of #graph-nodes). #}
+{% from "components/graph.html" import graph_node %}
+{% from "components/empty.html" import empty %}
+{% if graph %}
+<div id="graph-nodes" class="graph__nodes" role="list" aria-label="Components, in the order an Inbound Mail flows through them">
+  {%- for stage in graph.stages %}
+  <div class="gstage" role="listitem">
+    <h3 class="gstage__title">{{ stage.title }}</h3>
+    <div class="gstage__nodes">
+      {%- for p in stage.nodes %}
+      {{ graph_node(p) }}
+      {%- endfor %}
+    </div>
+  </div>
+  {%- endfor %}
+</div>
+{% else %}
+<div id="graph-nodes" class="graph__nodes graph__nodes--empty">
+  {{ empty("Component status is not available", "The status of the components could not be loaded just now. This page retries every 5 seconds.") }}
+</div>
+{% endif %}

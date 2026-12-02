@@ -1,0 +1,187 @@
+{{/* Common labels. */}}
+{{- define "alc.labels" -}}
+app.kubernetes.io/name: alc
+app.kubernetes.io/part-of: alc
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end -}}
+
+{{/* Selector labels for one component; call with (list $ "web"). */}}
+{{- define "alc.selectorLabels" -}}
+app.kubernetes.io/name: alc
+app.kubernetes.io/component: {{ index . 1 }}
+{{- end -}}
+
+{{- define "alc.image" -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag }}
+{{- end -}}
+
+{{- define "alc.natsHost" -}}
+{{ .Values.nats.serviceName }}.{{ .Release.Namespace }}.svc.cluster.local
+{{- end -}}
+
+{{/* Pod annotations that roll the pods when the image or secrets change. */}}
+{{- define "alc.podAnnotations" -}}
+alc/image-id: {{ .Values.image.id | quote }}
+alc/secrets-checksum: {{ .Values.secretsChecksum | quote }}
+{{- end -}}
+
+{{- define "alc.podSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: {{ .Values.appUser.uid }}
+runAsGroup: {{ .Values.appUser.gid }}
+fsGroup: {{ .Values.appUser.gid }}
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+
+{{- define "alc.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+privileged: false
+capabilities:
+  drop: ["ALL"]
+{{- end -}}
+
+{{/* The web command; the Dockerfile's CMD is the same (tests/test_infra.py).
+   --forwarded-allow-ips='*' is safe here because the alc-web NetworkPolicy admits
+   ingress only from traefik, so X-Forwarded-For can only come from the ingress; the
+   client IP is used for sign-in throttling. */}}
+{{- define "alc.webCommand" -}}
+["uvicorn", "alc.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+{{- end -}}
+
+{{/* Environment of one ALC container; call with (dict "root" $ "component" "web").
+   Secrets come key by key from .Values.secretKeys.<component>, never as a whole. */}}
+{{- define "alc.env" -}}
+{{- $ := .root -}}
+- name: K8S_NAMESPACE
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.namespace
+- name: POSTGRES_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $.Values.secretName }}
+      key: POSTGRES_PASSWORD
+{{- range (index $.Values.secretKeys .component) }}
+- name: {{ .name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $.Values.secretName }}
+      key: {{ .name }}
+      {{- if .optional }}
+      optional: true
+      {{- end }}
+{{- end }}
+{{- with $ }}
+- name: DATABASE_URL
+  value: "postgresql+asyncpg://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@alc-postgres:5432/{{ .Values.postgres.database }}"
+- name: NATS_URL
+  value: "nats://{{ .Values.nats.serviceName }}:{{ .Values.nats.clientPort }}"
+- name: POLL_INTERVAL_SECONDS
+  value: {{ .Values.config.pollIntervalSeconds | quote }}
+- name: POLL_LOOKBACK_DAYS
+  value: {{ .Values.config.pollLookbackDays | quote }}
+- name: CLASSIFY_MAX_ATTEMPTS
+  value: {{ .Values.config.classifyMaxAttempts | quote }}
+- name: RETENTION_DAYS
+  value: {{ .Values.config.retentionDays | quote }}
+- name: LIVENESS_FILE
+  value: {{ .Values.liveness.file | quote }}
+- name: HOME
+  value: /tmp
+- name: PYTHONDONTWRITEBYTECODE
+  value: "1"
+- name: PYTHONUNBUFFERED
+  value: "1"
+{{- end }}
+{{- end -}}
+
+{{/* Exec liveness probe on the main loop's liveness file (alc.liveness). */}}
+{{- define "alc.livenessProbe" -}}
+livenessProbe:
+  exec:
+    command: ["python", "-m", "alc.liveness", {{ .Values.liveness.maxAgeSeconds | quote }}]
+  initialDelaySeconds: 30
+  periodSeconds: 30
+  timeoutSeconds: 10
+  failureThreshold: 2
+{{- end -}}
+
+{{- define "alc.tmpVolumeMount" -}}
+- name: tmp
+  mountPath: /tmp
+{{- end -}}
+
+{{- define "alc.tmpVolume" -}}
+- name: tmp
+  emptyDir:
+    sizeLimit: 256Mi
+{{- end -}}
+
+{{/*
+A long-running ALC Deployment; call with
+(dict "root" $ "name" "poller" "command" (list ...) "replicas" 1 "recreate" true "resources" ...)
+*/}}
+{{- define "alc.deployment" -}}
+{{- $ := .root -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alc-{{ .name }}
+  labels:
+    {{- include "alc.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ .name }}
+spec:
+  {{- if hasKey . "replicas" }}
+  replicas: {{ .replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  {{- if .recreate }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "alc.selectorLabels" (list $ .name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "alc.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ .name }}
+      annotations:
+        {{- include "alc.podAnnotations" $ | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .serviceAccount | default "alc-app" }}
+      automountServiceAccountToken: {{ .automountToken | default false }}
+      securityContext:
+        {{- include "alc.podSecurityContext" $ | nindent 8 }}
+      containers:
+        - name: {{ .name }}
+          image: {{ include "alc.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command:
+            {{- toYaml .command | nindent 12 }}
+          {{- with .ports }}
+          ports:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- include "alc.env" (dict "root" $ "component" .name) | nindent 12 }}
+          {{- with .probes }}
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+          {{- if .liveness }}
+          {{- include "alc.livenessProbe" $ | nindent 10 }}
+          {{- end }}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            {{- include "alc.containerSecurityContext" $ | nindent 12 }}
+          volumeMounts:
+            {{- include "alc.tmpVolumeMount" $ | nindent 12 }}
+      volumes:
+        {{- include "alc.tmpVolume" $ | nindent 8 }}
+{{- end -}}

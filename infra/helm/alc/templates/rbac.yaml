@@ -1,0 +1,47 @@
+{{- if .Values.components.app }}
+# alc-web reads the replica counts of the four ALC Deployments for the Architecture
+# page (alc.status.k8s: GET .../deployments/<name>); nothing else, not even list.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["alc-web", "alc-poller", "alc-worker", "alc-scheduler"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: alc-web
+subjects:
+  - kind: ServiceAccount
+    name: alc-web
+    namespace: {{ .Release.Namespace }}
+---
+# poller, worker, scheduler: no Kubernetes API access at all.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alc-app
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+{{- end }}

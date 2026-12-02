@@ -1,0 +1,10 @@
+{# payload(text, mode=None) — monospace block for the shape or content of a message.
+   mode: "Stubbed" | "Real" adds a chip; None for a shape (field names and types only).
+   `text` is always rendered escaped. #}
+{% from "components/chip.html" import chip %}
+{% macro payload(text, mode=None) -%}
+<div class="payload">
+  {%- if mode %}{{ chip(mode, "amber" if mode == "Real" else "neutral") }}{% endif %}
+  <pre class="payload__body">{{ text }}</pre>
+</div>
+{%- endmacro %}

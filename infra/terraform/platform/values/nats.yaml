@@ -1,0 +1,67 @@
+# Values for the official nats chart (pinned in main.tf). Single replica locally.
+config:
+  cluster:
+    enabled: false
+  jetstream:
+    enabled: true
+    fileStore:
+      enabled: true
+      dir: /data
+      pvc:
+        enabled: true
+        size: 2Gi
+    memoryStore:
+      enabled: false
+  # HTTP monitoring (/jsz) is what KEDA's nats-jetstream scaler reads.
+  monitor:
+    enabled: true
+    port: 8222
+  leafnodes:
+    enabled: false
+  websocket:
+    enabled: false
+  mqtt:
+    enabled: false
+  gateway:
+    enabled: false
+
+container:
+  image:
+    repository: nats
+    tag: 2.15.3-alpine
+    pullPolicy: IfNotPresent
+  env:
+    GOMEMLIMIT: 400MiB
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+
+reloader:
+  enabled: true
+  image:
+    repository: natsio/nats-server-config-reloader
+    tag: 0.25.0
+    pullPolicy: IfNotPresent
+
+promExporter:
+  enabled: false
+
+service:
+  ports:
+    nats:
+      enabled: true
+    monitor:
+      enabled: true
+    leafnodes:
+      enabled: false
+    websocket:
+      enabled: false
+    mqtt:
+      enabled: false
+
+# No standing debug box; tooling pods are started ad hoc when needed.
+natsBox:
+  enabled: false

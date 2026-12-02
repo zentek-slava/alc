@@ -1,0 +1,259 @@
+from datetime import UTC, datetime, timedelta
+
+from alc.db.repositories import StatusRow
+from alc.queue import QueueDepth
+from alc.status.derive import Replicas, StatusInputs, derive
+
+NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+def row(component, age_s=1, state="online", detail="Heartbeat", instance="pod-a"):
+    at = NOW - timedelta(seconds=age_s)
+    return StatusRow(component, instance, state, detail, at, at)
+
+
+EMPTY_QUEUE = QueueDepth(0, 0)
+
+
+def inputs(rows=(), queue=EMPTY_QUEUE, replicas=None, db_ok=True, unclassifiable=None):
+    return StatusInputs(
+        now=NOW if db_ok else None,
+        rows=list(rows),
+        db_ok=db_ok,
+        queue=queue,
+        replicas=replicas,
+        poll_interval_seconds=60,
+        unclassifiable=unclassifiable,
+    )
+
+
+def by_key(views):
+    return {v.key: v for v in views}
+
+
+def test_all_components_are_listed_with_valid_states():
+    views = derive(inputs())
+    assert [v.name for v in views] == [
+        "Web",
+        "Poller",
+        "Worker",
+        "Scheduler",
+        "PostgreSQL",
+        "NATS JetStream",
+        "Microsoft Graph",
+        "OpenAI",
+        "Snowflake",
+        "SendGrid",
+        "Salesforce",
+        "MyNature",
+        "Zentek Connect",
+        "Kubernetes API",
+    ]
+    assert {v.state for v in views} <= {"online", "degraded", "offline", "unknown"}
+    assert all(v.description for v in views)
+
+
+def test_fresh_heartbeat_is_online():
+    v = by_key(derive(inputs([row("poller", age_s=5)])))["poller"]
+    assert v.state == "online"
+
+
+def test_stale_heartbeat_is_offline():
+    v = by_key(derive(inputs([row("poller", age_s=31)])))["poller"]
+    assert v.state == "offline"
+    assert "No heartbeat" in v.label
+
+
+def test_missing_heartbeat_is_offline():
+    assert by_key(derive(inputs()))["scheduler"].state == "offline"
+
+
+def test_replica_counts_are_attached_and_partial_readiness_is_degraded():
+    replicas = {"worker": Replicas(ready=1, desired=2), "poller": Replicas(ready=1, desired=1)}
+    views = by_key(derive(inputs([row("worker"), row("poller")], replicas=replicas)))
+    assert views["poller"].replicas == Replicas(1, 1)
+    assert views["poller"].state == "online"
+    assert views["worker"].state == "degraded"
+
+
+def test_each_fresh_heartbeat_is_one_instance():
+    rows = [
+        row("worker", instance="alc-worker-7d-bbbbb"),
+        row("worker", instance="alc-worker-7d-aaaaa"),
+    ]
+    v = by_key(derive(inputs(rows, replicas={"worker": Replicas(2, 2)})))["worker"]
+    assert v.state == "online"
+    assert v.label == "2 instances running"
+    assert [i.name for i in v.instances] == ["alc-worker-7d-aaaaa", "alc-worker-7d-bbbbb"]
+    assert {i.state for i in v.instances} == {"online"}
+
+
+def test_replicas_without_heartbeat_are_not_ready_instances():
+    rows = [row("worker", instance="alc-worker-7d-aaaaa")]
+    v = by_key(derive(inputs(rows, replicas={"worker": Replicas(1, 3)})))["worker"]
+    assert v.state == "degraded"
+    assert [(i.state, i.label) for i in v.instances][1:] == [("degraded", "Not ready")] * 2
+
+
+def test_default_floor_of_two_workers_without_heartbeat_is_offline_not_scaled_to_zero():
+    v = by_key(derive(inputs([], replicas={"worker": Replicas(0, 2)})))["worker"]
+    assert v.state == "offline"
+    assert v.label != "Scaled to zero"
+    assert [i.state for i in v.instances] == ["offline", "offline"]
+
+
+def test_stale_heartbeats_are_not_instances():
+    v = by_key(derive(inputs([row("worker", age_s=120)], replicas={"worker": Replicas(0, 0)})))[
+        "worker"
+    ]
+    assert v.instances == ()
+
+
+def test_worker_scaled_to_zero_with_empty_queue_is_online():
+    v = by_key(derive(inputs([], queue=QueueDepth(0, 0), replicas={"worker": Replicas(0, 0)})))[
+        "worker"
+    ]
+    assert v.state == "online"
+    assert v.label == "Scaled to zero"
+
+
+def test_worker_scaled_to_zero_with_waiting_mail_is_degraded():
+    v = by_key(derive(inputs([], queue=QueueDepth(3, 0), replicas={"worker": Replicas(0, 0)})))[
+        "worker"
+    ]
+    assert v.state == "degraded"
+
+
+def test_worker_scaled_to_zero_with_unknown_queue_is_unknown():
+    v = by_key(derive(inputs([], queue=None, replicas={"worker": Replicas(0, 0)})))["worker"]
+    assert v.state == "unknown"
+    assert v.label == "Scaled to zero"
+
+
+def test_replicas_unknown_outside_cluster():
+    views = by_key(derive(inputs([row("web")])))
+    assert views["web"].replicas is None
+    assert views["kubernetes"].state == "unknown"
+
+
+def test_kubernetes_api_online_when_replicas_were_read():
+    v = by_key(derive(inputs(replicas={"web": Replicas(2, 2)})))["kubernetes"]
+    assert v.state == "online"
+
+
+def test_queue_depth_shown_on_nats():
+    v = by_key(derive(inputs(queue=QueueDepth(4, 1))))["nats"]
+    assert v.state == "online"
+    assert v.queue_depth == 5
+
+
+def test_nats_unreachable_is_offline():
+    v = by_key(derive(inputs(queue=None)))["nats"]
+    assert v.state == "offline"
+    assert v.queue_depth is None
+
+
+def test_database_unreachable_makes_heartbeats_unknown():
+    views = by_key(derive(inputs(db_ok=False)))
+    assert views["postgres"].state == "offline"
+    assert views["poller"].state == "unknown"
+    assert views["graph"].state == "unknown"
+
+
+def test_graph_and_openai_follow_last_call_result():
+    views = by_key(
+        derive(
+            inputs(
+                [
+                    row(
+                        "graph",
+                        state="offline",
+                        detail="Token request failed (HTTP 401)",
+                        instance="-",
+                    ),
+                    row("openai", state="offline", detail="not configured", instance="-"),
+                ]
+            )
+        )
+    )
+    assert views["graph"].state == "offline"
+    # a short headline plus a human second line instead of a raw code
+    assert views["graph"].label == "Token request failed"
+    assert views["graph"].notes == ("Not authorised (HTTP 401)",)
+    assert views["openai"].state == "offline"
+    assert views["openai"].label == "not configured"
+    assert views["openai"].notes == ()
+
+
+def test_graph_without_any_call_is_unknown():
+    assert by_key(derive(inputs()))["graph"].state == "unknown"
+
+
+def test_stale_graph_result_is_unknown():
+    v = by_key(derive(inputs([row("graph", age_s=600, instance="-")])))["graph"]
+    assert v.state == "unknown"
+
+
+def test_not_yet_built_integrations_are_unknown_not_connected():
+    views = by_key(derive(inputs()))
+    for key in ("snowflake", "sendgrid", "salesforce", "mynature", "zentek_connect"):
+        assert views[key].state == "unknown"
+        assert views[key].label == "Not connected yet"
+
+
+def test_error_class_names_become_short_human_phrases():
+    from alc.status.derive import split_detail
+
+    assert split_detail("Last call failed (APIConnectionError)") == (
+        "Last call failed",
+        "Could not connect",
+    )
+    assert split_detail("Last call failed (RateLimitError)") == (
+        "Last call failed",
+        "Rate limit reached",
+    )
+    assert split_detail("Graph list request failed (HTTP 503)") == (
+        "Graph list request failed",
+        "Service error (HTTP 503)",
+    )
+    assert split_detail("Graph unreachable (ConnectTimeout)") == ("Graph unreachable", "Timed out")
+    assert split_detail("Last call failed (SomeBrandNewError)") == (
+        "Last call failed",
+        "Some brand new error",
+    )
+    assert split_detail("Last read returned 3 mail(s)") == ("Last read returned 3 mail(s)", "")
+
+
+def test_mails_that_used_up_their_attempts_are_counted_on_openai_without_flipping_it():
+    ok = row("openai", detail="Last call succeeded", instance="-")
+    one = by_key(derive(inputs([ok], unclassifiable=1)))["openai"]
+    assert one.state == "online"
+    assert one.notes == ("1 mail could not be categorised",)
+    many = by_key(derive(inputs([ok], unclassifiable=3)))["openai"]
+    assert many.notes == ("3 mails could not be categorised",)
+    assert by_key(derive(inputs([ok], unclassifiable=0)))["openai"].notes == ()
+
+
+def test_a_service_waiting_for_the_queue_is_degraded():
+    rows = [row("worker", state="degraded", detail="Waiting for the queue", instance="w-a")]
+    v = by_key(derive(inputs(rows, replicas={"worker": Replicas(1, 1)})))["worker"]
+    assert v.state == "degraded"
+    assert v.label == "Waiting for the queue"
+    assert [(i.state, i.label) for i in v.instances] == [("degraded", "Waiting for the queue")]
+
+
+def test_replica_tiles_are_capped_at_the_desired_count_keeping_the_newest():
+    """A replaced pod's last heartbeat is still fresh for a while; it gets no third tile."""
+    rows = [
+        row("worker", age_s=25, instance="alc-worker-old"),
+        row("worker", age_s=2, instance="alc-worker-new1"),
+        row("worker", age_s=3, instance="alc-worker-new2"),
+    ]
+    v = by_key(derive(inputs(rows, replicas={"worker": Replicas(2, 2)})))["worker"]
+    assert [i.name for i in v.instances] == ["alc-worker-new1", "alc-worker-new2"]
+    assert v.label == "2 instances running"
+
+
+def test_replica_tiles_are_not_capped_when_the_desired_count_is_unknown():
+    rows = [row("worker", instance=f"w-{n}") for n in range(3)]
+    assert len(by_key(derive(inputs(rows)))["worker"].instances) == 3

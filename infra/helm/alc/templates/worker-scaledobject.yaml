@@ -1,0 +1,29 @@
+{{- if .Values.components.app }}
+{{- $s := .Values.worker.scaling }}
+# Scales alc-worker on the pending messages of JetStream consumer
+# "worker" on stream "ALC", read from the NATS monitoring endpoint (/jsz).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: alc-worker
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  scaleTargetRef:
+    name: alc-worker
+  pollingInterval: {{ $s.pollingInterval }}
+  cooldownPeriod: {{ $s.cooldownPeriod }}
+  minReplicaCount: {{ $s.minReplicaCount }}
+  maxReplicaCount: {{ $s.maxReplicaCount }}
+  triggers:
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: "{{ include "alc.natsHost" . }}:{{ .Values.nats.monitorPort }}"
+        account: {{ $s.account | quote }}
+        stream: {{ $s.stream | quote }}
+        consumer: {{ $s.consumer | quote }}
+        lagThreshold: {{ $s.lagThreshold | quote }}
+        activationLagThreshold: {{ $s.activationLagThreshold | quote }}
+        useHttps: "false"
+{{- end }}

@@ -1,0 +1,7 @@
+{# empty(title, hint) — says what will appear here and why it is empty. #}
+{% macro empty(title, hint) -%}
+<div class="empty">
+  <p class="empty__title">{{ title }}</p>
+  <p class="empty__hint">{{ hint }}</p>
+</div>
+{%- endmacro %}

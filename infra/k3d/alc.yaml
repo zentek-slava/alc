@@ -1,0 +1,20 @@
+# k3d cluster for local ALC development. Created and deleted by infra/terraform/cluster.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: alc
+servers: 1
+agents: 2
+image: rancher/k3s:v1.36.4-k3s1
+ports:
+  # http://localhost:8080 -> k3d load balancer :80 -> bundled traefik ingress
+  - port: 8080:80
+    nodeFilters:
+      - loadbalancer
+options:
+  k3d:
+    wait: true
+    timeout: "300s"
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false

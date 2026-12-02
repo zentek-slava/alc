@@ -1,0 +1,20 @@
+{% from "components/table.html" import table %}
+{% from "components/chip.html" import chip %}
+{% from "components/empty.html" import empty %}
+{% from "components/status.html" import status %}
+<div class="stale-note">{{ status("unknown", "Could not refresh. Showing the last list; it will retry automatically.") }}</div>
+{% if mails %}
+{% call table([("Received", "nowrap"), ("Sender", "hide-narrow"), ("Subject", ""), ("Category", ""), ("Confidence", "num")], caption="Inbound Mails") %}
+  {% for mail in mails %}
+  <tr>
+    <td class="nowrap tabular">{{ mail.received_at|local_time }}</td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ mail.sender_name or mail.sender_address or "Unknown Sender" }}</span></td>
+    <td><a class="row-link table__ellipsis" href="/inbound-mail/{{ mail.id }}">{{ mail.subject or "(no subject)" }}</a></td>
+    <td>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral") }}{% endif %}</td>
+    <td class="num">{% if mail.category_confidence is not none %}{{ mail.category_confidence|percent }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% else %}
+{{ empty("No Inbound Mail yet", "Inbound Mails appear here within about a minute of arriving in the shared mailbox, once the Poller has read them.") }}
+{% endif %}

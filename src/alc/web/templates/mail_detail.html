@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/button.html" import button %}
+{% block title %}Inbound Mail{% endblock %}
+{% block content %}
+<header class="glass panel page-head">
+  <div>
+    <h1>Inbound Mail</h1>
+    <p class="muted">What this Inbound Mail says and which Category it was given.</p>
+  </div>
+  {{ button("Back to Inbox", "quiet", href="/inbox") }}
+</header>
+{% call panel("Classification", strong=True, id="classification") %}
+<dl class="meta">
+  <dt>Category</dt>
+  <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral") }}{% endif %}</dd>
+  {% if mail.category %}
+  <dt>Confidence</dt>
+  <dd class="tabular">{{ mail.category_confidence|percent }}</dd>
+  <dt>Reason</dt>
+  <dd>{{ mail.category_reason or "" }}</dd>
+  <dt>Classified</dt>
+  <dd class="tabular">{{ mail.classified_at|local_time }}</dd>
+  {% else %}
+  <dt>Reason</dt>
+  <dd class="muted">Not classified yet. It is classified as soon as a Worker and the language model are available.</dd>
+  {% endif %}
+</dl>
+{% endcall %}
+{% call panel("Mail", strong=True, id="mail") %}
+<dl class="meta">
+  <dt>Sender</dt>
+  <dd>{{ mail.sender_name or "" }}{% if mail.sender_name and mail.sender_address %} · {% endif %}{{ mail.sender_address or "" }}</dd>
+  <dt>Received</dt>
+  <dd class="tabular">{{ mail.received_at|local_time }}</dd>
+  <dt>Subject</dt>
+  <dd>{{ mail.subject or "(no subject)" }}</dd>
+</dl>
+<pre class="mail-body" lang="de">{{ mail.body_text }}</pre>
+{% endcall %}
+{% endblock %}

@@ -1,0 +1,100 @@
+"""Settling a JetStream message from the handler's outcome (alc.queue._settle)."""
+
+import uuid
+from types import SimpleNamespace
+
+from alc import queue
+from alc.queue import (
+    ACK_WAIT_SECONDS,
+    HANDLER_BACKOFF_SECONDS,
+    MAX_DELIVER,
+    Ack,
+    Nak,
+    _settle,
+    consumer_config,
+    stream_config,
+)
+
+
+class FakeMsg:
+    def __init__(self, data: bytes, delivered: int = 1):
+        self.data = data
+        self.subject = queue.SUBJECT
+        self.metadata = SimpleNamespace(num_delivered=delivered)
+        self.settled: list[tuple[str, float | None]] = []
+
+    async def ack(self):
+        self.settled.append(("ack", None))
+
+    async def nak(self, delay=None):
+        self.settled.append(("nak", delay))
+
+    async def term(self):
+        self.settled.append(("term", None))
+
+
+def handler_returning(outcome):
+    async def handler(mail_id, delivery):
+        return outcome
+
+    return handler
+
+
+async def failing_handler(mail_id, delivery):
+    raise ConnectionError("database down")
+
+
+async def test_ack_outcome_acks():
+    msg = FakeMsg(str(uuid.uuid4()).encode())
+    await _settle(msg, handler_returning(Ack()))
+    assert msg.settled == [("ack", None)]
+
+
+async def test_nak_outcome_naks_with_its_delay():
+    msg = FakeMsg(str(uuid.uuid4()).encode(), delivered=2)
+    await _settle(msg, handler_returning(Nak(delay=30)))
+    assert msg.settled == [("nak", 30)]
+
+
+async def test_invalid_message_is_terminated():
+    msg = FakeMsg(b"not-a-uuid")
+    await _settle(msg, handler_returning(Ack()))
+    assert msg.settled == [("term", None)]
+
+
+async def test_handler_exception_naks_with_increasing_delays():
+    """A database outage must not burn through max_deliver in under a minute."""
+    delays = []
+    for delivery in range(1, MAX_DELIVER):
+        msg = FakeMsg(str(uuid.uuid4()).encode(), delivered=delivery)
+        await _settle(msg, failing_handler)
+        ((kind, delay),) = msg.settled
+        assert kind == "nak"
+        delays.append(delay)
+    assert delays == list(HANDLER_BACKOFF_SECONDS) == [10, 30, 60, 120]
+    assert sum(delays) > 180
+
+
+async def test_handler_exception_on_last_delivery_terminates_for_the_sweep():
+    """The scheduler sweep republishes; a nak on the last delivery would leave it stuck."""
+    msg = FakeMsg(str(uuid.uuid4()).encode(), delivered=MAX_DELIVER)
+    await _settle(msg, failing_handler)
+    assert msg.settled == [("term", None)]
+
+
+async def test_nak_outcome_on_last_delivery_terminates():
+    msg = FakeMsg(str(uuid.uuid4()).encode(), delivered=MAX_DELIVER)
+    await _settle(msg, handler_returning(Nak(delay=60)))
+    assert msg.settled == [("term", None)]
+
+
+def test_ack_wait_covers_the_worst_case_classify_time():
+    from alc.adapters.llm import LLM_MAX_RETRIES, LLM_TIMEOUT_SECONDS
+
+    assert LLM_TIMEOUT_SECONDS == 45
+    assert ACK_WAIT_SECONDS >= LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES) + 60
+    assert consumer_config().ack_wait == ACK_WAIT_SECONDS == 180
+
+
+def test_stream_keeps_messages_at_most_seven_days():
+    assert stream_config().max_age == 7 * 24 * 3600
