@@ -1,0 +1,5 @@
+{# chip(label, tone="neutral") — Category and Draft State. tone: green | blue | amber | red | neutral #}
+{% macro chip(label, tone="neutral") -%}
+{%- set tone = tone if tone in ("green", "blue", "amber", "red", "neutral") else "neutral" -%}
+<span class="chip chip--{{ tone }}">{{ label }}</span>
+{%- endmacro %}

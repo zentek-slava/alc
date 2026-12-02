@@ -1,0 +1,175 @@
+{{- if and .Values.components.app .Values.networkPolicy.enabled }}
+{{- $ns := .Release.Namespace }}
+# Namespace-wide default deny (ingress and egress) for every pod in the
+# namespace, including NATS and PostgreSQL, followed by the specific allows.
+# Enforced by k3s's embedded network policy controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-default-deny
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-allow-dns
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# ALC services: PostgreSQL and NATS. External APIs: see alc-external-egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-app-egress
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: ["web", "poller", "worker", "scheduler", "migrate"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alc
+              app.kubernetes.io/component: postgres
+      ports:
+        - { protocol: TCP, port: 5432 }
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nats
+      ports:
+        - { protocol: TCP, port: {{ .Values.nats.clientPort }} }
+---
+# Only the poller (Microsoft Graph) and the worker (OpenAI) call external APIs, and
+# only over TLS on 443 to addresses outside the cluster's pod and service networks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-external-egress
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: ["poller", "worker"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - {{ .Values.networkPolicy.podCIDR }}
+              - {{ .Values.networkPolicy.serviceCIDR }}
+      ports:
+        - { protocol: TCP, port: 443 }
+---
+# alc-web additionally reaches the Kubernetes API server for the Architecture page
+# (networkPolicy.kubeApi: the server's address and port behind the kubernetes Service).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alc
+      app.kubernetes.io/component: web
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - { protocol: TCP, port: 8000 }
+  {{- with .Values.networkPolicy.kubeApi.cidrs }}
+  egress:
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ $.Values.networkPolicy.kubeApi.port }} }
+  {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-postgres
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alc
+      app.kubernetes.io/component: postgres
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: ["web", "poller", "worker", "scheduler", "migrate"]
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alc-nats
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nats
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: ["web", "poller", "worker", "scheduler", "migrate"]
+      ports:
+        - { protocol: TCP, port: {{ .Values.nats.clientPort }} }
+    # KEDA's nats-jetstream scaler reads /jsz on the monitoring port.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.keda.namespace }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.nats.monitorPort }} }
+{{- end }}

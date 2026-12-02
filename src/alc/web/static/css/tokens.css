@@ -1,0 +1,133 @@
+/* Design tokens — the only place for raw colours, radii and shadows (docs/ui-guidelines.md). */
+
+@font-face {
+  font-family: "Montserrat";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/montserrat-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Roboto";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/roboto-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Roboto";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/roboto-latin-500-normal.woff2") format("woff2");
+}
+
+:root {
+  /* Colour (Zentek brand) */
+  --zt-green-700: #008239;
+  --zt-green-500: #3da434;
+  --zt-green-400: #53ab7a;
+  --zt-green-300: #78bf76;
+  --zt-blue-700: #004e91;
+  --zt-blue-400: #3d8fd1;
+  --zt-amber-500: #eea85c;
+  --zt-red-500: #d64545;
+  --zt-ink-900: #272626;
+  --zt-ink-600: #5b6470;
+  --zt-white: #ffffff;
+  --zt-mist: #fafafa;
+
+  /* Derived colours (tints and shades of the brand colours) */
+  --zt-blue-50: #e8f1fa;
+  --zt-green-800: #006a2f;
+  --zt-red-700: #a83232;
+  --tint-green: rgba(61, 164, 52, 0.16);
+  --tint-blue: rgba(0, 78, 145, 0.12);
+  --tint-amber: rgba(238, 168, 92, 0.26);
+  --tint-red: rgba(214, 69, 69, 0.16);
+  --tint-neutral: rgba(91, 100, 112, 0.12);
+  --tint-hover: rgba(83, 171, 122, 0.12);
+  --line-soft: rgba(0, 78, 145, 0.12);
+  --line-arrow: rgba(0, 78, 145, 0.45);
+  --overlay-toast: rgba(255, 255, 255, 0.92);
+
+  /* Glass */
+  --glass-bg: rgba(255, 255, 255, 0.58);
+  --glass-bg-strong: rgba(255, 255, 255, 0.78);
+  /* On the calm backdrop a white rim alone disappears; a faint blue hairline and a
+     short contact shadow keep panels reading as glass rather than as a white sheet. */
+  --glass-border: 1px solid rgba(255, 255, 255, 0.85);
+  --glass-blur: blur(22px) saturate(160%);
+  --glass-shadow: 0 0 0 1px rgba(0, 78, 145, 0.07), 0 1px 3px rgba(0, 78, 145, 0.08),
+    0 12px 36px rgba(0, 78, 145, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 45%);
+
+  /* Buttons */
+  --button-primary-bg: linear-gradient(180deg, var(--zt-green-500) 0%, var(--zt-green-700) 100%);
+  --button-primary-shadow: 0 6px 18px rgba(0, 130, 57, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  --button-danger-bg: linear-gradient(180deg, var(--zt-red-500) 0%, var(--zt-red-700) 100%);
+
+  /* Backdrop — calm: a cool near-white base with two faint, still colour fields */
+  --backdrop-base-from: #f4f7f9;
+  --backdrop-base-to: #e8eef2;
+  --backdrop-base: linear-gradient(160deg, var(--backdrop-base-from) 0%, var(--backdrop-base-to) 100%);
+  --backdrop-field-blur: blur(120px);
+  --backdrop-field-a-opacity: 0.16; /* green-300, top left */
+  --backdrop-field-b-opacity: 0.12; /* blue-400, bottom right */
+
+  /* System graph */
+  --graph-edge: rgba(61, 143, 209, 0.35); /* blue-400 at 35 % */
+  --graph-edge-later: rgba(91, 100, 112, 0.35);
+  --graph-arrow: rgba(61, 143, 209, 0.6);
+  --graph-dot-mail: var(--zt-green-500);
+  --graph-dot-read: var(--zt-blue-400);
+  --graph-dot-r: 4px;
+  --graph-edge-width: 1.5px;
+  --graph-dash: 5 5;
+  --graph-node-shadow: 0 1px 2px rgba(0, 78, 145, 0.08), 0 4px 14px rgba(0, 78, 145, 0.1);
+  --graph-label-bg: rgba(255, 255, 255, 0.92);
+  --graph-pop-shadow: 0 12px 32px rgba(0, 78, 145, 0.2);
+  --graph-pop-width: 460px;
+  --graph-pop-bg: var(--zt-white);
+
+  /* Shape */
+  --radius-lg: 24px;
+  --radius-md: 14px;
+  --radius-pill: 999px;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* Type */
+  --font-heading: "Montserrat", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Roboto", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --text-xs: 13px;
+  --text-sm: 15px;
+  --text-md: 17px;
+  --text-lg: 22px;
+  --text-xl: 30px;
+  --line-height: 1.55;
+
+  /* Layout */
+  --rail-width: 232px;
+  --content-max: none;
+  --target-min: 40px;
+  --row-height: 52px;
+  --dot-size: 10px;
+  --focus-ring: 2px solid var(--zt-blue-400);
+  --focus-offset: 2px;
+
+  /* Motion */
+  --pulse-rest: 0 0 0 0 var(--tint-green);
+  --pulse-peak: 0 0 0 6px var(--tint-green);
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --duration: 200ms;
+  --toast-life: 4s;
+}

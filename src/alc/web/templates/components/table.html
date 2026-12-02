@@ -1,0 +1,20 @@
+{# table(columns, caption=None, body_attrs="") — rows come from the caller.
+   columns: list of (label, css_class). Rows are 52 px and whole-row clickable when a cell
+   contains an <a class="row-link">. #}
+{% macro table(columns, caption=None, body_id=None) -%}
+<div class="table-wrap">
+  <table class="table">
+    {%- if caption %}<caption class="visually-hidden">{{ caption }}</caption>{% endif %}
+    <thead>
+      <tr>
+        {%- for label, cls in columns %}
+        <th scope="col"{% if cls %} class="{{ cls }}"{% endif %}>{{ label }}</th>
+        {%- endfor %}
+      </tr>
+    </thead>
+    <tbody{% if body_id %} id="{{ body_id }}"{% endif %}>
+      {{ caller() }}
+    </tbody>
+  </table>
+</div>
+{%- endmacro %}

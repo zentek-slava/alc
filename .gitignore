@@ -1,0 +1,36 @@
+# Secrets and local configuration — never commit
+.env
+.env.*
+!.env.example
+*.tfvars
+!*.tfvars.example
+secrets/
+
+# Compliance reports (local evidence for the merge gate)
+.compliance/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl.bak
+crash.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,61 @@
+{{- if .Values.components.app }}
+# Database migrations run before every install and upgrade of the app
+# release. PostgreSQL is installed by the earlier "alc-postgres" release; the
+# initContainer still waits until it accepts connections.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: alc-migrate
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "alc.labels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+      annotations:
+        {{- include "alc.podAnnotations" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      # Hooks run before the release's own ServiceAccounts exist, so the Job
+      # uses the namespace default account (no permissions) without a token.
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "alc.podSecurityContext" . | nindent 8 }}
+      initContainers:
+        - name: wait-for-postgres
+          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - until pg_isready -h alc-postgres -p 5432 -U {{ .Values.postgres.user }} -d {{ .Values.postgres.database }}; do sleep 2; done
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          securityContext:
+            {{- include "alc.containerSecurityContext" . | nindent 12 }}
+      containers:
+        - name: migrate
+          image: {{ include "alc.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "alc.migrate"]
+          env:
+            {{- include "alc.env" (dict "root" $ "component" "migrate") | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+          securityContext:
+            {{- include "alc.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "alc.tmpVolumeMount" . | nindent 12 }}
+      volumes:
+        {{- include "alc.tmpVolume" . | nindent 8 }}
+{{- end }}

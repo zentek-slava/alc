@@ -1,0 +1,81 @@
+# ALC (AL-Customer)
+
+ALC reads a shared mailbox, recognises when a Customer is asking for a waste-disposal order, and converses with the Sender until an Order Draft is confirmed.
+
+## Language
+
+### Parties
+
+**Customer**:
+A company known to Zentek that has Locations and an order history.
+_Avoid_: Client, Kunde, account
+
+**Sender**:
+The person who wrote an Inbound Mail. One Customer has many Senders.
+_Avoid_: Client, user, contact
+
+**Disposer**:
+The waste-disposal partner that performs the service at a Location.
+_Avoid_: Entsorger, supplier, provider
+
+**Location**:
+A Customer's place of service where containers stand and are collected.
+_Avoid_: Site, Standort, Leistungsort, address
+
+### Mail
+
+**Inbound Mail**:
+A message read from the mailbox. It has exactly one Category.
+_Avoid_: Email, message, record
+
+**Category**:
+The kind of request an Inbound Mail carries: New Order Request, Order Change/Cancellation, Reklamation, General Inquiry, or Not Relevant.
+_Avoid_: Intent, scenario, label, type
+
+**Reklamation**:
+A complaint about a service that was performed wrongly or not at all.
+_Avoid_: Complaint, claim
+
+**Agent Reply**:
+A mail the agent writes to a Sender.
+_Avoid_: Response, answer, notification
+
+**Conversation**:
+The thread of Inbound Mails and Agent Replies around one Order Draft.
+_Avoid_: Thread, case, ticket
+
+### Orders
+
+**Order Draft**:
+The agent's evolving proposal for one order, built from an Inbound Mail and the Customer's order history.
+_Avoid_: Order, request, proposal
+
+**Draft State**:
+Where an Order Draft stands: Resolving Customer, Collecting Details, Awaiting Confirmation, then one of Confirmed, Declined, Stalled, or Handed to Human.
+_Avoid_: Status, phase, step
+
+**Customer Resolution**:
+Determining which Customer and Location an Inbound Mail refers to.
+_Avoid_: Matching, identification, lookup
+
+**Outbound Request**:
+A request to an external system that results from an Order Draft. It is either Stubbed (recorded only) or Real (actually sent).
+_Avoid_: Call, write, notification
+
+### Learning
+
+**Knowledge Entry**:
+A definition or rule the agent consults when interpreting an Inbound Mail.
+_Avoid_: Document, article, RAG chunk
+
+**Knowledge Proposal**:
+A suggested new or changed Knowledge Entry awaiting a person's approval.
+_Avoid_: Suggestion, draft entry
+
+**Feedback Case**:
+An Inbound Mail that a person marked as wrongly handled, with what the agent did and the correction, stored pseudonymised.
+_Avoid_: Bug, flag, incorrect email
+
+**Benchmark**:
+The full set of Feedback Cases, re-run to score the agent.
+_Avoid_: Eval set, test set

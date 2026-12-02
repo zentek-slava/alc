@@ -1,0 +1,166 @@
+"""The scheduler: the Unclassified-mail sweep and the retention purge."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+from alc.scheduler import (
+    AUDIT_RETENTION,
+    CLAIM_TTL,
+    LOGIN_ATTEMPT_RETENTION,
+    PURGE_EVERY,
+    SWEEP_EVERY,
+    SWEEP_MIN_AGE,
+    Scheduler,
+)
+from tests.fakes import FakeMailStore, FakePublisher, fetched_mail
+
+NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+class FakeMaintenance:
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.fail = False
+
+    async def purge_inbound_mail(self, retention_days: int) -> int:
+        if self.fail:
+            raise ConnectionError("database down")
+        self.calls.append(("purge_inbound_mail", retention_days))
+        return 3
+
+    async def prune_audit_log(self, older_than: timedelta) -> int:
+        self.calls.append(("prune_audit_log", older_than))
+        return 0
+
+    async def prune_component_status(self, older_than: timedelta) -> int:
+        self.calls.append(("prune_component_status", older_than))
+        return 0
+
+    async def prune_login_attempts(self, older_than: timedelta) -> int:
+        self.calls.append(("prune_login_attempts", older_than))
+        return 0
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def make_scheduler(store=None, publisher=None, maintenance=None, clock=None, max_attempts=5):
+    publisher = publisher if publisher is not None else FakePublisher()
+
+    async def get_publisher():
+        return publisher
+
+    return Scheduler(
+        store=store or FakeMailStore(),
+        maintenance=maintenance or FakeMaintenance(),
+        publisher=get_publisher,
+        max_attempts=max_attempts,
+        retention_days=90,
+        clock=clock or Clock(),
+    )
+
+
+async def old_store(*mails):
+    store = FakeMailStore()
+    store.now = lambda: NOW - timedelta(minutes=10)  # rows created 10 minutes ago
+    ids = await store.insert_new(list(mails))
+    store.now = lambda: NOW
+    return store, ids
+
+
+def test_cadence_and_windows_match_the_contract():
+    assert SWEEP_EVERY == 120
+    assert SWEEP_MIN_AGE == timedelta(minutes=2)
+    assert CLAIM_TTL == timedelta(minutes=3)
+    assert PURGE_EVERY == 24 * 3600
+    assert AUDIT_RETENTION == timedelta(days=400)
+    assert LOGIN_ATTEMPT_RETENTION >= timedelta(minutes=15)
+
+
+async def test_sweep_republishes_unclassified_mail_with_attempt_in_the_dedup_id():
+    store, (a, b, c) = await old_store(fetched_mail(1), fetched_mail(2), fetched_mail(3))
+    store.rows[b] = replace(store.rows[b], classify_attempts=2)
+    publisher = FakePublisher()
+
+    assert await make_scheduler(store, publisher).sweep() == 3
+
+    assert sorted(publisher.published) == sorted([(a, f"{a}:0"), (b, f"{b}:2"), (c, f"{c}:0")])
+
+
+async def test_sweep_skips_fresh_claimed_exhausted_and_classified_mail():
+    from alc.domain import Category
+
+    store, (classified, claimed, exhausted, stale_claim) = await old_store(
+        *(fetched_mail(n) for n in range(1, 5))
+    )
+    store.set_category(classified, Category.NOT_RELEVANT)
+    store.claimed_at[claimed] = NOW - timedelta(minutes=1)
+    store.claimed_at[stale_claim] = NOW - timedelta(minutes=4)
+    store.rows[exhausted] = replace(store.rows[exhausted], classify_attempts=5)
+    (fresh,) = await store.insert_new([fetched_mail(9)])  # created just now
+    publisher = FakePublisher()
+
+    await make_scheduler(store, publisher).sweep()
+
+    assert publisher.ids == [stale_claim]
+    assert fresh not in publisher.ids
+
+
+async def test_sweep_stops_at_the_first_publish_failure():
+    store, _ = await old_store(fetched_mail(1), fetched_mail(2))
+    publisher = FakePublisher()
+    publisher.fail = True
+    assert await make_scheduler(store, publisher).sweep() == 0
+
+
+async def test_sweep_without_a_queue_is_skipped():
+    store, _ = await old_store(fetched_mail(1))
+
+    async def no_queue():
+        return None
+
+    scheduler = make_scheduler(store)
+    scheduler._publisher = no_queue
+    assert await scheduler.sweep() == 0
+
+
+async def test_run_due_purges_on_start_then_daily_and_sweeps_every_two_minutes():
+    clock, maintenance = Clock(), FakeMaintenance()
+    store, _ = await old_store(fetched_mail(1))
+    publisher = FakePublisher()
+    scheduler = make_scheduler(store, publisher, maintenance, clock)
+
+    await scheduler.run_due()  # on start: purge and sweep
+    assert ("purge_inbound_mail", 90) in maintenance.calls
+    assert ("prune_audit_log", AUDIT_RETENTION) in maintenance.calls
+    assert ("prune_login_attempts", LOGIN_ATTEMPT_RETENTION) in maintenance.calls
+    assert any(call[0] == "prune_component_status" for call in maintenance.calls)
+    assert len(publisher.published) == 1
+
+    maintenance.calls.clear()
+    clock.t += 60
+    await scheduler.run_due()
+    assert maintenance.calls == [] and len(publisher.published) == 1
+
+    clock.t += 61
+    await scheduler.run_due()
+    assert len(publisher.published) == 2  # second sweep
+    assert maintenance.calls == []
+
+    clock.t += PURGE_EVERY
+    await scheduler.run_due()
+    assert ("purge_inbound_mail", 90) in maintenance.calls
+
+
+async def test_a_failing_job_does_not_stop_the_others():
+    maintenance = FakeMaintenance()
+    maintenance.fail = True
+    store, _ = await old_store(fetched_mail(1))
+    publisher = FakePublisher()
+    await make_scheduler(store, publisher, maintenance).run_due()
+    assert len(publisher.published) == 1

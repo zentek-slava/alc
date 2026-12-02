@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false, "selfRequestsOnly": true}'>
+  <title>{% block title %}ALC{% endblock %} · ALC</title>
+  <link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/components.css">
+  <script src="/static/js/htmx.min.js" defer></script>
+  <script src="/static/js/app.js" defer></script>
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop__field backdrop__field--a"></div>
+    <div class="backdrop__field backdrop__field--b"></div>
+  </div>
+  {% block body %}
+  <div class="shell">
+    <nav class="glass rail" aria-label="Main">
+      <span class="rail__brand">ALC<small>AL-Customer</small></span>
+      <ul class="rail__links">
+        <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") %} aria-current="page"{% endif %}>Inbox</a></li>
+        <li><a class="rail__link" href="/architecture"{% if path.startswith("/architecture") %} aria-current="page"{% endif %}>Architecture</a></li>
+      </ul>
+      {% if user %}
+      <div class="rail__user">
+        <span class="rail__user-name">Signed in as<strong>{{ user }}</strong></span>
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="button button--quiet" type="submit">Sign out</button>
+        </form>
+      </div>
+      {% endif %}
+    </nav>
+    <main class="content" id="main">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+  {% endblock %}
+</body>
+</html>

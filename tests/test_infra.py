@@ -1,0 +1,245 @@
+"""The Helm chart, the dev compose file and the test images keep the security contract.
+
+Renders the chart with `helm template` (skipped when helm is not installed).
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from alc.status import components as c
+
+ROOT = Path(__file__).parents[1]
+CHART = ROOT / "infra/helm/alc"
+KUBE_API = "172.30.0.2/32"
+
+needs_helm = pytest.mark.skipif(shutil.which("helm") is None, reason="helm not installed")
+
+
+def _values() -> dict:
+    return yaml.safe_load((CHART / "values.yaml").read_text())
+
+
+@pytest.fixture(scope="module")
+def manifests() -> list[dict]:
+    if shutil.which("helm") is None:
+        pytest.skip("helm not installed")
+    out = subprocess.run(  # noqa: S603 - fixed arguments
+        [  # noqa: S607
+            "helm",
+            "template",
+            "alc",
+            str(CHART),
+            "--namespace",
+            "alc",
+            "--set-json",
+            f'networkPolicy.kubeApi.cidrs=["{KUBE_API}"]',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
+def _workload(manifests, component: str) -> dict:
+    kinds = ("Deployment", "Job")
+    (doc,) = [
+        d
+        for d in manifests
+        if d["kind"] in kinds
+        and d["metadata"]["labels"].get("app.kubernetes.io/component") == component
+    ]
+    return doc["spec"]["template"]["spec"]
+
+
+def _container(manifests, component: str) -> dict:
+    return _workload(manifests, component)["containers"][0]
+
+
+def _secret_refs(container: dict) -> dict[str, bool]:
+    return {
+        e["name"]: bool(e["valueFrom"]["secretKeyRef"].get("optional", False))
+        for e in container.get("env", [])
+        if "secretKeyRef" in e.get("valueFrom", {})
+    }
+
+
+# --- images (item: dev and test images match the cluster) -------------------
+
+
+def test_dev_compose_and_integration_tests_use_exactly_the_cluster_images():
+    pg = _values()["postgres"]["image"]
+    nats = yaml.safe_load((ROOT / "infra/terraform/platform/values/nats.yaml").read_text())
+    nats_image = f"{nats['container']['image']['repository']}:{nats['container']['image']['tag']}"
+    pg_image = f"{pg['repository']}:{pg['tag']}"
+
+    compose = yaml.safe_load((ROOT / "docker-compose.dev.yml").read_text())
+    assert compose["services"]["postgres"]["image"] == pg_image
+    assert compose["services"]["nats"]["image"] == nats_image
+
+    from tests.integration.conftest import NATS_IMAGE, POSTGRES_IMAGE
+
+    assert (POSTGRES_IMAGE, NATS_IMAGE) == (pg_image, nats_image)
+
+
+# --- secrets: each component gets only its own keys ---------------------------
+
+EXPECTED_SECRETS = {
+    "web": {"POSTGRES_PASSWORD": False, "SESSION_SECRET": False},
+    "poller": {
+        "POSTGRES_PASSWORD": False,
+        "GRAPH_MAILBOX": True,
+        "GRAPH_TENANT_ID": True,
+        "GRAPH_CLIENT_ID": True,
+        "GRAPH_CLIENT_SECRET": True,
+    },
+    "worker": {
+        "POSTGRES_PASSWORD": False,
+        "OPENAI_API_KEY": True,
+        "OPENAI_ORG": True,
+        "OPENAI_PROJECT": True,
+        "OPENAI_MODEL": True,
+        "OPENAI_BASE_URL": True,
+    },
+    "scheduler": {"POSTGRES_PASSWORD": False},
+    "migrate": {"POSTGRES_PASSWORD": False, "ADMIN_USERNAME": False, "ADMIN_PASSWORD": False},
+}
+
+
+@needs_helm
+@pytest.mark.parametrize("component", sorted(EXPECTED_SECRETS))
+def test_each_component_reads_only_its_own_secret_keys(manifests, component):
+    container = _container(manifests, component)
+    assert "envFrom" not in container  # never the whole alc-secrets
+    assert _secret_refs(container) == EXPECTED_SECRETS[component]
+
+
+# --- liveness: a hung main loop is restarted ---------------------------------
+
+
+@needs_helm
+@pytest.mark.parametrize("component", ["poller", "worker", "scheduler"])
+def test_background_services_have_an_exec_liveness_probe_on_the_main_loop_file(
+    manifests, component
+):
+    container = _container(manifests, component)
+    command = container["livenessProbe"]["exec"]["command"]
+    assert command[:3] == ["python", "-m", "alc.liveness"]
+    assert 60 <= int(command[3]) <= 600
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env["LIVENESS_FILE"].startswith("/tmp/")
+    mounts = {m["mountPath"] for m in container["volumeMounts"]}
+    assert "/tmp" in mounts
+
+
+# --- web: proxy headers, the same as the image's default command -------------
+
+
+@needs_helm
+def test_web_command_matches_the_dockerfile_cmd(manifests):
+    command = _container(manifests, "web")["command"]
+    cmd = re.search(r"^CMD (\[.*\])$", (ROOT / "Dockerfile").read_text(), re.M)[1]
+    assert command == yaml.safe_load(cmd)
+    assert "--proxy-headers" in command
+
+
+# --- network policy -----------------------------------------------------------
+
+
+def _policies(manifests) -> list[dict]:
+    return [d for d in manifests if d["kind"] == "NetworkPolicy"]
+
+
+def _selects(policy: dict, component: str) -> bool:
+    sel = policy["spec"]["podSelector"]
+    if not sel:
+        return True
+    if sel.get("matchLabels", {}).get("app.kubernetes.io/component") == component:
+        return True
+    return any(
+        e["key"] == "app.kubernetes.io/component" and component in e["values"]
+        for e in sel.get("matchExpressions", [])
+    )
+
+
+def _egress(manifests, component: str) -> list[dict]:
+    return [
+        rule
+        for p in _policies(manifests)
+        if _selects(p, component) and "Egress" in p["spec"]["policyTypes"]
+        for rule in p["spec"].get("egress", [])
+    ]
+
+
+def _allows_port(rule: dict, port: int) -> bool:
+    return any(p.get("port") == port for p in rule.get("ports", []))
+
+
+@needs_helm
+@pytest.mark.parametrize("component", ["web", "scheduler", "migrate"])
+def test_only_poller_and_worker_reach_external_https(manifests, component):
+    assert not [r for r in _egress(manifests, component) if _allows_port(r, 443)]
+
+
+@needs_helm
+@pytest.mark.parametrize("component", ["poller", "worker"])
+def test_external_https_excludes_the_cluster_networks(manifests, component):
+    values = _values()["networkPolicy"]
+    (rule,) = [r for r in _egress(manifests, component) if _allows_port(r, 443)]
+    assert [p["port"] for p in rule["ports"]] == [443]
+    ((peer),) = rule["to"]
+    assert peer["ipBlock"]["cidr"] == "0.0.0.0/0"
+    assert set(peer["ipBlock"]["except"]) == {values["podCIDR"], values["serviceCIDR"]}
+    assert (values["podCIDR"], values["serviceCIDR"]) == ("10.42.0.0/16", "10.43.0.0/16")
+
+
+@needs_helm
+def test_every_egress_rule_names_a_destination(manifests):
+    for component in ("web", "poller", "worker", "scheduler", "migrate"):
+        for rule in _egress(manifests, component):
+            assert rule.get("to"), (component, rule)
+
+
+@needs_helm
+def test_web_reaches_only_the_kubernetes_api_server_besides_database_and_queue(manifests):
+    api = [r for r in _egress(manifests, "web") if _allows_port(r, 6443)]
+    ((rule),) = api
+    assert rule["to"] == [{"ipBlock": {"cidr": KUBE_API}}]
+
+
+@needs_helm
+def test_without_a_known_api_address_web_gets_no_api_egress():
+    out = subprocess.run(  # noqa: S603
+        ["helm", "template", "alc", str(CHART), "--namespace", "alc"],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    docs = [d for d in yaml.safe_load_all(out) if d]
+    assert not [r for r in _egress(docs, "web") if _allows_port(r, 6443)]
+
+
+# --- RBAC ---------------------------------------------------------------------
+
+
+@needs_helm
+def test_web_may_only_get_the_four_named_deployments(manifests):
+    (role,) = [d for d in manifests if d["kind"] == "Role"]
+    (rule,) = role["rules"]
+    assert rule["verbs"] == ["get"]
+    assert rule["resources"] == ["deployments"]
+    assert set(rule["resourceNames"]) == set(c.DEPLOYMENTS.values())
+
+
+def test_web_code_only_reads_named_deployments():
+    """What the Role allows is all alc.status.k8s needs: GET .../deployments/{name}."""
+    source = (ROOT / "src/alc/status/k8s.py").read_text()
+    assert re.findall(r"client\.(\w+)\(", source) == ["get"]
+    assert '/deployments/{deployment}"' in source

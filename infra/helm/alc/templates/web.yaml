@@ -1,0 +1,74 @@
+{{- if .Values.components.app }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "alc.selectorLabels" (list . "web") | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: alc-web
+                port:
+                  name: http
+---
+# No replicas in the Deployment: this HPA owns the count (CPU-based, 2..5).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: alc-web
+  minReplicas: {{ .Values.web.minReplicas }}
+  maxReplicas: {{ .Values.web.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.web.targetCPUUtilizationPercentage }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: alc-web
+  labels:
+    {{- include "alc.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "alc.selectorLabels" (list . "web") | nindent 6 }}
+{{- end }}

@@ -1,0 +1,7 @@
+{# Response of GET /architecture/diagram: the nodes (main swap), the summary (out of band)
+   and, only when the layout key changed, the edge layer (out of band). #}
+{% with oob = True %}
+{% include "_graph_nodes.html" %}
+{% include "_graph_summary.html" %}
+{% if send_edges %}{% include "_graph_edges.html" %}{% endif %}
+{% endwith %}

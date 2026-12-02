@@ -1,0 +1,36 @@
+# Developer convenience only: PostgreSQL and NATS JetStream for local runs.
+# The real deployment is Kubernetes (infra/). Local-only throwaway credentials.
+#
+#   docker compose -f docker-compose.dev.yml up -d
+#   export DATABASE_URL=postgresql+asyncpg://alc:alc@localhost:5432/alc NATS_URL=nats://localhost:4222
+#   uv run python -m alc.migrate
+#
+# Images are pinned to exactly the tags the cluster runs: postgres.image in
+# infra/helm/alc/values.yaml and container.image in infra/terraform/platform/values/nats.yaml.
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg17
+    environment:
+      POSTGRES_USER: alc
+      POSTGRES_PASSWORD: alc
+      POSTGRES_DB: alc
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - alc-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U alc -d alc"]
+      interval: 5s
+      retries: 10
+
+  nats:
+    image: nats:2.15.3-alpine
+    command: ["-js", "-sd", "/data"]
+    ports:
+      - "127.0.0.1:4222:4222"
+    volumes:
+      - alc-nats:/data
+
+volumes:
+  alc-pg:
+  alc-nats:

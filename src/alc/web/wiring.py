@@ -1,0 +1,67 @@
+"""Builds the production WebServices (PostgreSQL, NATS, Kubernetes) for the web app."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from alc.config import Settings
+from alc.db.repositories import (
+    SqlAuditLog,
+    SqlLoginThrottle,
+    SqlMailStore,
+    SqlStatusStore,
+    SqlUserStore,
+    ping,
+)
+from alc.db.session import make_engine, make_sessionmaker
+from alc.runtime import instance_name, run_heartbeat
+from alc.status import components as c
+from alc.status.collect import PROBE_TIMEOUT, LazyQueue, StatusCollector
+from alc.status.k8s import KubernetesReplicas
+from alc.web.services import WebServices
+
+
+@asynccontextmanager
+async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
+    engine = make_engine(settings.database_url)
+    sessions = make_sessionmaker(engine)
+    status = SqlStatusStore(sessions)
+    queue = LazyQueue(settings.nats_url)
+    replicas = KubernetesReplicas(namespace=settings.k8s_namespace)
+    mails = SqlMailStore(sessions)
+    collector = StatusCollector(
+        status=status,
+        queue=queue,
+        replicas=replicas,
+        poll_interval_seconds=settings.poll_interval_seconds,
+        unclassifiable=lambda: mails.count_exhausted(settings.classify_max_attempts),
+    )
+
+    async def readiness() -> dict[str, bool]:
+        try:
+            async with asyncio.timeout(PROBE_TIMEOUT):
+                await ping(sessions)
+            database = True
+        except Exception:
+            database = False
+        return {"database": database, "queue": await queue.get() is not None}
+
+    stop = asyncio.Event()
+    heartbeat = asyncio.create_task(run_heartbeat(status, c.WEB, instance_name(), stop))
+    try:
+        yield WebServices(
+            mails=mails,
+            users=SqlUserStore(sessions),
+            audit=SqlAuditLog(sessions),
+            throttle=SqlLoginThrottle(sessions),
+            components=collector.collect,
+            readiness=readiness,
+        )
+    finally:
+        stop.set()
+        await heartbeat
+        await queue.close()
+        await replicas.aclose()
+        await engine.dispose()
