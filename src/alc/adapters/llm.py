@@ -33,7 +33,7 @@ from alc.domain.orders import (
     plausible_requested_date,
     resolve_german_date,
 )
-from alc.llm_usage import Purpose, usage_numbers
+from alc.llm_usage import MAX_COMPLETION_TOKENS, Purpose, completion_caps, usage_numbers
 
 MAX_BODY_CHARS = 12_000
 # Worst-case time of one classify call is LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES);
@@ -158,15 +158,18 @@ async def metered(meter, purpose: Purpose, model: str, call, record_error=None):
 
 
 class OpenAIClassifier:
-    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
+    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None, caps=None) -> None:
         self._client = client
         self._model = model
         self._meter = meter  # alc.llm_usage.LlmMeter, or None (not recorded)
+        # Output cap per purpose (alc.llm_usage.MAX_COMPLETION_TOKENS): bounds each call.
+        self._caps = dict(caps or MAX_COMPLETION_TOKENS)
 
     @classmethod
     def from_settings(cls, settings, meter=None) -> OpenAIClassifier:
+        caps = completion_caps(settings.llm_max_completion_tokens_json)
         if not settings.openai_configured:
-            return cls(client=None, model=settings.openai_model, meter=meter)
+            return cls(client=None, model=settings.openai_model, meter=meter, caps=caps)
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             organization=settings.openai_org or None,
@@ -175,7 +178,7 @@ class OpenAIClassifier:
             timeout=float(LLM_TIMEOUT_SECONDS),
             max_retries=LLM_MAX_RETRIES,
         )
-        return cls(client=client, model=settings.openai_model, meter=meter)
+        return cls(client=client, model=settings.openai_model, meter=meter, caps=caps)
 
     @property
     def configured(self) -> bool:
@@ -198,6 +201,7 @@ class OpenAIClassifier:
                         {"role": "user", "content": render_mail(subject, body_text)},
                     ],
                     response_format=_CategoryOutput,
+                    max_completion_tokens=self._caps[Purpose.CLASSIFICATION],
                 ),
             )
         except _PER_MAIL_ERRORS as exc:
@@ -271,15 +275,21 @@ class OpenAIAgentModel:
     Sender's address or name.
     """
 
-    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
+    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None, caps=None) -> None:
         self._client = client
         self._model = model
         self._meter = meter
+        self._caps = dict(caps or MAX_COMPLETION_TOKENS)
 
     @classmethod
     def from_settings(cls, settings, meter=None) -> OpenAIAgentModel:
         classifier = OpenAIClassifier.from_settings(settings)
-        return cls(client=classifier._client, model=settings.openai_model, meter=meter)
+        return cls(
+            client=classifier._client,
+            model=settings.openai_model,
+            meter=meter,
+            caps=classifier._caps,
+        )
 
     @property
     def configured(self) -> bool:
@@ -300,6 +310,7 @@ class OpenAIAgentModel:
                         {"role": "user", "content": user},
                     ],
                     response_format=response_format,
+                    max_completion_tokens=self._caps[purpose],
                 ),
             )
         except _PER_MAIL_ERRORS as exc:

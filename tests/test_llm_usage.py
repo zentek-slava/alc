@@ -215,7 +215,25 @@ def test_valid_limits(text, value):
     assert validate_limit(text) == Decimal(value)
 
 
-@pytest.mark.parametrize("text", ["0", "-1", "1000.01", "abc", "", "NaN", "Infinity"])
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("2.345", "2.35"),  # half up, not to even
+        ("2.335", "2.34"),
+        ("0.014", "0.01"),
+        ("0.015", "0.02"),
+        ("999.995", "1000.00"),
+        ("4.999", "5.00"),
+    ],
+)
+def test_limits_are_rounded_half_up_to_cents(text, value):
+    assert str(validate_limit(text)) == value
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["0", "-1", "1000.01", "1000.001", "0.009", "0.005", "0.00", "abc", "", "NaN", "Infinity"],
+)
 def test_invalid_limits(text):
     with pytest.raises(ValueError):
         validate_limit(text)
@@ -321,10 +339,18 @@ async def test_warning_from_80_percent():
     assert state.warning and not state.reached
 
 
-async def test_an_invalid_stored_limit_falls_back_to_the_default():
-    m, _, _ = meter(settings=FakeSettings(**{LIMIT_KEY: "-3", TOKEN_CAP_KEY: "x"}))
+@pytest.mark.parametrize(
+    ("limit", "cap"), [("-3", "x"), ("0.00", "0"), ("0", "999"), ("1e9", "1e9"), ("", "")]
+)
+async def test_an_unreadable_stored_limit_fails_closed(limit, cap):
+    """Review 10c: never back to the (higher) default."""
+    from alc.llm_usage import SAFE_LIMIT_USD, SAFE_TOKEN_CAP
+
+    m, _, _ = meter(settings=FakeSettings(**{LIMIT_KEY: limit, TOKEN_CAP_KEY: cap}))
     budget = await m.budget()
-    assert budget.limit_usd == DEFAULT_LIMIT_USD and budget.token_cap == DEFAULT_TOKEN_CAP
+    assert budget.limit_usd == SAFE_LIMIT_USD == Decimal("0.50")
+    assert budget.token_cap == SAFE_TOKEN_CAP
+    assert SAFE_LIMIT_USD < DEFAULT_LIMIT_USD and SAFE_TOKEN_CAP < DEFAULT_TOKEN_CAP
 
 
 async def test_the_guard_fails_open_when_the_database_is_down():
@@ -429,3 +455,99 @@ async def test_a_timed_out_call_leaves_an_error_row_and_times_out():
             await metered(m, Purpose.EMBEDDING, "text-embedding-3-small", slow)
     (row,) = usage.rows
     assert row["outcome"] == "error"
+
+
+# --- review 10a: every chat call is bounded -------------------------------------------------
+
+
+def test_completion_caps_have_defaults_and_valid_overrides_only():
+    from alc.llm_usage import MAX_COMPLETION_TOKENS, completion_caps
+
+    assert completion_caps() == MAX_COMPLETION_TOKENS
+    assert set(MAX_COMPLETION_TOKENS) == set(Purpose) - {Purpose.EMBEDDING}
+    caps = completion_caps(
+        '{"extraction": 6000, "classification": 10, "reply_interpretation": true,'
+        ' "nonsense": 5, "resolution_tiebreak": "900"}'
+    )
+    assert caps[Purpose.EXTRACTION] == 6000
+    assert caps[Purpose.CLASSIFICATION] == MAX_COMPLETION_TOKENS[Purpose.CLASSIFICATION]
+    assert caps[Purpose.REPLY_INTERPRETATION] == MAX_COMPLETION_TOKENS[Purpose.REPLY_INTERPRETATION]
+    assert caps[Purpose.RESOLUTION_TIEBREAK] == MAX_COMPLETION_TOKENS[Purpose.RESOLUTION_TIEBREAK]
+    for broken in ("{", "[1]", "null"):
+        assert completion_caps(broken) == MAX_COMPLETION_TOKENS  # never fails start-up
+
+
+async def test_every_chat_call_carries_its_output_cap():
+    import json
+
+    import httpx2
+    from openai import AsyncOpenAI
+
+    from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier
+    from alc.llm_usage import completion_caps
+    from tests.fakes import BASE_TIME
+
+    sent: list[dict] = []
+    answers = {
+        "classify": {"category": "New Order Request", "confidence": 0.9, "reason": "r"},
+        "extract": {
+            **{k: None for k in ("company", "street", "postcode", "city", "site_name")},
+            **{k: None for k in ("action", "container", "waste_type", "quantity", "notes")},
+            "order_numbers": [],
+            "requested_date_text": None,
+            "requested_date": None,
+        },
+        "choose": {"choice": 0},
+        "reply": {"intent": "unclear"},
+    }
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        schema = json.dumps(body["response_format"])
+        key = next(
+            k
+            for k, marker in (
+                ("classify", "category"),
+                ("extract", "order_numbers"),
+                ("reply", "intent"),
+                ("choose", ""),
+            )
+            if marker in schema
+        )
+        content = json.dumps(answers[key])
+        return httpx2.Response(
+            200,
+            json={
+                "id": "c",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-5.4",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": content, "refusal": None},
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    client = AsyncOpenAI(
+        api_key="sk-test-not-real",
+        base_url="https://llm.example.test/v1",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        max_retries=0,
+    )
+    caps = completion_caps('{"extraction": 3000}')
+    classifier = OpenAIClassifier(client=client, model="gpt-5.4", caps=caps)
+    model = OpenAIAgentModel(client=client, model="gpt-5.4", caps=caps)
+    await classifier.classify("s", "b")
+    await model.extract("s", "b", BASE_TIME)
+    await model.classify_reply("s", "b")
+    assert [b["max_completion_tokens"] for b in sent] == [
+        caps[Purpose.CLASSIFICATION],
+        3000,
+        caps[Purpose.REPLY_INTERPRETATION],
+    ]
