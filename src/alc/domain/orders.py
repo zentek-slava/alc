@@ -207,7 +207,7 @@ class Hints:
 
     @property
     def cited_orders(self) -> list[str]:
-        return [n for n in self.order_numbers if ORDER_NUMBER.match(n)][:3]
+        return [n.upper() for n in self.order_numbers if ORDER_NUMBER.match(n)][:3]
 
 
 def merge_hints(old: Hints, new: Hints) -> Hints:
@@ -329,7 +329,9 @@ def choose_service_point(entries: Sequence[DirectoryEntry], hints: Hints) -> Dir
     if not entries:
         return None
     cited = [
-        e for e in entries if e.last_order_number and e.last_order_number in hints.cited_orders
+        e
+        for e in entries
+        if e.last_order_number and e.last_order_number.upper() in hints.cited_orders
     ]
     if len(cited) == 1:
         return cited[0]

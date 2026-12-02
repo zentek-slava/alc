@@ -322,3 +322,12 @@ def test_zentek_connect_payload_refers_to_the_same_order():
     assert payload["serviceLocationNumber"] == "900001"
     assert payload["requestedDate"] == "2026-12-08"
     assert payload["externalReference"] == "ALC-7F3K9Q"
+
+
+def test_order_numbers_match_regardless_of_case():
+    # The order history writes "En" + 8 digits; Senders write "EN".
+    hints = Hints(order_numbers=["en26000009", "EN26000010"])
+    assert hints.cited_orders == ["EN26000009", "EN26000010"]
+    entries = [entry("900001", last_order_number="En26000009"), entry("900002")]
+    entries[1] = entry("900002", last_order_number="En26000077")
+    assert choose_service_point(entries, hints).service_point == "900001"

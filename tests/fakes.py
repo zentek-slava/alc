@@ -449,12 +449,8 @@ class FakeConversationStore:
 
     async def sender_address(self, conversation_id):
         mails = sorted(
-            (
-                m
-                for m in self.mails.rows.values()
-                if m.conversation_id == conversation_id and not m.simulated
-            ),
-            key=lambda m: m.received_at,
+            (m for m in self.mails.rows.values() if m.conversation_id == conversation_id),
+            key=lambda m: (m.simulated, m.received_at),
         )
         return mails[0].sender_address if mails else None
 

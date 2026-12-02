@@ -284,3 +284,14 @@ async def test_zentek_connect_refuses_anything_but_an_order_number():
 def test_zentek_connect_adapter_exposes_get_only():
     source = (ROOT / "src/alc/adapters/zentek_connect.py").read_text()
     assert [m for m in re.findall(r"_http\.(\w+)\(", source) if m != "aclose"] == ["get"]
+
+
+async def test_zentek_connect_takes_the_order_history_spelling_as_is():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(404)
+
+    assert await zc(handler).has_order("En26000009") is False
+    assert str(seen[0].url).endswith("/order-by-mynature-number/En26000009")

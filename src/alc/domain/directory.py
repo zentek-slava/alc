@@ -59,7 +59,8 @@ _DATE_FIELDS = {"order_date", "requested_date", "performed_date"}
 _INT_FIELDS = {"planned_quantity", "actual_quantity"}
 MAX_TEXT = 300
 
-ORDER_NUMBER = re.compile(r"^EN\d{8}$")
+# Order history writes order numbers as "En" + 8 digits; Senders and models write "EN".
+ORDER_NUMBER = re.compile(r"^EN\d{8}$", re.IGNORECASE)
 PATTERN = re.compile(r"^EN\d{0,8}%?$")
 ROW_CAP = 400  # the order-history service returns at most this many rows per call
 FULL_PATTERN_LENGTH = 10  # "EN" + 8 digits

@@ -120,6 +120,15 @@ class SentReplyRow:
     thread_token: str
 
 
+def _sender_query(conversation_id: uuid.UUID):
+    return (
+        select(InboundMailRow.sender_address)
+        .where(InboundMailRow.conversation_id == conversation_id)
+        .order_by(InboundMailRow.simulated, InboundMailRow.received_at, InboundMailRow.created_at)
+        .limit(1)
+    )
+
+
 class SqlConversationStore:
     def __init__(self, sessions: async_sessionmaker) -> None:
         self._sessions = sessions
@@ -222,17 +231,10 @@ class SqlConversationStore:
             return _draft(row)
 
     async def sender_address(self, conversation_id: uuid.UUID) -> str | None:
-        """The Sender: the address of the Conversation's first (real) Inbound Mail."""
+        """The Sender: the address of the Conversation's first real Inbound Mail (of its
+        first simulated one only when it has no real one)."""
         async with self._sessions() as s:
-            return await s.scalar(
-                select(InboundMailRow.sender_address)
-                .where(
-                    InboundMailRow.conversation_id == conversation_id,
-                    InboundMailRow.simulated.is_(False),
-                )
-                .order_by(InboundMailRow.received_at, InboundMailRow.created_at)
-                .limit(1)
-            )
+            return await s.scalar(_sender_query(conversation_id))
 
     async def update_draft(
         self,
@@ -559,15 +561,7 @@ class SqlConversationStore:
             conversation = await s.get(ConversationRow, conversation_id)
             if conversation is None:
                 return None
-            sender = await s.scalar(
-                select(InboundMailRow.sender_address)
-                .where(
-                    InboundMailRow.conversation_id == conversation_id,
-                    InboundMailRow.simulated.is_(False),
-                )
-                .order_by(InboundMailRow.received_at)
-                .limit(1)
-            )
+            sender = await s.scalar(_sender_query(conversation_id))
             mail_id = uuid.uuid4()
             s.add(
                 InboundMailRow(
