@@ -177,7 +177,7 @@ async def test_vague_mail_uses_the_most_recent_service_point_and_asks_for_the_da
         entry("900001", last_order_date=date(2026, 11, 20)),
         entry("900002", container="Container 10 m³", last_order_date=date(2026, 10, 1)),
     )
-    vague = Hints(company="Beispiel Bau")
+    vague = Hints(company="Beispiel Bau", postcode="12345")  # no details at all
     conversation, _, _ = await h.request(vague)
 
     draft = await h.store.draft(conversation.id)
@@ -299,7 +299,7 @@ async def test_unclear_answer_asks_once_more_then_a_person(h):
 
 async def test_details_rounds_are_bounded(h):
     await h.known(entry("900001"))
-    conversation, _, _ = await h.request(Hints(company="Beispiel Bau GmbH"))
+    conversation, _, _ = await h.request(Hints(company="Beispiel Bau GmbH", postcode="12345"))
     for _ in range(3):
         await h.reply(conversation, hints=Hints())
     assert await h.state(conversation) == DraftState.HANDED_TO_HUMAN

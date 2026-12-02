@@ -3,6 +3,8 @@ the adaptive prefix scan and ranking search candidates. All data is invented."""
 
 from datetime import date
 
+import pytest
+
 from alc.domain.directory import (
     FULL_PATTERN_LENGTH,
     ROW_CAP,
@@ -257,3 +259,79 @@ def test_rows_without_customer_or_location_are_skipped_at_import():
         minimise_row(raw_row(LEISTUNGSORT_NR="900004", KUNDE_NR="  ", LOCATION_ID="")),
     ]
     assert [e.service_point for e in entries_from_rows(rows)] == ["900001"]
+
+
+# --- Customer Resolution needs two agreeing fields, and a distinctive name (S3) ----------
+
+
+@pytest.mark.parametrize(
+    "query, name, low, high",
+    [
+        ("Beispiel Bau GmbH", "Beispiel Bau GmbH", 1.0, 1.0),
+        ("Beispiel Bau", "Beispiel Bau GmbH & Co. KG", 1.0, 1.0),
+        ("Müller Bau", "Mueller Bau GmbH", 1.0, 1.0),
+        ("Müllerbau", "Müller Bau GmbH", 1.0, 1.0),
+        ("Schmitt GmbH", "Schmidt GmbH", 0.8, 1.0),  # a typo still agrees
+        ("Schmidt GmbH", "Autohaus Schmidt GmbH", 0.0, 0.6),  # only part of the name
+        ("Recycling", "Muster Recycling AG", 0.0, 0.0),  # a generic word says nothing
+        ("Entsorgung GmbH", "Entsorgung Beispiel GmbH", 0.0, 0.0),
+        ("Beispiel", "Völlig Anders KG", 0.0, 0.0),
+    ],
+)
+def test_company_agreement_uses_distinctive_words_only(query, name, low, high):
+    from alc.domain.directory import company_agreement
+
+    assert low <= company_agreement(query, name) <= high
+
+
+def test_company_agreement_takes_the_best_name_and_none_without_a_query():
+    from alc.domain.directory import company_agreement
+
+    assert company_agreement("Lager Nord", "Beispiel Bau GmbH", None, "Lager Nord") == 1.0
+    assert company_agreement(None, "Beispiel Bau GmbH") is None
+    assert company_agreement("", "Beispiel Bau GmbH") is None
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [
+        {"company": 1.0},  # company alone
+        {"street": 1.0},  # a street alone: whoever lives there
+        {"postcode": 1.0, "city": 1.0},  # a town is not an address
+        {"company": 0.5, "street": 1.0, "postcode": 1.0, "city": 1.0},  # name contradicts
+        {"company": 1.0, "city": 1.0, "postcode": 0.0},  # postcode contradicts
+    ],
+)
+def test_one_field_or_a_contradiction_never_resolves(scores):
+    decision = decide_resolution(rank_candidates([scored("900001", **scores)]))
+    assert decision.resolved is None
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [
+        {"company": 1.0, "postcode": 1.0},
+        {"company": 0.9, "street": 0.85},
+        {"company": 1.0, "city": 1.0},
+        {"street": 1.0, "postcode": 1.0},
+    ],
+)
+def test_two_independent_agreeing_fields_resolve(scores):
+    decision = decide_resolution(rank_candidates([scored("900001", **scores)]))
+    assert decision.resolved is not None
+
+
+def test_a_company_only_candidate_goes_to_the_tie_break():
+    decision = decide_resolution(rank_candidates([scored("900001", company=1.0)]))
+    assert [c.customer_number for c in decision.needs_tie_break] == ["1000001"]
+
+
+def test_near_duplicates_are_told_apart_by_the_postcode():
+    candidates = rank_candidates(
+        [
+            scored("900001", company=1.0, postcode=1.0),
+            scored("900002", customer="2", location="2", company=1.0, postcode=0.0),
+        ]
+    )
+    decision = decide_resolution(candidates)
+    assert decision.resolved is not None and decision.resolved.customer_number == "1000001"

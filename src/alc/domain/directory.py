@@ -13,6 +13,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import date, datetime
+from difflib import SequenceMatcher
 
 # --- order rows -----------------------------------------------------------------
 
@@ -389,17 +390,83 @@ def next_cursor_after_failure(
 
 MAX_CANDIDATES = 8
 WEIGHTS = {"company": 0.5, "street": 0.25, "postcode": 0.15, "city": 0.1}
-# A candidate resolves deterministically when it alone scores at least this, with a
-# strong company or street match (a postcode alone never resolves).
-RESOLVE_THRESHOLD = 0.8
-STRONG_FIELD = 0.6
+# A field agrees at or above this similarity; a given field below CONTRADICTS says the
+# candidate is a different place (a postcode agrees only when equal).
+AGREES = {"company": 0.8, "street": 0.8, "postcode": 1.0, "city": 0.8}
+CONTRADICTS = {"company": 0.6, "street": 0.5, "postcode": 1.0, "city": 0.5}
 # Weaker candidates still go to the tie-break; below this they are not shown at all.
 MIN_CANDIDATE_SCORE = 0.35
+
+# Words that say what kind of business or legal form a company is, not which one it is.
+# A company name is compared on its other words only, so "Recycling" or "Bau GmbH"
+# agrees with nothing. Compared after folding umlauts (ä -> ae, ß -> ss).
+GENERIC_COMPANY_WORDS = frozenset(
+    """
+    gmbh mbh ag kg ohg ug gbr ek e k co kgaa se ltd inc haftungsbeschraenkt eg ev
+    gesellschaft und der die das fuer von am an im in zu
+    recycling entsorgung entsorgungs entsorger bau bauunternehmen bauunternehmung
+    baugesellschaft service services dienst dienste dienstleistung dienstleistungen
+    handel handels logistik transport transporte spedition holding gruppe group
+    international deutschland betrieb betriebe industrie technik systeme umwelt
+    umweltservice containerdienst container abfall abfallwirtschaft rohstoffe
+    stadt gemeinde baustelle lager filiale niederlassung standort zentrale hauptsitz
+    """.split()
+)
+_FOLD = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+_NON_WORD = re.compile(r"[^0-9a-z]+")
+
+
+def _distinctive_words(name: str) -> list[str]:
+    words = _NON_WORD.sub(" ", name.casefold().translate(_FOLD)).split()
+    return [w for w in words if w not in GENERIC_COMPANY_WORDS and len(w) > 1]
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Equal, a typo apart ("schmitt"/"schmidt"), or one is the other plus a generic word
+    ("muellerbau"/"mueller")."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.85:
+        return True
+    short, long_ = sorted((a, b), key=len)
+    return (
+        len(short) >= 4
+        and long_.startswith(short)
+        and long_[len(short) :] in (GENERIC_COMPANY_WORDS)
+    )
+
+
+def _coverage(words: list[str], others: list[str]) -> float:
+    if not words:
+        return 0.0
+    return sum(any(_same_word(w, o) for o in others) for w in words) / len(words)
+
+
+def company_agreement(query: str | None, *names: str | None) -> float | None:
+    """How well a company name from a mail agrees with the best of `names`, on their
+    distinctive words: 1.0 when each side's words are all found in the other, lower
+    when either has words the other lacks ("Schmidt" against "Autohaus Schmidt": 0.5),
+    0.0 when the query has no distinctive word at all ("Recycling"). None when there
+    is no query."""
+    if not query or not query.strip():
+        return None
+    wanted = _distinctive_words(query)
+    if not wanted:
+        return 0.0
+    best = 0.0
+    for name in names:
+        have = _distinctive_words(name or "")
+        if have:
+            best = max(best, min(_coverage(wanted, have), _coverage(have, wanted)))
+    return best
 
 
 @dataclass(frozen=True, slots=True)
 class ScoredEntry:
-    """A directory entry with its similarity per search field (None: field not given)."""
+    """A directory entry with its similarity per search field (None: field not given).
+
+    `company` is the distinctive-word agreement (company_agreement), the others are
+    trigram similarities (street, city) or equality (postcode)."""
 
     entry: DirectoryEntry
     company: float | None = None
@@ -415,9 +482,27 @@ class ScoredEntry:
         total = sum(WEIGHTS[k] for k in given)
         return sum(WEIGHTS[k] * v for k, v in given.items()) / total
 
+    def _agrees(self, name: str) -> bool:
+        value = getattr(self, name)
+        return value is not None and value >= AGREES[name]
+
+    @property
+    def contradicted(self) -> bool:
+        """A field the mail gives that does not fit this entry."""
+        return any(
+            getattr(self, k) is not None and getattr(self, k) < CONTRADICTS[k] for k in WEIGHTS
+        )
+
     @property
     def strong(self) -> bool:
-        return max(self.company or 0.0, self.street or 0.0) >= STRONG_FIELD
+        """Decisive on its own: two independent fields agree (the company and one part
+        of the address, or street and postcode) and no given field contradicts."""
+        if self.contradicted:
+            return False
+        address = self._agrees("street") or self._agrees("postcode") or self._agrees("city")
+        return (self._agrees("company") and address) or (
+            self._agrees("street") and self._agrees("postcode")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,10 +581,12 @@ class ResolutionDecision:
 def decide_resolution(candidates: Sequence[Candidate]) -> ResolutionDecision:
     """The deterministic rule of Customer Resolution (ADR-0003).
 
-    Exactly one strong candidate at or above RESOLVE_THRESHOLD resolves. Otherwise the
-    plausible candidates go to the tie-break, which may only choose one of them.
+    Exactly one strong candidate resolves: two independent fields of the mail agree with
+    it (ScoredEntry.strong) and none contradicts. A single field, however well it
+    matches, never resolves. Otherwise the plausible candidates go to the tie-break,
+    which may only choose one of them, or the Sender is asked.
     """
-    above = [c for c in candidates if c.score >= RESOLVE_THRESHOLD and c.strong]
+    above = [c for c in candidates if c.strong]
     if len(above) == 1:
         return ResolutionDecision(resolved=above[0])
     plausible = tuple(c for c in candidates if c.score >= MIN_CANDIDATE_SCORE)

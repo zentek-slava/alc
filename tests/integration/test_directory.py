@@ -101,6 +101,81 @@ async def test_search_ranks_by_company_and_address_and_groups_service_points(ses
     assert await directory.search() == []
 
 
+def place(sp, customer, location, name, street, postcode, city, **kw):
+    return raw_row(
+        LEISTUNGSORT_NR=sp,
+        KUNDE_NR=customer,
+        LOCATION_ID=location,
+        CUSTOMER_NAME=name,
+        STANDORT_NAME=kw.pop("site", "Hof"),
+        STANDORT_STRASSE=street,
+        STANDORT_POSTLEITZAHL=postcode,
+        STANDORT_ORT=city,
+        **kw,
+    )
+
+
+async def _resolve(directory, **query):
+    from alc.domain.directory import decide_resolution
+
+    candidates = await directory.search(**query)
+    return candidates, decide_resolution(candidates)
+
+
+async def test_resolution_needs_two_agreeing_fields_and_a_distinctive_name(sessions):
+    """S3, on real pg_trgm: one matching field never resolves deterministically."""
+    async with sessions.begin() as s:
+        await s.execute(text("DELETE FROM directory_entry"))
+    directory = SqlLocationDirectory(sessions)
+    rows = [
+        place(
+            "910001", "2000001", 801, "Autohaus Schmidt GmbH", "Ringstraße 4", "20001", "Nordstadt"
+        ),
+        place("910002", "2000002", 802, "Muster Recycling AG", "Hafenweg 7", "20002", "Südstadt"),
+        place(
+            "910003", "2000003", 803, "Weber Logistik KG", "Lindenallee 12", "20003", "Weststadt"
+        ),
+        place("910004", "2000004", 804, "Müller Bau GmbH", "Kirchplatz 1", "20004", "Oststadt"),
+        place("910005", "2000005", 805, "Müller Bau GmbH", "Bahnhofstraße 30", "20005", "Oststadt"),
+    ]
+    await directory.upsert(entries_from_rows([minimise_row(r) for r in rows]), SEEN)
+
+    # company only, and only part of a longer name: never resolves, not even after
+    # the tie-break rule would accept it as plausible
+    candidates, decision = await _resolve(directory, company="Schmidt GmbH")
+    assert decision.resolved is None
+    assert all(c.score < 0.8 for c in candidates)
+
+    # company only, even when the name is exactly right: the tie-break decides
+    candidates, decision = await _resolve(directory, company="Weber Logistik KG")
+    assert decision.resolved is None
+    assert [c.customer_number for c in decision.needs_tie_break] == ["2000003"]
+
+    # a generic word: no plausible candidate at all
+    _, decision = await _resolve(directory, company="Recycling")
+    assert decision.resolved is None and decision.needs_tie_break == ()
+
+    # a street alone: whoever is there is only a candidate
+    _, decision = await _resolve(directory, street="Lindenallee 12")
+    assert decision.resolved is None
+
+    # company and a second field resolve
+    _, decision = await _resolve(directory, company="Weber Logistik", city="Weststadt")
+    assert decision.resolved is not None and decision.resolved.customer_number == "2000003"
+
+    # street and postcode resolve without a company
+    _, decision = await _resolve(directory, street="Lindenallee 12", postcode="20003")
+    assert decision.resolved is not None and decision.resolved.customer_number == "2000003"
+
+    # near-duplicate names: the city fits both, so the tie-break decides ...
+    _, decision = await _resolve(directory, company="Müller Bau GmbH", city="Oststadt")
+    assert decision.resolved is None
+    assert {c.customer_number for c in decision.needs_tie_break} == {"2000004", "2000005"}
+    # ... and the postcode tells them apart
+    _, decision = await _resolve(directory, company="Mueller Bau", postcode="20005")
+    assert decision.resolved is not None and decision.resolved.customer_number == "2000005"
+
+
 async def test_search_parameters_are_bound_not_interpolated(sessions):
     directory = SqlLocationDirectory(sessions)
     await directory.upsert(entries(), SEEN)

@@ -16,6 +16,7 @@ from alc.domain.directory import (
     DirectoryEntry,
     ScanCursor,
     ScoredEntry,
+    company_agreement,
     group_by_location,
     rank_candidates,
 )
@@ -138,16 +139,21 @@ class SqlLocationDirectory:
         )
         async with self._sessions() as s:
             rows = (await s.execute(sql, params)).mappings().all()
-        scored = [
-            ScoredEntry(
-                entry=DirectoryEntry(**{name: r[name] for name in _ENTRY_FIELDS}),
-                company=_f(r["s_company"]),
-                street=_f(r["s_street"]),
-                postcode=_f(r["s_postcode"]),
-                city=_f(r["s_city"]),
+        # The trigram query finds the rows; the company field is then scored on its
+        # distinctive words, so a generic word or part of a longer name never counts as
+        # agreement (alc.domain.directory.company_agreement).
+        scored = []
+        for r in rows:
+            entry = DirectoryEntry(**{name: r[name] for name in _ENTRY_FIELDS})
+            scored.append(
+                ScoredEntry(
+                    entry=entry,
+                    company=_company(params["company"], params["free"], entry),
+                    street=_f(r["s_street"]),
+                    postcode=_f(r["s_postcode"]),
+                    city=_f(r["s_city"]),
+                )
             )
-            for r in rows
-        ]
         return rank_candidates(scored)
 
     async def location_entries(
@@ -221,6 +227,20 @@ class SqlLocationDirectory:
         )
         async with self._sessions.begin() as s:
             await s.execute(stmt)
+
+
+def _company(company: str | None, free: str | None, e: DirectoryEntry) -> float | None:
+    """The company field's agreement: the company against the Customer's names and the
+    Location name, the site name against the Location and Customer name; the better."""
+    scores = [
+        s
+        for s in (
+            company_agreement(company, e.customer_name, e.customer_name_2, e.location_name),
+            company_agreement(free, e.location_name, e.customer_name),
+        )
+        if s is not None
+    ]
+    return max(scores) if scores else None
 
 
 def _f(value) -> float | None:
