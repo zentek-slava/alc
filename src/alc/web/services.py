@@ -61,3 +61,5 @@ class WebServices:
     publisher: Callable[[], Awaitable[Publisher | None]] = _no_publisher
     # The Agent page's reader (alc.agent.inspect.AgentInspector); None: not available.
     agent: Any = None
+    # Knowledge Entries and Knowledge Proposals (alc.db.knowledge.SqlKnowledgeStore).
+    knowledge: Any = None

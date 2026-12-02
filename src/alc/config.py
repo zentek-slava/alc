@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     openai_project: str = ""
     openai_base_url: str = ""
     openai_model: str = "gpt-5.4"
+    # Knowledge Entry retrieval: embedding model (its width is pinned to 1536) and the
+    # cosine similarity an entry needs to be included in a prompt.
+    openai_embedding_model: str = "text-embedding-3-small"
+    knowledge_min_similarity: float = 0.3
     # LLM calls per Inbound Mail before it is left Unclassified for good.
     classify_max_attempts: int = 5
 
@@ -64,6 +68,10 @@ class Settings(BaseSettings):
 
     # Developer tools in the UI (simulate a Sender reply). Off unless set.
     dev_tools_enabled: bool = False
+
+    # Bearer token of the internal API for the improvement skill (/api/knowledge). The
+    # API is switched off (404) while it is empty.
+    skill_api_token: SecretStr = SecretStr("")
 
     session_secret: SecretStr = SecretStr("")
     session_cookie_secure: bool = False

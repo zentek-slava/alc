@@ -65,7 +65,8 @@ async def sessions(migrated):
                 "TRUNCATE inbound_mail, audit_log, component_status, login_attempt, "
                 "directory_entry, directory_scan_state, conversation, order_draft, "
                 "agent_reply, outbound_request, checkpoints, checkpoint_blobs, "
-                "checkpoint_writes CASCADE"
+                "checkpoint_writes, knowledge_use, knowledge_entry_version, "
+                "knowledge_proposal, knowledge_entry CASCADE"
             )
         )
     await engine.dispose()

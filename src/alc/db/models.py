@@ -30,6 +30,9 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from alc.db.vector import Vector
+from alc.domain.knowledge import EMBEDDING_DIMS
+
 CATEGORY_CHECK = (
     "category IS NULL OR category IN ('New Order Request', 'Order Change/Cancellation', "
     "'Reklamation', 'General Inquiry', 'Not Relevant')"
@@ -404,3 +407,156 @@ class AgentStepRow(Base):
     draft: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
+
+
+# --- Knowledge Entries and Knowledge Proposals (ADR-0002) -----------------------------
+
+KNOWLEDGE_KIND_CHECK = "kind IN ('definition', 'rule', 'example')"
+KNOWLEDGE_APPLIES_CHECK = (
+    "applies_to IN ('classification', 'extraction', 'resolution', 'reply_interpretation', 'all')"
+)
+KNOWLEDGE_STEP_CHECK = (
+    "step IN ('classification', 'extraction', 'resolution', 'reply_interpretation')"
+)
+
+
+class KnowledgeEntryRow(Base):
+    """A Knowledge Entry. Its content exists only here and in its version history."""
+
+    __tablename__ = "knowledge_entry"
+    __table_args__ = (
+        CheckConstraint(KNOWLEDGE_KIND_CHECK, name="ck_knowledge_entry_kind"),
+        CheckConstraint(KNOWLEDGE_APPLIES_CHECK, name="ck_knowledge_entry_applies_to"),
+        CheckConstraint("status IN ('active', 'archived')", name="ck_knowledge_entry_status"),
+        CheckConstraint("char_length(body) <= 2000", name="ck_knowledge_entry_body_length"),
+        Index(
+            "ix_knowledge_entry_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index(
+            "ix_knowledge_entry_title_trgm",
+            "title",
+            postgresql_using="gin",
+            postgresql_ops={"title": "gin_trgm_ops"},
+        ),
+        Index("ix_knowledge_entry_status", "status", "applies_to"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    applies_to: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active", server_default="active"
+    )
+    # Null until the worker has embedded the current version ("not yet searchable").
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMS))
+    created_by: Mapped[str] = mapped_column(String(150), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+
+
+class KnowledgeEntryVersionRow(Base):
+    """Every state a Knowledge Entry has had: the database is its only history."""
+
+    __tablename__ = "knowledge_entry_version"
+    __table_args__ = (
+        CheckConstraint(
+            "change IN ('created', 'edited', 'archived', 'restored', 'approved')",
+            name="ck_knowledge_entry_version_change",
+        ),
+        Index("ux_knowledge_entry_version", "entry_id", "version", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    entry_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowledge_entry.id", ondelete="CASCADE"), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    applies_to: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    change: Mapped[str] = mapped_column(String(16), nullable=False)
+    changed_by: Mapped[str] = mapped_column(String(150), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowledge_proposal.id", ondelete="SET NULL")
+    )
+
+
+class KnowledgeProposalRow(Base):
+    """A suggested new (entry_id null) or changed Knowledge Entry awaiting approval."""
+
+    __tablename__ = "knowledge_proposal"
+    __table_args__ = (
+        CheckConstraint(KNOWLEDGE_KIND_CHECK, name="ck_knowledge_proposal_kind"),
+        CheckConstraint(KNOWLEDGE_APPLIES_CHECK, name="ck_knowledge_proposal_applies_to"),
+        CheckConstraint(
+            "status IN ('open', 'approved', 'rejected')", name="ck_knowledge_proposal_status"
+        ),
+        CheckConstraint(
+            "source IN ('person', 'improvement_skill')", name="ck_knowledge_proposal_source"
+        ),
+        Index("ix_knowledge_proposal_status", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowledge_entry.id", ondelete="CASCADE")
+    )
+    base_version: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    applies_to: Mapped[str] = mapped_column(String(32), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    created_by: Mapped[str] = mapped_column(String(150), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_by: Mapped[str | None] = mapped_column(String(150))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class KnowledgeUseRow(Base):
+    """Which entry versions went into which LLM call (ids only). Deleted with its mail."""
+
+    __tablename__ = "knowledge_use"
+    __table_args__ = (
+        CheckConstraint(KNOWLEDGE_STEP_CHECK, name="ck_knowledge_use_step"),
+        Index("ix_knowledge_use_entry_at", "entry_id", "at"),
+        Index("ix_knowledge_use_mail", "inbound_mail_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    inbound_mail_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("inbound_mail.id", ondelete="CASCADE"), nullable=False
+    )
+    # One LLM call: every row of a call shares this id.
+    call_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    step: Mapped[str] = mapped_column(String(32), nullable=False)
+    entry_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowledge_entry.id", ondelete="CASCADE"), nullable=False
+    )
+    entry_version: Mapped[int] = mapped_column(Integer, nullable=False)

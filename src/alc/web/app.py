@@ -47,6 +47,7 @@ from alc.status.graph import build_graph
 from alc.web import throttle
 from alc.web.agent_layout import AgentPicture, agent_picture
 from alc.web.graph_layout import GraphLayout, layout_graph
+from alc.web.knowledge import add_knowledge_routes
 from alc.web.security import (
     SESSION_LIFETIME_SECONDS,
     CsrfFailed,
@@ -643,6 +644,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         context["send_edges"] = layout != context["layout_key"]
         return render(request, "_agent_live.html", **context)
 
+    add_knowledge_routes(app, settings=settings, render=render, svc=svc)
     return app
 
 

@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/button.html" import button %}
+{% from "components/empty.html" import empty %}
+{% from "components/table.html" import table %}
+{% from "components/filter_row.html" import filter_row %}
+{% from "components/toast.html" import toast %}
+{% from "components/confirm.html" import confirm_dialog %}
+{% from "components/diff.html" import diff_side %}
+{% from "components/field.html" import textarea_field %}
+{% block title %}Knowledge{% endblock %}
+{% block content %}
+{% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
+<header class="glass panel page-head">
+  <div>
+    <h1>Knowledge</h1>
+    <p class="muted">What the agent knows: definitions, rules and examples from Zentek staff that it consults while reading an Inbound Mail. Knowledge Proposals wait here for a person's approval.</p>
+  </div>
+  {% if not (tab == "entries" and total == 0 and not q) %}{{ button("New Knowledge Entry", "primary", href="/knowledge/new") }}{% endif %}
+</header>
+
+{{ filter_row(tabs, tab, "/knowledge", "tab", "Knowledge sections") }}
+
+{% if tab == "entries" %}
+{% call panel("Knowledge Entries", strong=True, id="entries") %}
+{% if total == 0 and not q %}
+<div class="empty">
+  <p class="empty__title">No Knowledge Entry yet</p>
+  <p class="empty__hint">Knowledge Entries teach the agent what Zentek staff know: what an abbreviation in a Customer's mail means, how a kind of request is meant, or an example of a tricky mail. The agent looks up the relevant entries for every mail it reads; they inform how it interprets the mail, never who receives a reply or whether the Sender must confirm.</p>
+  {{ button("Create the first entry", "primary", href="/knowledge/new") }}
+</div>
+{% else %}
+<form class="search" method="get" action="/knowledge" role="search">
+  <input type="hidden" name="tab" value="entries">
+  <label class="visually-hidden" for="knowledge-search">Search Knowledge Entries</label>
+  <input class="field__input search__input" id="knowledge-search" type="search" name="q" value="{{ q }}" placeholder="Search title and text">
+  {{ button("Search", "secondary", type="submit") }}
+  {% if q %}{{ button("Clear", "quiet", href="/knowledge") }}{% endif %}
+</form>
+{% if entries %}
+{% call table([("Title", ""), ("Kind", "nowrap"), ("Applies to", "hide-narrow"), ("Status", ""), ("Last changed", "nowrap hide-narrow"), ("Used (30 days)", "num")], caption="Knowledge Entries") %}
+  {% for e in entries %}
+  <tr>
+    <td><a class="row-link" href="/knowledge/entries/{{ e.id }}"><span class="table__ellipsis">{{ e.title }}</span></a></td>
+    <td class="nowrap">{{ chip(kind_names[e.kind], "blue") }}</td>
+    <td class="hide-narrow">{{ applies_names[e.applies_to] }}</td>
+    <td><span class="chips">{{ chip("Active" if e.status.value == "active" else "Archived", "green" if e.status.value == "active" else "neutral") }}{% if e.status.value == "active" and not e.searchable %} {{ chip("Not yet searchable", "amber") }}{% endif %}</span></td>
+    <td class="nowrap tabular hide-narrow">{{ e.updated_at|local_time }}</td>
+    <td class="num">{{ e.uses_30d }} {{ "time" if e.uses_30d == 1 else "times" }}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% else %}
+{{ empty("No Knowledge Entry matches", "Nothing in the titles or texts contains these words. Try a shorter search, or clear it to see every entry.") }}
+{% endif %}
+{% endif %}
+{% endcall %}
+
+{% else %}
+{% call panel("Open Knowledge Proposals", strong=True, id="open-proposals") %}
+{% if open %}
+<ul class="stack">
+  {% for v in open %}
+  {% set p = v.proposal %}
+  <li class="stack__item proposal">
+    <div class="proposal__head">
+      <h3>{% if v.entry %}Change to “{{ v.entry.title }}”{% else %}New entry: “{{ p.title }}”{% endif %}</h3>
+      <span class="chips">{{ chip("New entry" if not v.entry else "Change", "blue") }}{% if v.entry and v.entry.status.value == "archived" %} {{ chip("Entry archived", "neutral") }}{% endif %}</span>
+    </div>
+    <p class="proposal__meta muted">Proposed by {{ source_names[p.source] }}{% if p.source_ref %} · from <span class="tabular">{{ p.source_ref }}</span>{% endif %} · <span class="tabular">{{ p.created_at|local_time }}</span></p>
+    <div class="proposal__rationale">
+      <p class="proposal__label">Rationale</p>
+      <p class="proposal__text">{{ p.rationale }}</p>
+    </div>
+    <div class="diff" role="table" aria-label="Current and proposed text">
+      <div class="diff__row diff__row--head" role="row">
+        <span role="columnheader" class="diff__label"></span>
+        <span role="columnheader">Current{% if v.entry %} (version {{ v.entry.version }}){% endif %}</span>
+        <span role="columnheader">Proposed</span>
+      </div>
+      {% for r in v.rows %}
+      <div class="diff__row{% if not r.changed %} diff__row--same{% endif %}" role="row">
+        <span role="rowheader" class="diff__label">{{ r.label }}</span>
+        <span role="cell" class="diff__cell">{{ diff_side(r.current, "New entry — nothing yet") }}</span>
+        <span role="cell" class="diff__cell">{{ diff_side(r.proposed) }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="proposal__actions">
+      {{ confirm_dialog("Approve…", "/knowledge/proposals/" ~ p.id ~ "/approve", csrf_token,
+           ("This changes the Knowledge Entry “" ~ v.entry.title ~ "” to the proposed version" ~ (" and makes it active again" if v.entry.status.value == "archived" else "") ~ ". The agent uses the new text for every mail it reads from then on.") if v.entry else ("This creates the Knowledge Entry “" ~ p.title ~ "”. The agent uses it for every matching mail it reads from then on."),
+           "Approve and apply", "primary", id="approve-" ~ p.id) }}
+      {% call confirm_dialog("Reject…", "/knowledge/proposals/" ~ p.id ~ "/reject", csrf_token,
+           "This rejects the proposal. Nothing changes in the Knowledge Entries; the proposal stays in the history below.",
+           "Reject proposal", "secondary", id="reject-" ~ p.id) %}
+        {{ textarea_field("Reason (optional)", "reason", rows=2, maxlength=reason_max, hint="Shown in the history, for whoever proposes the next change.") }}
+      {% endcall %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+{{ empty("No open Knowledge Proposal", "Proposed new or changed Knowledge Entries appear here for approval — for example from the improvement skill after a Feedback Case. Nothing reaches the agent before a person approves it.") }}
+{% endif %}
+{% endcall %}
+
+{% call panel("Decided Knowledge Proposals", strong=True, id="decided-proposals") %}
+{% if decided %}
+{% call table([("Decided", "nowrap"), ("Proposal", ""), ("Source", "hide-narrow"), ("Decision", ""), ("By", "hide-narrow")], caption="Decided Knowledge Proposals") %}
+  {% for p in decided %}
+  <tr>
+    <td class="nowrap tabular">{{ p.decided_at|local_time }}</td>
+    <td>{% if p.entry_id %}<a class="row-link" href="/knowledge/entries/{{ p.entry_id }}"><span class="table__ellipsis">{{ p.title }}</span></a>{% else %}<span class="table__ellipsis">{{ p.title }}</span>{% endif %}{% if p.decision_reason %}<span class="table__sub muted">{{ p.decision_reason }}</span>{% endif %}</td>
+    <td class="hide-narrow">{{ source_names[p.source] }}</td>
+    <td>{{ chip("Approved" if p.status.value == "approved" else "Rejected", "green" if p.status.value == "approved" else "neutral") }}</td>
+    <td class="hide-narrow">{{ p.decided_by or "" }}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% else %}
+{{ empty("No decided Knowledge Proposal yet", "Approved and rejected proposals stay listed here, so you can see what changed the agent's knowledge and why.") }}
+{% endif %}
+{% endcall %}
+{% endif %}
+{% endblock %}

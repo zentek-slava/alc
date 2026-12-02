@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 
 from alc.adapters.llm import LLMError, LLMUnavailable
 from alc.domain import Category
+from alc.domain.knowledge import AppliesTo
 from alc.domain.orders import FINAL_STATES, parse_thread_token
 from alc.logging import get_logger
 from alc.ports import Classifier, MailStore, StatusStore
@@ -62,6 +63,7 @@ class Worker:
         conversations=None,
         agent=None,
         start_max_age: timedelta = timedelta(days=7),
+        knowledge=None,
     ) -> None:
         self._store = store
         self._classifier = classifier
@@ -73,6 +75,7 @@ class Worker:
         self._conversations = conversations
         self._agent = agent
         self._start_max_age = start_max_age
+        self._knowledge = knowledge  # alc.knowledge.KnowledgeBase, or None
 
     async def handle(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
         if self._agent is not None:
@@ -148,7 +151,13 @@ class Worker:
             return Ack()
         attempt = mail.classify_attempts
         try:
-            result = await self._classifier.classify(mail.subject, mail.body_text)
+            if self._knowledge is None:
+                result = await self._classifier.classify(mail.subject, mail.body_text)
+            else:
+                entries = await self._knowledge.for_mail(mail, AppliesTo.CLASSIFICATION)
+                result = await self._classifier.classify(
+                    mail.subject, mail.body_text, knowledge=entries
+                )
         except LLMUnavailable as exc:
             await self._status.report(
                 c.OPENAI, c.SINGLETON, "offline", f"Last call failed ({exc})", ok=False
@@ -206,6 +215,7 @@ class Worker:
 
 async def _run() -> None:
     from alc import liveness
+    from alc.adapters.embeddings import OpenAIEmbedder
     from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier
     from alc.adapters.order_history import HttpOrderHistory
     from alc.adapters.sendgrid import SendGridMailSender
@@ -216,8 +226,10 @@ async def _run() -> None:
     from alc.config import get_settings
     from alc.db.conversations import SqlConversationStore
     from alc.db.directory import SqlLocationDirectory
+    from alc.db.knowledge import SqlKnowledgeStore
     from alc.db.repositories import SqlMailStore, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
+    from alc.knowledge import KnowledgeBase
     from alc.queue import JetStreamQueue
     from alc.runtime import WAITING_FOR_QUEUE, Health, instance_name, run_heartbeat, stop_event
 
@@ -251,6 +263,13 @@ async def _run() -> None:
         password=settings.zentek_connect_api_password.get_secret_value(),
         timeout_seconds=settings.zentek_connect_timeout_seconds,
     )
+    knowledge = KnowledgeBase(
+        store=SqlKnowledgeStore(sessions),
+        embedder=OpenAIEmbedder.from_settings(settings),
+        status=status,
+        min_similarity=settings.knowledge_min_similarity,
+    )
+    embedding = asyncio.create_task(knowledge.run_embedding(stop))
     try:
         if not await queue.connect_with_retry(stop, on_waiting=lambda _: liveness.touch(alive)):
             return
@@ -269,6 +288,7 @@ async def _run() -> None:
                     sender=sender,
                     zentek=zentek,
                     status=status,
+                    knowledge=knowledge,
                 )
             )
             agent = ConversationAgent(
@@ -289,11 +309,13 @@ async def _run() -> None:
                 conversations=conversations,
                 agent=agent,
                 start_max_age=timedelta(days=settings.conversation_start_max_age_days),
+                knowledge=knowledge,
             )
             await queue.consume(worker.handle, stop, on_tick=lambda: liveness.touch(alive))
     finally:
         stop.set()
         await heartbeat
+        await embedding
         await queue.close()
         await history.aclose()
         await sender.aclose()

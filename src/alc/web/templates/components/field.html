@@ -41,3 +41,32 @@
   {%- endif %}
 </div>
 {%- endmacro %}
+
+{# select_field(label, name, options, value="", hint=None, error=None)
+   A native select: options is a list of (value, label). Same layout as field. #}
+{% macro select_field(label, name, options, value="", hint=None, error=None) -%}
+{%- set fid = "field-" ~ name -%}
+<div class="field{% if error %} field--invalid{% endif %}">
+  <label class="field__label" for="{{ fid }}">{{ label }}</label>
+  <select class="field__input field__input--select" id="{{ fid }}" name="{{ name }}"
+         {%- if hint or error %} aria-describedby="{% if hint %}{{ fid }}-hint{% endif %}{% if error %} {{ fid }}-error{% endif %}"{% endif %}
+         {%- if error %} aria-invalid="true"{% endif %}>
+    {%- for v, text in options %}
+    <option value="{{ v }}"{% if v == value %} selected{% endif %}>{{ text }}</option>
+    {%- endfor %}
+  </select>
+  {%- if hint %}<span class="field__hint" id="{{ fid }}-hint">{{ hint }}</span>{% endif %}
+  {%- if error %}
+  <span class="field__error" id="{{ fid }}-error" role="alert">
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3.5h1.5v5h-1.5v-5Zm0 6.5h1.5v1.5h-1.5V11Z"/></svg>
+    {{ error }}
+  </span>
+  {%- endif %}
+</div>
+{%- endmacro %}
+
+{# char_count(for_id, current, maximum) — a live "n / max characters" line under a
+   textarea (static/js/app.js updates it while typing; the server renders the start value). #}
+{% macro char_count(for_id, current, maximum) -%}
+<span class="field__count tabular" data-count-for="{{ for_id }}" data-count-max="{{ maximum }}" aria-live="polite">{{ current }} / {{ maximum }} characters</span>
+{%- endmacro %}

@@ -13,6 +13,7 @@ from alc.config import Settings
 from alc.db.agent_steps import SqlAgentLog
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
+from alc.db.knowledge import SqlKnowledgeStore
 from alc.db.repositories import (
     SqlAuditLog,
     SqlLoginThrottle,
@@ -76,6 +77,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 conversations=conversations,
                 publisher=queue.get,
                 agent=agent,
+                knowledge=SqlKnowledgeStore(sessions),
             )
     finally:
         stop.set()
