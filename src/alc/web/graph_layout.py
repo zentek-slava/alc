@@ -23,7 +23,7 @@ HALF_H = 40  # nominal; tiles size to their content and edges end underneath the
 PITCH = 130  # vertical distance between stacked replicas
 
 COL = (80, 320, 560, 800, 1040)
-TOP = 70  # centre line of the top band (externals, OpenAI)
+TOP = 100  # centre line of the top band (externals, OpenAI)
 BRACKET_X = 1180  # control x of the brackets on the right of the database
 LABEL_RIGHT_X = 1170
 POPOVER_ROOM = 280  # labels closer than this to the bottom open their popover upwards
@@ -240,7 +240,7 @@ def _place_edge(
         # fan from the top of the first Worker up to the externals
         p0, p3 = Point(a.x, a.y - HALF_H), Point(b.x, b.y + HALF_H)
         c1, c2 = Point(a.x, a.y - HALF_H - 60), Point(b.x, b.y + HALF_H + 60)
-        label_at = 0.72
+        label_at = 0.5
     elif src.component == c.POLLER and dst.component == c.POSTGRES:
         # arc under the queue and the worker stack, up into the database's bottom
         p0, p3 = Point(a.x, a.y + HALF_H), Point(b.x - 40, b.y + HALF_H)
