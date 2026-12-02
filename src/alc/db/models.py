@@ -296,6 +296,7 @@ class OrderDraftRow(Base):
     )
     awaiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handed_over_reason: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -364,4 +365,34 @@ class OutboundRequestRow(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AgentStepRow(Base):
+    """One step of the Order Draft loop (a LangGraph node run), for the Agent page.
+
+    Holds node names, times, what triggered the run and a snapshot of the Order Draft's
+    structured fields after the step: no mail text, no notes, no reply bodies. Deleted
+    with its Conversation (retention purge)."""
+
+    __tablename__ = "agent_step"
+    __table_args__ = (
+        CheckConstraint("outcome IN ('done', 'parked')", name="ck_agent_step_outcome"),
+        Index("ix_agent_step_conversation", "conversation_id", "id"),
+        Index("ix_agent_step_finished_at", "finished_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    node: Mapped[str] = mapped_column(String(32), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    next: Mapped[str | None] = mapped_column(String(32))  # next node, or the end state
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    draft: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )

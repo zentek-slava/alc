@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
@@ -37,6 +39,7 @@ from alc.domain.directory import (
 )
 from alc.domain.orders import (
     DraftState,
+    HandOverReason,
     Hints,
     OrderDraft,
     OutboundMode,
@@ -75,6 +78,135 @@ class AgentState(TypedDict, total=False):
     waiting_for: str | None  # clarification | details | confirmation
     consumed: list[str]  # Inbound Mails the graph has taken in, in order
     route: str
+    candidates: int  # how many Customer/Location candidates the last resolution found
+
+
+# --- what each step is, for people (the Agent page) ------------------------------------
+
+
+@dataclass(frozen=True)
+class StepInfo:
+    label: str  # short, plain language
+    description: str  # one line
+    uses_model: bool = False  # calls the language model
+    reads: tuple[str, ...] = ()  # external systems it reads
+    sends_reply: bool = False  # may send an Agent Reply
+    waits: bool = False  # a waiting point: parked until the Sender answers
+    may_hand_over: bool = False  # may hand the Order Draft to a person
+
+
+STEPS: dict[str, StepInfo] = {
+    "extract": StepInfo(
+        "Read the mail",
+        "Extracts company, address and order details from the Sender's newest mail.",
+        uses_model=True,
+    ),
+    "resolve": StepInfo(
+        "Find the Customer",
+        "Matches the mail to a Customer and Location: cited orders from order history, "
+        "otherwise the Location directory. Asks the Sender once if it stays unclear.",
+        uses_model=True,
+        reads=("Order history",),
+        sends_reply=True,
+        may_hand_over=True,
+    ),
+    "collect": StepInfo(
+        "Collect the details",
+        "Chooses the service point and checks action and date; asks for what is missing.",
+        sends_reply=True,
+        may_hand_over=True,
+    ),
+    "confirm": StepInfo(
+        "Send the summary",
+        "Sends the German summary of the Order Draft and asks the Sender to confirm it.",
+        sends_reply=True,
+    ),
+    "wait": StepInfo(
+        "Wait for the Sender",
+        "Parked until the Sender answers; the next mail in the Conversation resumes here.",
+        waits=True,
+    ),
+    "interpret": StepInfo(
+        "Read the answer",
+        "Understands the answer to the summary: confirm, decline, change or unclear.",
+        uses_model=True,
+        sends_reply=True,
+        may_hand_over=True,
+    ),
+    "finalise": StepInfo(
+        "Record the order",
+        "Records the Stubbed Outbound Requests, checks Zentek Connect and confirms to the Sender.",
+        reads=("Zentek Connect",),
+        sends_reply=True,
+        may_hand_over=True,
+    ),
+}
+
+# Where a step's route to the graph's end leads, as Draft States.
+END_STATES: dict[str, tuple[DraftState, ...]] = {
+    "resolve": (DraftState.HANDED_TO_HUMAN,),
+    "collect": (DraftState.HANDED_TO_HUMAN,),
+    "interpret": (DraftState.DECLINED, DraftState.HANDED_TO_HUMAN),
+    "finalise": (DraftState.CONFIRMED, DraftState.HANDED_TO_HUMAN),
+}
+
+# When each transition is taken, in a few words ("end" transitions by end state).
+TRANSITIONS: dict[tuple[str, str], str] = {
+    (START, "extract"): "New Order Request",
+    ("extract", "resolve"): "Customer unknown",
+    ("extract", "collect"): "Customer known",
+    ("resolve", "collect"): "found",
+    ("resolve", "wait"): "asked to clarify",
+    ("resolve", DraftState.HANDED_TO_HUMAN.value): "still unclear",
+    ("collect", "confirm"): "details complete",
+    ("collect", "wait"): "asked for details",
+    ("collect", DraftState.HANDED_TO_HUMAN.value): "details still missing",
+    ("confirm", "wait"): "summary sent",
+    ("wait", "extract"): "more details",
+    ("wait", "interpret"): "answer",
+    ("interpret", "finalise"): "confirmed",
+    ("interpret", "extract"): "change requested",
+    ("interpret", "confirm"): "unclear: asks again",
+    ("interpret", DraftState.DECLINED.value): "declined",
+    ("interpret", DraftState.HANDED_TO_HUMAN.value): "unclear twice",
+    ("finalise", DraftState.CONFIRMED.value): "recorded",
+    ("finalise", DraftState.HANDED_TO_HUMAN.value): "service point gone",
+}
+
+
+# --- the step log (what the Agent page shows live) ---------------------------------------
+
+# What started the current run of the graph, set by ConversationAgent for each mail.
+RUN_ID: ContextVar[uuid.UUID | None] = ContextVar("agent_run_id", default=None)
+RUN_TRIGGER: ContextVar[str] = ContextVar("agent_run_trigger", default="unknown")
+
+# Order Draft fields a step log row may hold: structured values only. Notes are free
+# text taken from the mail and are kept out (their length only).
+STEP_DRAFT_FIELDS = (
+    "customer_number",
+    "customer_name",
+    "location_name",
+    "location_address",
+    "service_point",
+    "action",
+    "container",
+    "waste_type",
+    "quantity",
+    "requested_date",
+    "clarification_attempts",
+    "details_rounds",
+    "confirmation_rounds",
+    "handed_over_reason",
+)
+
+
+def draft_snapshot(draft: OrderDraft) -> dict[str, Any]:
+    snap: dict[str, Any] = {"state": draft.state.value}
+    for name in STEP_DRAFT_FIELDS:
+        value = getattr(draft, name)
+        snap[name] = value.isoformat() if hasattr(value, "isoformat") else value
+    snap["notes_length"] = len(draft.notes or "")
+    return snap
 
 
 @dataclass
@@ -161,12 +293,15 @@ class OrderDraftSteps:
     async def _draft(self, state: AgentState) -> OrderDraft:
         return await self.d.store.draft(uuid.UUID(state["conversation_id"]))
 
-    async def _hand_over(self, state: AgentState, draft: OrderDraft, why: str) -> dict:
+    async def _hand_over(self, state: AgentState, draft: OrderDraft, why: HandOverReason) -> dict:
         await self.d.store.update_draft(
-            draft.id, state=DraftState.HANDED_TO_HUMAN, awaiting_since=None
+            draft.id,
+            state=DraftState.HANDED_TO_HUMAN,
+            awaiting_since=None,
+            handed_over_reason=why.value,
         )
         await self._reply(state, handed_over_reply(await self._token(state)))
-        log.info("handed_to_human", conversation_id=state["conversation_id"], reason=why)
+        log.info("handed_to_human", conversation_id=state["conversation_id"], reason=why.value)
         return {"route": "end", "waiting_for": None}
 
     async def _park(self, state: AgentState, draft: OrderDraft, waiting_for: str, **values):
@@ -236,6 +371,7 @@ class OrderDraftSteps:
                 candidates=len(candidates),
                 resolved=chosen is not None,
             )
+        found = {"candidates": 1 if len(cited) == 1 else len(candidates)}
         if chosen is not None:
             await self.d.store.update_draft(
                 draft.id,
@@ -247,16 +383,17 @@ class OrderDraftSteps:
                 location_address=chosen.address,
                 awaiting_since=None,
             )
-            return {"route": "collect"}
+            return {"route": "collect", **found}
         if draft.clarification_attempts < MAX_CLARIFICATIONS:
             await self._reply(state, clarification_reply(await self._token(state)))
-            return await self._park(
+            parked = await self._park(
                 state,
                 draft,
                 "clarification",
                 clarification_attempts=draft.clarification_attempts + 1,
             )
-        return await self._hand_over(state, draft, "customer unclear")
+            return {**parked, **found}
+        return {**await self._hand_over(state, draft, HandOverReason.CUSTOMER_UNCLEAR), **found}
 
     async def collect(self, state: AgentState) -> dict:
         """Collect Details: service point, action and requested date."""
@@ -282,7 +419,7 @@ class OrderDraftSteps:
             )
             return {"route": "confirm"}
         if draft.details_rounds >= MAX_DETAILS_ROUNDS:
-            return await self._hand_over(state, draft, "details incomplete")
+            return await self._hand_over(state, draft, HandOverReason.DETAILS_INCOMPLETE)
         known = {k: v for k, v in details.items() if v is not None}
         await self.d.store.update_draft(draft.id, state=DraftState.COLLECTING_DETAILS, **known)
         token = await self._token(state)
@@ -342,7 +479,7 @@ class OrderDraftSteps:
                 draft.id, confirmation_rounds=draft.confirmation_rounds + 1
             )
             return {"route": "confirm"}
-        return await self._hand_over(state, draft, "confirmation unclear")
+        return await self._hand_over(state, draft, HandOverReason.CONFIRMATION_UNCLEAR)
 
     async def finalise(self, state: AgentState) -> dict:
         """Confirmed: record the Stubbed Outbound Requests, then tell the Sender."""
@@ -352,7 +489,7 @@ class OrderDraftSteps:
         entries = await self.d.directory.location_entries(draft.customer_number, draft.location_id)
         point = next((e for e in entries if e.service_point == draft.service_point), None)
         if point is None:
-            return await self._hand_over(state, draft, "service point gone")
+            return await self._hand_over(state, draft, HandOverReason.SERVICE_POINT_GONE)
         order = {
             "conversation_id": conversation_id,
             "thread_token": token,
@@ -396,10 +533,55 @@ def _route(state: AgentState) -> str:
     return state.get("route", "end")
 
 
+def _logged(name: str, step: Callable, steps: OrderDraftSteps) -> Callable:
+    """Run a node and add a row to the step log: done, or parked at an interrupt."""
+
+    async def node(state: AgentState) -> dict:
+        started = datetime.now(UTC)
+        try:
+            out = await step(state)
+        except GraphInterrupt:
+            await _record_step(steps, state, name, started, "parked", None)
+            raise
+        await _record_step(steps, state, name, started, "done", out.get("route"))
+        return out
+
+    node.__name__ = name
+    return node
+
+
+async def _record_step(
+    steps: OrderDraftSteps,
+    state: AgentState,
+    name: str,
+    started: datetime,
+    outcome: str,
+    route: str | None,
+) -> None:
+    """Best effort: the Agent page is an observer; a failed write never stops the loop."""
+    try:
+        conversation_id = uuid.UUID(state["conversation_id"])
+        draft = await steps.d.store.draft(conversation_id)
+        nxt = draft.state.value if route == "end" else route
+        await steps.d.store.record_step(
+            conversation_id,
+            run_id=RUN_ID.get() or uuid.uuid4(),
+            node=name,
+            outcome=outcome,
+            next=nxt,
+            trigger=RUN_TRIGGER.get(),
+            started_at=started,
+            finished_at=datetime.now(UTC),
+            draft=draft_snapshot(draft),
+        )
+    except Exception as exc:
+        log.warning("agent_step_not_recorded", node=name, error=type(exc).__name__)
+
+
 def build_graph(steps: OrderDraftSteps, checkpointer):
     g = StateGraph(AgentState)
-    for name in ("extract", "resolve", "collect", "confirm", "wait", "interpret", "finalise"):
-        g.add_node(name, getattr(steps, name))
+    for name in STEPS:
+        g.add_node(name, _logged(name, getattr(steps, name), steps))
     g.add_edge(START, "extract")
     g.add_conditional_edges("extract", _route, {"resolve": "resolve", "collect": "collect"})
     g.add_conditional_edges("resolve", _route, {"collect": "collect", "wait": "wait", "end": END})

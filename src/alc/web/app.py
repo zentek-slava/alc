@@ -1,4 +1,4 @@
-"""FastAPI web app: login, Inbox, Inbound Mail detail, Architecture, health probes.
+"""FastAPI web app: login, Inbox, Conversations, Outbox, Architecture, Agent, health probes.
 
 Run with `uvicorn alc.web.app:app --host 0.0.0.0 --port 8000`.
 """
@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -24,14 +24,19 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from alc import auth
+from alc.agent.graph import STEPS, OrderDraftSteps
+from alc.agent.graph import build_graph as build_agent_graph
+from alc.agent.inspect import Activity
 from alc.config import Settings, get_settings
 from alc.domain import category_tone
 from alc.domain.orders import (
+    ACTION_NAMES,
     NEEDS_A_PERSON,
     TARGET_NAMES,
     DraftState,
     OutboundTarget,
     draft_state_tone,
+    hand_over_words,
     reply_state_tone,
 )
 from alc.logging import get_logger
@@ -40,6 +45,7 @@ from alc.status import components as c
 from alc.status.derive import DESCRIPTIONS, NAMES, ORDER, ComponentView
 from alc.status.graph import build_graph
 from alc.web import throttle
+from alc.web.agent_layout import AgentPicture, agent_picture
 from alc.web.graph_layout import GraphLayout, layout_graph
 from alc.web.security import (
     SESSION_LIFETIME_SECONDS,
@@ -73,6 +79,32 @@ def _local_time(value: datetime | None) -> str:
     if value is None:
         return ""
     return value.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M")
+
+
+def _local_time_seconds(value: datetime | None) -> str:
+    if value is None:
+        return ""
+    return value.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M:%S")
+
+
+def _duration(value: timedelta | None) -> str:
+    """'0.4 s', '12 s', '3 min', '2 h 13 min', '3 days 4 h'."""
+    if value is None:
+        return ""
+    seconds = max(value.total_seconds(), 0)
+    if seconds < 10:
+        return f"{seconds:.1f} s"
+    if seconds < 60:
+        return f"{seconds:.0f} s"
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    days, hours = divmod(hours, 24)
+    day_word = "day" if days == 1 else "days"
+    return f"{days} {day_word} {hours} h" if hours else f"{days} {day_word}"
 
 
 def _relative_time(value: datetime | None, now: datetime | None = None) -> str:
@@ -111,13 +143,7 @@ INBOX_VIEWS = (
 )
 OUTBOX_TARGETS = (("all", "All targets"), *((t.value, TARGET_NAMES[t]) for t in OutboundTarget))
 SIMULATED_REPLY_MAX = 5000
-ACTION_NAMES = {
-    "stellen": "Place a container",
-    "tauschen": "Exchange the container",
-    "leeren": "Empty the container",
-    "holen": "Collect the container",
-    "Sack abholen": "Collect the bag",
-}
+AGENT_RECENT = 20
 
 
 @dataclass(frozen=True)
@@ -163,11 +189,36 @@ class _PlainRow:
     thread_token: str | None = None
 
 
+AGENT_MAX_DOTS = 40
+AGENT_DOT_GAP = 0.3  # seconds between dots that start in the same refresh
+
+
+def _agent_picture() -> AgentPicture:
+    """The Agent page's picture, from the compiled graph (no checkpointer, never run)."""
+    return agent_picture(build_agent_graph(OrderDraftSteps(None), None))
+
+
+def _dots(picture: AgentPicture, moves: list[tuple[str, str]]) -> list[tuple[object, float]]:
+    """Travelling dots for transitions taken since the last refresh, one after another."""
+    edges = [picture.edge(source, target) for source, target in moves[-AGENT_MAX_DOTS:]]
+    return [(e, round(i * AGENT_DOT_GAP, 2)) for i, e in enumerate(x for x in edges if x)]
+
+
+def _since(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     env = templates.env
     env.filters["local_time"] = _local_time
     env.filters["relative_time"] = _relative_time
+    env.filters["local_time_s"] = _local_time_seconds
+    env.filters["duration"] = _duration
     env.filters["percent"] = _percent
     env.filters["pretty_json"] = _pretty_json
     env.globals["category_tone"] = category_tone
@@ -176,6 +227,7 @@ def make_templates() -> Jinja2Templates:
     env.globals["reply_state_tone"] = reply_state_tone
     env.globals["target_names"] = {t.value: n for t, n in TARGET_NAMES.items()}
     env.globals["action_names"] = ACTION_NAMES
+    env.globals["hand_over_words"] = hand_over_words
     return templates
 
 
@@ -185,6 +237,8 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     if not secret:
         raise RuntimeError("SESSION_SECRET must be set")
     templates = make_templates()
+    picture = _agent_picture()
+    node_labels = {n.key: n.label for n in picture.nodes}
     hash_slots = asyncio.Semaphore(auth.HASH_SLOTS)
 
     @asynccontextmanager
@@ -510,6 +564,81 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             # the edge layer (and its running dots) is only replaced when it would change
             send_edges=graph is None or layout != graph.key,
         )
+
+    # --- the Agent page --------------------------------------------------------
+
+    async def _agent_context(
+        request: Request, conversation: str | None, since: datetime | None, full: bool
+    ) -> dict:
+        agent = svc(request).agent
+        now = datetime.now(UTC)
+        context: dict = dict(
+            picture=picture,
+            node_labels=node_labels,
+            steps=STEPS,
+            available=agent is not None,
+            activity=Activity(),
+            run=None,
+            dots=[],
+            recent=[],
+            since=now.isoformat(),
+            missing=False,
+            conversation_id=None,
+            layout_key="overview",
+        )
+        try:
+            conversation_id = uuid.UUID(conversation) if conversation else None
+        except ValueError:
+            conversation_id, context["missing"] = None, True
+        if agent is None:
+            context["missing"] = context["missing"] or conversation_id is not None
+            return context
+        try:
+            async with asyncio.timeout(8):
+                context["activity"] = await agent.activity()
+                if conversation_id is not None:
+                    run = await agent.run(conversation_id)
+                    if run is None:
+                        context["missing"] = True
+                    else:
+                        context["run"] = run
+                        context["conversation_id"] = conversation_id
+                        context["layout_key"] = (
+                            f"{conversation_id}:{len(run.path)}:{run.current}:{len(run.steps)}"
+                        )
+                if since is not None:
+                    moves = await agent.moves(since, context["conversation_id"])
+                    context["dots"] = _dots(picture, moves)
+                if full:
+                    context["recent"] = await agent.recent(AGENT_RECENT)
+        except Exception as exc:
+            log.warning("agent_page_failed", error=type(exc).__name__)
+            context["available"] = False
+        return context
+
+    @app.get("/agent", response_class=HTMLResponse)
+    async def agent_page(
+        request: Request, conversation: str | None = None, user: str = Depends(require_user)
+    ) -> Response:
+        context = await _agent_context(request, conversation, None, full=True)
+        status_code = 404 if context["missing"] else 200
+        return render(request, "agent.html", status_code=status_code, **context)
+
+    @app.get("/agent/live", response_class=HTMLResponse)
+    async def agent_live(
+        request: Request,
+        conversation: str | None = None,
+        since: str = "",
+        layout: str = "",
+        user: str = Depends(require_user),
+    ) -> Response:
+        context = await _agent_context(request, conversation, _since(since), full=False)
+        if context["missing"]:
+            return Response(status_code=404)  # htmx keeps the last view, marked stale
+        if not context["available"]:
+            return Response(status_code=503)
+        context["send_edges"] = layout != context["layout_key"]
+        return render(request, "_agent_live.html", **context)
 
     return app
 

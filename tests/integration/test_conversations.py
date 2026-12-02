@@ -1,13 +1,16 @@
 """Conversations, Order Drafts and the agent graph against real PostgreSQL, including
 the LangGraph Postgres checkpointer. All data is invented."""
 
+import uuid
 from datetime import date, timedelta
 
 from sqlalchemy import func, select, text, update
 
 from alc.agent.checkpoint import open_pooled_checkpointer
 from alc.agent.graph import AgentDeps, OrderDraftSteps, build_graph
+from alc.agent.inspect import AgentInspector
 from alc.agent.service import ConversationAgent
+from alc.db.agent_steps import SqlAgentLog
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
 from alc.db.models import AuditLogRow, ConversationRow, InboundMailRow
@@ -209,8 +212,21 @@ async def test_retention_purges_inactive_conversations_with_their_checkpoints(se
         await s.execute(
             update(ConversationRow).values(last_activity_at=func.now() - timedelta(days=91))
         )
+    await store.record_step(
+        conversation.id,
+        run_id=uuid.uuid4(),
+        node="extract",
+        outcome="done",
+        next="resolve",
+        trigger="new_mail",
+        started_at=BASE_TIME,
+        finished_at=BASE_TIME,
+        draft={"state": "Resolving Customer"},
+    )
     await SqlMaintenance(sessions).purge_inbound_mail(90)
     assert await store.get(conversation.id) is None
+    assert await SqlAgentLog(sessions).steps(conversation.id) == []
+    assert await SqlAgentLog(sessions).conversation(conversation.id) is None
     assert await SqlMailStore(sessions).get(mail_id) is None
     async with sessions() as s:
         left = await s.scalar(text("SELECT count(*) FROM checkpoints"))
@@ -238,9 +254,8 @@ async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
                 status=SqlStatusStore(sessions),
             )
         )
-        agent = ConversationAgent(
-            store=store, mails=mails, graph=build_graph(steps, checkpointer), status=None
-        )
+        agent_graph = build_graph(steps, checkpointer)
+        agent = ConversationAgent(store=store, mails=mails, graph=agent_graph, status=None)
         assert await agent.advance(mail_id) == Ack()
         assert (await store.draft(conversation.id)).state == DraftState.AWAITING_CONFIRMATION
         assert await agent.advance(mail_id) == Ack()  # redelivered: nothing more
@@ -249,6 +264,19 @@ async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
         await store.attach_mail(reply_id, conversation.id)
         model.intents.append("confirm")
         assert await agent.advance(reply_id) == Ack()
+
+        # the Agent page reads the step log and the checkpoint history
+        log = SqlAgentLog(sessions)
+        run = await AgentInspector(log, agent_graph).run(conversation.id)
+        assert run.source == "checkpoints" and run.current == "Confirmed"
+        assert run.steps[0].trigger == "New Inbound Mail"
+        assert [s.node for s in run.steps][-2:] == ["interpret", "finalise"]
+        records = await log.steps(conversation.id)
+        assert records[-1].next == "Confirmed" and records[-1].draft["state"] == "Confirmed"
+        assert (await log.end_state_counts())["Confirmed"] >= 1
+        assert any(c.id == conversation.id for c in await log.recent())
+        assert all(c.id != conversation.id for c, _ in await log.active())
+        assert await log.finished_since(BASE_TIME - timedelta(days=3650))
 
     view = await store.view(conversation.id)
     assert view.draft.state == DraftState.CONFIRMED

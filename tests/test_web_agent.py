@@ -1,0 +1,182 @@
+"""The Agent page: the Order Draft loop, live counts, and one Conversation's run."""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from alc.agent.inspect import AgentInspector
+from alc.config import Settings
+from alc.domain.orders import DraftState, Hints
+from alc.web.app import create_app
+from tests.fakes import FakeAgentLog
+from tests.test_agent_loop import CLEAR, Harness
+from tests.test_orders_domain import entry
+from tests.test_web import Env, login
+
+SECRET = "test-session-secret-not-real"
+NOTE = "Schlüssel liegt beim Pförtner, Tor 7"
+
+
+class AgentEnv:
+    """The web app over a Harness: real graph runs with fake stores."""
+
+    def __init__(self) -> None:
+        self.h = Harness()
+        self.env = Env()
+        self.env.services.conversations = self.h.store
+        self.env.services.agent = AgentInspector(FakeAgentLog(self.h.store), self.h.graph)
+
+    def client(self, dev_tools=True):
+        settings = Settings(session_secret=SECRET, dev_tools_enabled=dev_tools)
+        return TestClient(
+            create_app(settings=settings, services=self.env.services), base_url="http://t"
+        )
+
+
+@pytest.fixture
+def a():
+    return AgentEnv()
+
+
+@pytest.fixture
+def client(a):
+    with a.client() as c:
+        yield c
+
+
+async def confirmed(a):
+    await a.h.known(entry("900001"))
+    conversation, _, _ = await a.h.request(dataclasses.replace(CLEAR, notes=NOTE))
+    await a.h.reply(conversation, intent="confirm")
+    return conversation
+
+
+async def waiting(a):
+    await a.h.known(entry("900001"))
+    conversation, _, _ = await a.h.request(CLEAR)
+    return conversation
+
+
+async def handed_over(a):
+    conversation, _, _ = await a.h.request(Hints(company="Unbekannt AG"))
+    await a.h.reply(conversation, hints=Hints(company="Immer noch unbekannt"))
+    return conversation
+
+
+def test_the_agent_page_needs_a_session(client):
+    response = client.get("/agent", follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/login?next=/agent"
+    live = client.get("/agent/live", headers={"HX-Request": "true"}, follow_redirects=False)
+    assert live.status_code == 401
+
+
+async def test_overview_shows_every_step_end_state_and_where_conversations_are(client, a):
+    await waiting(a)
+    await confirmed(a)
+    login(client)
+    html = client.get("/agent").text
+    for label in ("Read the mail", "Find the Customer", "Wait for the Sender", "Record the order"):
+        assert label in html
+    for end in ("Confirmed", "Declined", "Handed to Human", "Stalled"):
+        assert f'id="an-{end.lower().replace(" ", "-")}"' in html
+    assert 'href="/agent" aria-current="page"' in html  # the nav rail
+    assert "anode--waits" in html and "anode--red" in html
+    assert re.search(r'id="an-wait".*?<strong class="tabular">1</strong> waiting', html, re.S)
+    assert re.search(r'id="an-confirmed".*?<strong class="tabular">1</strong>', html, re.S)
+    assert 'id="agent-edges"' in html and 'id="agent-moves"' in html
+    assert "Recent Conversations" in html and "/agent?conversation=" in html
+    assert " style=" not in html  # strict CSP: positions come from classes
+
+
+async def test_a_confirmed_run_shows_its_path_steps_and_changes_but_no_mail_text(client, a):
+    conversation = await confirmed(a)
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert conversation.thread_token in html
+    assert "aedge--taken" in html and "anode--current" in html
+    assert 'id="an-confirmed"' in html
+    for text in ("New Inbound Mail", "Sender reply", "Service point", "900001", "04.12.2026"):
+        assert text in html
+    assert "Waited" in html
+    assert NOTE not in html and "hidden (" in html
+    for mail in a.h.sender.sent:
+        assert mail.body not in html and mail.subject not in html
+    for row in a.h.mails.rows.values():
+        assert (row.subject or "§") not in html and row.body_text not in html
+
+
+async def test_a_handed_over_run_says_why_in_plain_words(client, a):
+    conversation = await handed_over(a)
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert "Customer still unclear after one clarification" in html
+    assert 'class="anode anode--end anode--red' in html
+
+
+async def test_a_purged_or_unknown_conversation_is_explained(client, a):
+    await waiting(a)
+    login(client)
+    for value in (str(uuid.uuid4()), "not-an-id"):
+        response = client.get(f"/agent?conversation={value}")
+        assert response.status_code == 404
+        assert "no longer available" in response.text
+        assert "Read the mail" in response.text  # the overview is still there
+
+
+async def test_a_conversation_without_any_history_still_opens(client, a):
+    conversation = await waiting(a)
+    a.h.store.steps.clear()
+    a.env.services.agent = AgentInspector(FakeAgentLog(a.h.store), None)
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert "No step history" in html
+
+
+async def test_live_refresh_sends_counts_moves_and_edges_only_when_changed(client, a):
+    await waiting(a)
+    login(client)
+    since = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    html = client.get("/agent/live", params={"since": since, "layout": "overview"}).text
+    assert html.lstrip().startswith('<div id="agent-nodes"')
+    assert 'id="agent-summary"' in html and 'hx-swap-oob="true"' in html
+    assert 'id="agent-moves"' in html and "amove" in html and "animateMotion" in html
+    assert 'id="agent-edges"' not in html  # unchanged layout: the edge layer stays
+    fresh = client.get("/agent/live", params={"layout": "stale-key"}).text
+    assert 'id="agent-edges"' in fresh
+    quiet = client.get("/agent/live", params={"since": datetime.now(UTC).isoformat()}).text
+    assert "animateMotion" not in quiet
+
+
+async def test_live_refresh_of_a_run_updates_its_timeline(client, a):
+    conversation = await waiting(a)
+    login(client)
+    html = client.get("/agent/live", params={"conversation": str(conversation.id)}).text
+    assert 'id="agent-run"' in html and "Wait for the Sender" in html
+    gone = client.get("/agent/live", params={"conversation": str(uuid.uuid4())})
+    assert gone.status_code == 404
+
+
+def test_without_the_agent_service_the_page_says_so():
+    env = Env()
+    settings = Settings(session_secret=SECRET)
+    with TestClient(create_app(settings=settings, services=env.services), base_url="http://t") as c:
+        login(c)
+        html = c.get("/agent").text
+    assert "Read the mail" in html  # the picture comes from the code
+    assert "not available" in html
+
+
+async def test_the_conversation_page_links_to_its_run_and_says_why_it_was_handed_over(client, a):
+    conversation = await handed_over(a)
+    login(client)
+    html = client.get(f"/conversations/{conversation.id}").text
+    assert f'href="/agent?conversation={conversation.id}"' in html
+    assert "See how the agent handled this" in html
+    assert "Customer still unclear after one clarification" in html
+    assert DraftState.HANDED_TO_HUMAN.value in html

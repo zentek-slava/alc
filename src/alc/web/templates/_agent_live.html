@@ -1,0 +1,10 @@
+{# Response of GET /agent/live: the tiles (main swap), the summary, the travelling dots and
+   (for one Conversation) its step list out of band; the edge layer only when the layout
+   key changed, so lines never flicker. #}
+{% with oob = True %}
+{% include "_agent_nodes.html" %}
+{% include "_agent_summary.html" %}
+{% include "_agent_moves.html" %}
+{% if run %}{% include "_agent_run.html" %}{% endif %}
+{% if send_edges %}{% include "_agent_edges.html" %}{% endif %}
+{% endwith %}

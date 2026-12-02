@@ -1,0 +1,470 @@
+"""What the Agent page shows: where Conversations are in the Order Draft loop, and how one
+Conversation's run went, step by step.
+
+A run is built from the LangGraph checkpoint history (`aget_state_history`: which node
+ran when, and how the graph state changed) and the step log (agent_step rows: what
+triggered each run and the Order Draft's structured fields after each step). Either
+alone is enough for a timeline; with neither (a purged Conversation's checkpoints, or
+one from before the step log) the page says so.
+
+Only structured values reach the page: Order Draft fields and resolution results. Mail
+text, extracted company and address hints, notes and reply bodies are shown as
+"hidden" with their length at most (checklist A1, A7).
+"""
+
+from __future__ import annotations
+
+import itertools
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from langgraph.graph import START
+
+from alc.agent.graph import STEPS
+from alc.domain.orders import (
+    ACTION_NAMES,
+    FINAL_STATES,
+    DraftState,
+    hand_over_words,
+)
+
+TRIGGERS = {
+    "new_mail": "New Inbound Mail",
+    "sender_reply": "Sender reply",
+    "simulated_reply": "Sender reply (simulated)",
+    "retry": "Retry: re-queued by the scheduler or the queue",
+    "unknown": "Unknown",
+}
+
+WAITING_FOR = {
+    "clarification": "the Sender to clarify the Customer",
+    "details": "the missing details",
+    "confirmation": "the Sender's confirmation",
+}
+
+# Order Draft fields in the step log, in the order they are shown.
+DRAFT_FIELDS = (
+    ("state", "Draft State"),
+    ("customer", "Customer"),
+    ("location", "Location"),
+    ("service_point", "Service point"),
+    ("action", "Action"),
+    ("container", "Container"),
+    ("waste_type", "Waste type"),
+    ("quantity", "Quantity"),
+    ("requested_date", "Requested date"),
+    ("clarification_attempts", "Clarifications asked"),
+    ("details_rounds", "Detail requests sent"),
+    ("confirmation_rounds", "Summary sent again"),
+    ("handed_over_reason", "Hand-over reason"),
+    ("notes_length", "Notes"),
+)
+# Extracted hints: structured ones are shown, text taken from the mail only by length.
+HINTS_SHOWN = (
+    ("action", "Extracted action"),
+    ("container", "Extracted container"),
+    ("waste_type", "Extracted waste type"),
+    ("quantity", "Extracted quantity"),
+    ("requested_date", "Extracted date"),
+)
+HINTS_HIDDEN = (
+    ("company", "Extracted company"),
+    ("street", "Extracted street"),
+    ("postcode", "Extracted postcode"),
+    ("city", "Extracted city"),
+    ("site_name", "Extracted site name"),
+    ("notes", "Extracted notes"),
+)
+
+
+@dataclass(frozen=True)
+class StepRecord:
+    """One agent_step row."""
+
+    conversation_id: uuid.UUID
+    run_id: uuid.UUID
+    node: str
+    outcome: str  # done | parked
+    next: str | None
+    trigger: str
+    started_at: datetime
+    finished_at: datetime
+    draft: dict[str, Any]
+    id: int = 0
+
+
+@dataclass(frozen=True)
+class ConversationRef:
+    id: uuid.UUID
+    thread_token: str
+    state: DraftState
+    last_activity_at: datetime
+    handed_over_reason: str | None = None
+    awaiting_since: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Change:
+    field: str
+    old: str | None
+    new: str | None
+
+
+@dataclass(frozen=True)
+class TimelineStep:
+    node: str
+    label: str
+    at: datetime
+    duration: timedelta | None
+    trigger: str | None  # shown where a run starts
+    changes: tuple[Change, ...] = ()
+    waited: timedelta | None = None  # how long the agent was parked here
+    waiting_now: bool = False
+    in_progress: bool = False
+    next: str | None = None
+
+
+@dataclass(frozen=True)
+class AgentRun:
+    conversation: ConversationRef
+    steps: tuple[TimelineStep, ...]
+    path: tuple[tuple[str, str], ...]  # transitions taken, in order
+    visited: frozenset[str]
+    current: str
+    source: str  # "checkpoints" | "step log" | "none"
+    hand_over: str | None = None  # the reason in plain words
+
+    @property
+    def key(self) -> str:
+        return f"{self.current}:{len(self.steps)}:{self.steps[-1].next if self.steps else ''}"
+
+
+@dataclass(frozen=True)
+class Activity:
+    """How many Conversations are at each node or end state right now."""
+
+    counts: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def waiting(self) -> int:
+        return self.counts.get("wait", 0)
+
+    @property
+    def active(self) -> int:
+        return sum(n for k, n in self.counts.items() if k not in _END_KEYS)
+
+
+_END_KEYS = {s.value for s in (*FINAL_STATES, DraftState.STALLED)}
+
+
+def position(conversation: ConversationRef, last: StepRecord | None) -> str:
+    """The node a Conversation is at (or the end state it reached)."""
+    if conversation.state in FINAL_STATES or conversation.state == DraftState.STALLED:
+        return conversation.state.value
+    if last is None:
+        return "wait" if conversation.awaiting_since else "extract"
+    if last.outcome == "parked":
+        return "wait"
+    return last.next or "extract"
+
+
+# --- showing values -------------------------------------------------------------------
+
+
+_COUNTERS = {"clarification_attempts", "details_rounds", "confirmation_rounds"}
+
+
+def _day(value: Any) -> str:
+    try:
+        return date.fromisoformat(str(value)[:10]).strftime("%d.%m.%Y")
+    except ValueError:
+        return str(value)
+
+
+def _draft_value(name: str, snap: dict[str, Any]) -> str | None:
+    if name == "customer":
+        if not snap.get("customer_number"):
+            return None
+        return f"{snap.get('customer_name') or ''} ({snap['customer_number']})".strip()
+    if name == "location":
+        parts = [snap.get("location_name"), snap.get("location_address")]
+        return ", ".join(p for p in parts if p) or None
+    value = snap.get(name)
+    if value in (None, "") or (name in _COUNTERS and not value):
+        return None
+    if name == "action":
+        return ACTION_NAMES.get(value, value)
+    if name == "requested_date":
+        return _day(value)
+    if name == "handed_over_reason":
+        return hand_over_words(value)
+    if name == "notes_length":
+        return f"hidden ({value} characters)" if value else None
+    return str(value)
+
+
+def draft_changes(before: dict[str, Any] | None, after: dict[str, Any]) -> list[Change]:
+    out = []
+    for name, label in DRAFT_FIELDS:
+        old = _draft_value(name, before) if before else None
+        new = _draft_value(name, after)
+        if old != new:
+            out.append(Change(label, old, new))
+    return out
+
+
+def _hidden(value: Any) -> str | None:
+    return f"hidden ({len(str(value))} characters)" if value not in (None, "") else None
+
+
+def state_changes(before: dict[str, Any], after: dict[str, Any]) -> list[Change]:
+    """Changes in the graph state, without mail text."""
+    out = []
+    old_h, new_h = before.get("hints") or {}, after.get("hints") or {}
+    for name, label in HINTS_SHOWN:
+        old, new = old_h.get(name), new_h.get(name)
+        if name == "action":
+            old, new = (ACTION_NAMES.get(v, v) if v else v for v in (old, new))
+        if name == "requested_date":
+            old, new = (_day(v) if v else v for v in (old, new))
+        if old != new:
+            out.append(Change(label, _s(old), _s(new)))
+    for name, label in HINTS_HIDDEN:
+        if old_h.get(name) != new_h.get(name):
+            out.append(Change(label, _hidden(old_h.get(name)), _hidden(new_h.get(name))))
+    old_n, new_n = len(old_h.get("order_numbers") or []), len(new_h.get("order_numbers") or [])
+    if old_n != new_n:
+        out.append(Change("Cited order numbers", str(old_n), str(new_n)))
+    if before.get("candidates") != after.get("candidates") and "candidates" in after:
+        found = _s(before.get("candidates")), _s(after["candidates"])
+        out.append(Change("Candidates found", *found))
+    if before.get("waiting_for") != after.get("waiting_for"):
+        out.append(
+            Change(
+                "Waiting for",
+                WAITING_FOR.get(before.get("waiting_for") or "", None),
+                WAITING_FOR.get(after.get("waiting_for") or "", None),
+            )
+        )
+    if before.get("mail_id") != after.get("mail_id") and after.get("mail_id"):
+        out.append(Change("Answering", None, "a new Inbound Mail (mail text hidden)"))
+    if len(before.get("consumed") or []) != len(after.get("consumed") or []):
+        out.append(
+            Change(
+                "Mails taken in",
+                _s(len(before.get("consumed") or [])) if before else None,
+                _s(len(after.get("consumed") or [])),
+            )
+        )
+    return out
+
+
+def _s(value: Any) -> str | None:
+    return None if value in (None, "") else str(value)
+
+
+def _when(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value))
+
+
+# --- building a run --------------------------------------------------------------------
+
+
+def build_run(
+    conversation: ConversationRef,
+    history: list[Any],
+    records: list[StepRecord],
+    now: datetime,
+) -> AgentRun:
+    """`history`: checkpoint snapshots oldest first; `records`: step log rows in order."""
+    done = [r for r in records if r.outcome == "done"]
+    steps: list[TimelineStep] = []
+    nodes: list[str] = []
+    if history:
+        source = "checkpoints"
+        matched = 0
+        prev_draft: dict[str, Any] | None = None
+        prev_run = None
+        for i, snap in enumerate(history):
+            if not snap.next or snap.next[0] == START:
+                continue
+            node = snap.next[0]
+            after = history[i + 1] if i + 1 < len(history) else None
+            record = None
+            for j in range(matched, len(done)):
+                if done[j].node == node:
+                    record, matched = done[j], j + 1
+                    break
+            at = _when(snap.created_at)
+            trigger = None
+            if record is not None and record.run_id != prev_run:
+                trigger = TRIGGERS.get(record.trigger, record.trigger)
+                prev_run = record.run_id
+            elif record is None and (not steps or steps[-1].node == "wait"):
+                trigger = TRIGGERS["sender_reply" if steps else "new_mail"]
+            nodes.append(node)
+            if after is None:
+                waiting = node == "wait" and bool(snap.interrupts)
+                steps.append(
+                    TimelineStep(
+                        node,
+                        _label(node),
+                        at,
+                        None,
+                        trigger,
+                        waited=now - at if waiting else None,
+                        waiting_now=waiting,
+                        in_progress=not waiting,
+                    )
+                )
+                continue
+            changes = []
+            if record is not None:
+                changes += draft_changes(prev_draft, record.draft)
+                prev_draft = record.draft
+            changes += state_changes(snap.values or {}, after.values or {})
+            duration = _when(after.created_at) - at
+            nxt = (after.next[0] if after.next else None) or (
+                record.next if record is not None else None
+            )
+            if nxt is None and conversation.state in FINAL_STATES:
+                nxt = conversation.state.value
+            steps.append(
+                TimelineStep(
+                    node,
+                    _label(node),
+                    at,
+                    duration,
+                    trigger,
+                    tuple(changes),
+                    waited=duration if node == "wait" else None,
+                    next=nxt,
+                )
+            )
+    elif records:
+        source = "step log"
+        prev_draft = None
+        prev_run = None
+        parked: StepRecord | None = None
+        for r in records:
+            trigger = None
+            if r.run_id != prev_run:
+                trigger, prev_run = TRIGGERS.get(r.trigger, r.trigger), r.run_id
+            if r.outcome == "parked":
+                parked = r
+                continue
+            waited = r.started_at - parked.started_at if parked and r.node == "wait" else None
+            at = parked.started_at if waited is not None and parked else r.started_at
+            parked = None
+            nodes.append(r.node)
+            steps.append(
+                TimelineStep(
+                    r.node,
+                    _label(r.node),
+                    at,
+                    r.finished_at - at,
+                    trigger,
+                    tuple(draft_changes(prev_draft, r.draft)),
+                    waited=waited,
+                    next=r.next,
+                )
+            )
+            prev_draft = r.draft
+        if parked is not None:
+            nodes.append("wait")
+            steps.append(
+                TimelineStep(
+                    "wait",
+                    _label("wait"),
+                    parked.started_at,
+                    None,
+                    None,
+                    waited=now - parked.started_at,
+                    waiting_now=True,
+                )
+            )
+    else:
+        source = "none"
+
+    last = records[-1] if records else None
+    current = position(conversation, last)
+    if source == "checkpoints" and steps and conversation.state not in FINAL_STATES:
+        current = "wait" if steps[-1].waiting_now else steps[-1].node
+    sequence = [START, *nodes] if nodes else []
+    if sequence and conversation.state in FINAL_STATES:
+        sequence.append(conversation.state.value)
+    path = tuple(dict.fromkeys(itertools.pairwise(sequence)))
+    hand_over = None
+    if conversation.state == DraftState.HANDED_TO_HUMAN:
+        hand_over = hand_over_words(conversation.handed_over_reason)
+    return AgentRun(
+        conversation,
+        tuple(steps),
+        path,
+        frozenset(sequence),
+        current,
+        source,
+        hand_over,
+    )
+
+
+def _label(node: str) -> str:
+    info = STEPS.get(node)
+    return info.label if info else node
+
+
+# --- the inspector the web app uses ----------------------------------------------------
+
+
+def thread_config(conversation_id: uuid.UUID) -> dict:
+    return {"configurable": {"thread_id": str(conversation_id)}}
+
+
+class AgentInspector:
+    """Reads the step log (db.agent_steps.SqlAgentLog) and, when a checkpointer is
+    available, the compiled graph's checkpoint history."""
+
+    def __init__(self, log, graph=None, clock=lambda: datetime.now(UTC)) -> None:
+        self._log = log
+        self._graph = graph
+        self._clock = clock
+
+    async def activity(self) -> Activity:
+        counts: dict[str, int] = dict(await self._log.end_state_counts())
+        for conversation, last in await self._log.active():
+            key = position(conversation, last)
+            counts[key] = counts.get(key, 0) + 1
+        return Activity(counts)
+
+    async def moves(
+        self, since: datetime, conversation_id: uuid.UUID | None = None
+    ) -> list[tuple[str, str]]:
+        """Transitions Conversations took since `since` (for travelling dots), oldest
+        first; only one Conversation's when `conversation_id` is given."""
+        return [
+            (r.node, r.next)
+            for r in await self._log.finished_since(since)
+            if r.next and (conversation_id is None or r.conversation_id == conversation_id)
+        ]
+
+    async def recent(self, limit: int = 20) -> list[ConversationRef]:
+        return await self._log.recent(limit)
+
+    async def run(self, conversation_id: uuid.UUID) -> AgentRun | None:
+        conversation = await self._log.conversation(conversation_id)
+        if conversation is None:
+            return None
+        records = await self._log.steps(conversation_id)
+        history: list[Any] = []
+        if self._graph is not None:
+            try:
+                async for snap in self._graph.aget_state_history(thread_config(conversation_id)):
+                    history.append(snap)
+            except Exception:  # the checkpoints are optional for this page
+                history = []
+        history.reverse()
+        return build_run(conversation, history, records, self._clock())

@@ -530,7 +530,7 @@ def test_architecture_without_status_shows_empty_state_and_fragment_is_503(clien
 def test_pages_use_no_inline_style_or_script(client, env):
     env.run_two_workers()
     login(client)
-    for path in ("/login", "/inbox", "/architecture", "/architecture/diagram"):
+    for path in ("/login", "/inbox", "/architecture", "/architecture/diagram", "/agent"):
         html = client.get(path).text
         assert not re.search(r"\sstyle\s*=", html), path
         assert not re.search(r"<style", html), path
@@ -543,7 +543,7 @@ def test_navigation_has_only_built_pages(client):
     login(client)
     html = client.get("/inbox").text
     nav = html[html.index("<nav") : html.index("</nav>")]
-    assert re.findall(r'href="([^"]+)"', nav) == ["/inbox", "/outbox", "/architecture"]
+    assert re.findall(r'href="([^"]+)"', nav) == ["/inbox", "/outbox", "/agent", "/architecture"]
     assert "admin" in nav
     assert "Sign out" in nav
 

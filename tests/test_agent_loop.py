@@ -17,11 +17,13 @@ from alc.agent.service import ConversationAgent
 from alc.domain import Category
 from alc.domain.orders import (
     DraftState,
+    HandOverReason,
     Hints,
     OutboundMode,
     OutboundTarget,
     ReplyKind,
     ReplyState,
+    hand_over_words,
 )
 from alc.queue import Ack, Nak
 from tests.fakes import (
@@ -449,3 +451,78 @@ async def test_a_reply_is_recorded_as_sending_before_it_is_sent(h):
     (row,) = h.store.replies
     assert row.state == ReplyState.SENT and row.actual_recipient == "allowed@example.test"
     assert row.body_text.startswith("[TEST MODE")
+
+
+# --- the step log and hand-over reasons (the Agent page) -------------------------------
+
+
+async def test_every_step_is_logged_with_its_trigger_and_a_draft_snapshot(h):
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="confirm")
+    steps = h.store.steps
+    assert [(s["node"], s["outcome"], s["next"]) for s in steps] == [
+        ("extract", "done", "resolve"),
+        ("resolve", "done", "collect"),
+        ("collect", "done", "confirm"),
+        ("confirm", "done", "wait"),
+        ("wait", "parked", None),
+        ("wait", "done", "interpret"),
+        ("interpret", "done", "finalise"),
+        ("finalise", "done", "Confirmed"),
+    ]
+    assert {s["trigger"] for s in steps[:5]} == {"new_mail"}
+    assert {s["trigger"] for s in steps[5:]} == {"sender_reply"}
+    assert len({s["run_id"] for s in steps[:5]}) == 1 and steps[5]["run_id"] != steps[0]["run_id"]
+    collected = steps[2]["draft"]
+    assert collected["state"] == "Awaiting Confirmation"
+    assert collected["service_point"] == "900001" and collected["requested_date"] == "2026-12-04"
+    assert "notes" not in collected and "notes_length" in collected
+
+
+async def test_a_step_log_failure_never_stops_the_loop(h):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("step log down")
+
+    h.store.record_step = broken
+    await h.known(entry("900001"))
+    conversation, _, outcome = await h.request(CLEAR)
+    assert outcome == Ack()
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+
+
+@pytest.mark.parametrize(
+    ("scenario", "reason"),
+    [
+        ("customer", HandOverReason.CUSTOMER_UNCLEAR),
+        ("confirmation", HandOverReason.CONFIRMATION_UNCLEAR),
+        ("model", HandOverReason.MODEL_UNAVAILABLE),
+    ],
+)
+async def test_each_hand_over_records_its_reason(h, scenario, reason):
+    await h.known(entry("900001"))
+    if scenario == "customer":
+        conversation, _, _ = await h.request(Hints(company="Unbekannt AG"))
+        await h.reply(conversation, hints=Hints(company="Immer noch unbekannt"))
+    elif scenario == "confirmation":
+        conversation, _, _ = await h.request(CLEAR)
+        await h.reply(conversation, intent="unclear")
+        await h.reply(conversation, intent="unclear")
+    else:
+        h.model.fail = LLMUnavailable("timeout")
+        conversation, mail_id, _ = await h.request(CLEAR)
+        for _ in range(2):
+            await h.agent.advance(mail_id)
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.HANDED_TO_HUMAN
+    assert draft.handed_over_reason == reason.value
+    assert hand_over_words(draft.handed_over_reason) != "Reason not recorded"
+
+
+def test_hand_over_words_are_plain():
+    assert hand_over_words("customer_unclear") == "Customer still unclear after one clarification"
+    assert hand_over_words("confirmation_unclear") == (
+        "No answer understood after 2 confirmation attempts"
+    )
+    assert hand_over_words("model_unavailable") == "Language model unavailable"
+    assert hand_over_words(None) == "Reason not recorded"

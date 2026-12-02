@@ -1,0 +1,38 @@
+{# state_timeline(steps, labels) — one Conversation's run through the Order Draft loop
+   (Agent page). Each step is an alc.agent.inspect.TimelineStep: the node's label, when it
+   ran, what started the run, how long it took or waited, and what changed (field: old →
+   new). Only structured values reach it; mail text is shown as "hidden" with a length. #}
+{% from "components/chip.html" import chip %}
+{% from "components/icon.html" import icon %}
+{% macro state_timeline(steps, labels) -%}
+<ol class="stimeline">
+  {%- for s in steps %}
+  {%- set tone = "amber" if s.node == "wait" else "blue" %}
+  <li class="stimeline__item stimeline__item--{{ tone }}{% if s.waiting_now or s.in_progress %} stimeline__item--now{% endif %}">
+    <span class="stimeline__marker" aria-hidden="true">{{ icon("clock" if s.node == "wait" else "dot") }}</span>
+    <article class="stimeline__card" aria-label="{{ s.label }}, {{ s.at|local_time_s }}">
+      <header class="stimeline__head">
+        <span class="stimeline__step">{{ s.label }}</span>
+        {%- if s.trigger %} {{ chip("Started by: " ~ s.trigger, "blue") }}{% endif %}
+        <time class="stimeline__time tabular" datetime="{{ s.at.isoformat() }}">{{ s.at|local_time_s }}</time>
+      </header>
+      <p class="stimeline__meta">
+        {%- if s.waiting_now %}<strong>Waiting for the Sender</strong> for {{ s.waited|duration }} so far
+        {%- elif s.in_progress %}<strong>Running now</strong>
+        {%- elif s.waited is not none %}Waited {{ s.waited|duration }} for the Sender
+        {%- else %}Took {{ s.duration|duration }}{% endif %}
+        {%- if s.next %} · then {{ labels.get(s.next, s.next) }}{% endif %}
+      </p>
+      {%- if s.changes %}
+      <dl class="stimeline__changes">
+        {%- for c in s.changes %}
+        <dt>{{ c.field }}</dt>
+        <dd>{% if c.old %}<span class="stimeline__old">{{ c.old }}</span> <span aria-label="becomes">→</span> {% endif %}{% if c.new %}{{ c.new }}{% else %}<span class="muted">cleared</span>{% endif %}</dd>
+        {%- endfor %}
+      </dl>
+      {%- endif %}
+    </article>
+  </li>
+  {%- endfor %}
+</ol>
+{%- endmacro %}

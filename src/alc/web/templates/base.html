@@ -28,6 +28,7 @@
       <ul class="rail__links">
         <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") or path.startswith("/conversations") %} aria-current="page"{% endif %}>{{ icon("inbox") }}<span>Inbox</span></a></li>
         <li><a class="rail__link" href="/outbox"{% if path.startswith("/outbox") %} aria-current="page"{% endif %}>{{ icon("outbox") }}<span>Outbox</span></a></li>
+        <li><a class="rail__link" href="/agent"{% if path.startswith("/agent") %} aria-current="page"{% endif %}>{{ icon("agent") }}<span>Agent</span></a></li>
         <li><a class="rail__link" href="/architecture"{% if path.startswith("/architecture") %} aria-current="page"{% endif %}>{{ icon("architecture") }}<span>Architecture</span></a></li>
       </ul>
       {% if user %}

@@ -26,6 +26,17 @@ async def test_readiness_and_components_with_real_services(migrated, nats_url, s
     assert views["openai"].notes == ()  # the unclassifiable count was read (zero)
 
 
+async def test_the_agent_page_reads_the_step_log_and_checkpoints(migrated, nats_url, sessions):
+    import uuid
+
+    settings = migrated.model_copy(update={"nats_url": nats_url})
+    async with production_services(settings) as services:
+        activity = await services.agent.activity()
+        assert all(n >= 0 for n in activity.counts.values())
+        assert await services.agent.run(uuid.uuid4()) is None
+        assert isinstance(await services.agent.recent(), list)
+
+
 async def test_openai_shows_mails_that_could_not_be_categorised(migrated, nats_url, sessions):
     from sqlalchemy import update
 

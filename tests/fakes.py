@@ -409,6 +409,7 @@ class FakeConversationStore:
         self.agent_claimed: dict[uuid.UUID, datetime | None] = {}
         self.locked: set[uuid.UUID] = set()
         self.crash_on_finish_reply: Exception | None = None  # raised once by finish_reply
+        self.steps: list[dict[str, Any]] = []
 
     async def by_token(self, token):
         return next((c for c in self.conversations.values() if c.thread_token == token), None)
@@ -489,6 +490,9 @@ class FakeConversationStore:
         self.replies.append(reply)
         self.audit.append({"action": "agent_reply", "detail": {"kind": kind.value}})
         return reply
+
+    async def record_step(self, conversation_id, **values):
+        self.steps.append({"conversation_id": conversation_id, "id": len(self.steps) + 1, **values})
 
     async def reply_for(self, inbound_mail_id, kind):
         return next(
@@ -766,3 +770,61 @@ def _fake_web_reads():
 
 
 _fake_web_reads()
+
+
+class FakeAgentLog:
+    """Mirrors alc.db.agent_steps.SqlAgentLog over a FakeConversationStore."""
+
+    def __init__(self, store: FakeConversationStore) -> None:
+        self.store = store
+
+    def _ref(self, conversation_id):
+        from alc.agent.inspect import ConversationRef
+
+        c = self.store.conversations[conversation_id]
+        d = self.store.drafts[conversation_id]
+        return ConversationRef(
+            c.id, c.thread_token, d.state, c.last_activity_at, d.handed_over_reason
+        )
+
+    def _records(self, conversation_id=None):
+        from alc.agent.inspect import StepRecord
+
+        return [
+            StepRecord(**{k: v for k, v in s.items() if k != "id"}, id=s["id"])
+            for s in self.store.steps
+            if conversation_id is None or s["conversation_id"] == conversation_id
+        ]
+
+    async def conversation(self, conversation_id):
+        return self._ref(conversation_id) if conversation_id in self.store.conversations else None
+
+    async def steps(self, conversation_id):
+        return self._records(conversation_id)
+
+    async def end_state_counts(self):
+        from alc.domain.orders import FINAL_STATES, DraftState
+
+        counts: dict[str, int] = {}
+        for d in self.store.drafts.values():
+            if d.state in FINAL_STATES or d.state == DraftState.STALLED:
+                counts[d.state.value] = counts.get(d.state.value, 0) + 1
+        return counts
+
+    async def active(self):
+        from alc.domain.orders import FINAL_STATES, DraftState
+
+        out = []
+        for cid, d in self.store.drafts.items():
+            if d.state in FINAL_STATES or d.state == DraftState.STALLED:
+                continue
+            records = self._records(cid)
+            out.append((self._ref(cid), records[-1] if records else None))
+        return out
+
+    async def finished_since(self, since, limit=200):
+        return [r for r in self._records() if r.outcome == "done" and r.finished_at > since][:limit]
+
+    async def recent(self, limit=20):
+        refs = [self._ref(cid) for cid in self.store.conversations]
+        return sorted(refs, key=lambda r: r.last_activity_at, reverse=True)[:limit]

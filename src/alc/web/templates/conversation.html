@@ -13,13 +13,20 @@
     <h1>Conversation {{ view.conversation.thread_token }}</h1>
     <p class="muted">What this Order Draft is: the mails with the Sender, what the agent understood, and what would have been sent.</p>
   </div>
-  {{ button("Back to Inbox", "quiet", href="/inbox") }}
+  <div class="panel__actions">
+    {{ button("Back to Inbox", "quiet", href="/inbox", icon_name="back") }}
+    {{ button("See how the agent handled this", "secondary", href="/agent?conversation=" ~ view.conversation.id, icon_name="agent") }}
+  </div>
 </header>
 <div class="split">
   {% call panel("Order Draft", strong=True, id="order-draft") %}
   <dl class="meta">
     <dt>Draft State</dt>
     <dd>{{ chip(draft.state.value, draft_state_tone(draft.state)) }}{% if draft.awaiting_since and not final %} <span class="muted">waiting for the Sender since {{ draft.awaiting_since|local_time }}</span>{% endif %}</dd>
+    {% if draft.state.value == "Handed to Human" %}
+    <dt>Why a person</dt>
+    <dd class="run-meta__reason">{{ hand_over_words(draft.handed_over_reason) }}</dd>
+    {% endif %}
     <dt>Customer</dt>
     <dd>{% if draft.customer_number %}{{ draft.customer_name or "" }} <span class="muted tabular">({{ draft.customer_number }})</span>{% else %}<span class="muted">Not resolved yet</span>{% endif %}</dd>
     <dt>Location</dt>

@@ -122,6 +122,13 @@
   --graph-pop-width: 460px;
   --graph-pop-bg: var(--zt-white);
 
+  /* Agent page (the Order Draft loop) */
+  --agent-edge-wait: rgba(238, 168, 92, 0.85); /* amber-500: waits for the Sender */
+  --agent-edge-handover: rgba(214, 69, 69, 0.7); /* red-500: hands over to a person */
+  --agent-path: var(--zt-blue-700); /* the path one Conversation took */
+  --agent-path-halo: rgba(0, 78, 145, 0.18);
+  --agent-wait-bg: linear-gradient(180deg, rgba(255, 252, 246, 0.98) 0%, rgba(253, 246, 234, 0.94) 100%);
+
   /* Shape */
   --radius-lg: 20px;
   --radius-md: 12px;

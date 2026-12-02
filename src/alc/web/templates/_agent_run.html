@@ -1,0 +1,29 @@
+{# One Conversation's run (the Agent page with ?conversation=): where it is, why it was
+   handed over, and its steps. Structured values only: no mail text. #}
+{% from "components/chip.html" import chip %}
+{% from "components/empty.html" import empty %}
+{% from "components/state_timeline.html" import state_timeline %}
+<section id="agent-run" class="glass panel glass--strong" aria-labelledby="agent-run-title"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="panel__head">
+    <h2 id="agent-run-title">Step by step</h2>
+  </div>
+  <dl class="meta run-meta">
+    <dt>Draft State</dt>
+    <dd>{{ chip(run.conversation.state.value, draft_state_tone(run.conversation.state)) }}</dd>
+    <dt>Now</dt>
+    <dd>{% if run.current in ("Confirmed", "Declined", "Handed to Human", "Stalled") %}Ended: {{ run.current }}{% else %}{{ node_labels.get(run.current, run.current) }}{% endif %}</dd>
+    {%- if run.hand_over %}
+    <dt>Why a person</dt>
+    <dd class="run-meta__reason">{{ run.hand_over }}</dd>
+    {%- endif %}
+    {%- if run.source == "step log" %}
+    <dt>Source</dt>
+    <dd class="muted">Step log only: the agent's saved state is no longer kept for this Conversation.</dd>
+    {%- endif %}
+  </dl>
+  {% if run.steps %}
+  {{ state_timeline(run.steps, node_labels) }}
+  {% else %}
+  {{ empty("No step history", "This Conversation ran before the agent kept a step history, or its history was deleted with the retention purge. Its Order Draft and mails are still on the Conversation page.", icon_name="clock", action_label="Open Conversation", action_href="/conversations/" ~ run.conversation.id) }}
+  {% endif %}
+</section>

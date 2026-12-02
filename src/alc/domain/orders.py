@@ -51,6 +51,39 @@ def draft_state_tone(state: DraftState | str | None) -> str:
     return _DRAFT_TONES.get(DraftState(state), "neutral")
 
 
+class HandOverReason(StrEnum):
+    """Why an Order Draft was Handed to Human (stored on the draft)."""
+
+    CUSTOMER_UNCLEAR = "customer_unclear"
+    DETAILS_INCOMPLETE = "details_incomplete"
+    CONFIRMATION_UNCLEAR = "confirmation_unclear"
+    SERVICE_POINT_GONE = "service_point_gone"
+    MODEL_UNAVAILABLE = "model_unavailable"
+
+
+def hand_over_words(reason: str | None, *, details_rounds: int = 3, confirmations: int = 2) -> str:
+    """The reason in plain words, for people."""
+    words = {
+        HandOverReason.CUSTOMER_UNCLEAR: "Customer still unclear after one clarification",
+        HandOverReason.DETAILS_INCOMPLETE: (
+            f"Details still missing after {details_rounds} requests"
+        ),
+        HandOverReason.CONFIRMATION_UNCLEAR: (
+            f"No answer understood after {confirmations} confirmation attempts"
+        ),
+        HandOverReason.SERVICE_POINT_GONE: (
+            "The service point is no longer in the Location directory"
+        ),
+        HandOverReason.MODEL_UNAVAILABLE: "Language model unavailable",
+    }
+    if reason is None:
+        return "Reason not recorded"
+    try:
+        return words[HandOverReason(reason)]
+    except ValueError:
+        return "Reason not recorded"
+
+
 class ReplyKind(StrEnum):
     CLARIFICATION = "clarification"
     DETAILS = "details"
@@ -101,6 +134,13 @@ TARGET_NAMES = {
 
 # What the Sender may request, in the order history's own words (AUFTRAGSART).
 ACTIONS = ("stellen", "tauschen", "leeren", "holen", "Sack abholen")
+ACTION_NAMES = {
+    "stellen": "Place a container",
+    "tauschen": "Exchange the container",
+    "leeren": "Empty the container",
+    "holen": "Collect the container",
+    "Sack abholen": "Collect the bag",
+}
 
 # --- thread tokens -------------------------------------------------------------------
 
@@ -165,6 +205,7 @@ class OrderDraft:
     awaiting_since: datetime | None = None
     confirmed_at: datetime | None = None
     updated_at: datetime | None = None
+    handed_over_reason: str | None = None  # a HandOverReason value
 
 
 @dataclass(frozen=True, slots=True)

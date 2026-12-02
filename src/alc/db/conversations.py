@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from alc.db.models import (
     AgentReplyRow,
+    AgentStepRow,
     AuditLogRow,
     ConversationRow,
     InboundMailRow,
@@ -271,6 +272,11 @@ class SqlConversationStore:
             await s.flush()
             await s.refresh(row)
             return _draft(row)
+
+    async def record_step(self, conversation_id: uuid.UUID, **values) -> None:
+        """Add a row to the step log (alc.agent.graph._record_step)."""
+        async with self._sessions.begin() as s:
+            s.add(AgentStepRow(conversation_id=conversation_id, **values))
 
     async def reply_exists(self, inbound_mail_id: uuid.UUID, kind: ReplyKind) -> bool:
         async with self._sessions() as s:

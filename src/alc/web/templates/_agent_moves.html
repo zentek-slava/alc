@@ -1,0 +1,12 @@
+{# Dots for the transitions Conversations took since the last refresh; each runs once.
+   `since` goes back with the next refresh. Hidden with reduced motion (.gdot). #}
+<div id="agent-moves" class="amoves"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <input type="hidden" id="agent-since" name="since" value="{{ since }}">
+  {%- if dots %}
+  <svg class="amoves__svg" viewBox="0 0 {{ picture.width }} {{ picture.height }}" focusable="false" aria-hidden="true">
+    {%- for e, begin in dots %}
+    <circle class="gdot amove amove--{{ e.kind }}" r="7" opacity="0"><animateMotion path="{{ e.d }}" dur="1.8s" begin="{{ begin }}s" fill="freeze"/><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.1;0.85;1" dur="1.8s" begin="{{ begin }}s" fill="freeze"/></circle>
+    {%- endfor %}
+  </svg>
+  {%- endif %}
+</div>

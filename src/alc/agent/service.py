@@ -15,7 +15,8 @@ from datetime import timedelta
 from langgraph.types import Command
 
 from alc.adapters.llm import LLMError, LLMUnavailable
-from alc.domain.orders import FINAL_STATES, DraftState
+from alc.agent.graph import RUN_ID, RUN_TRIGGER
+from alc.domain.orders import FINAL_STATES, DraftState, HandOverReason
 from alc.logging import get_logger
 from alc.queue import Ack, Nak, Outcome
 from alc.status import components as c
@@ -63,6 +64,12 @@ class ConversationAgent:
             if claimed is None:
                 log.info("agent_claim_skipped", inbound_mail_id=str(mail_id))
                 return Ack()
+            RUN_ID.set(uuid.uuid4())
+            RUN_TRIGGER.set(
+                "retry"
+                if claimed.agent_attempts > 1
+                else ("simulated_reply" if mail.simulated else "sender_reply")
+            )
             try:
                 await self._run(conversation_id, mail_id)
             except LLMError as exc:
@@ -86,6 +93,8 @@ class ConversationAgent:
         for _ in range(3):
             snapshot = await self._graph.aget_state(config)
             if not snapshot.values:
+                if RUN_TRIGGER.get() != "retry":
+                    RUN_TRIGGER.set("new_mail")
                 state = {
                     "conversation_id": str(conversation_id),
                     "mail_id": mail,
@@ -104,7 +113,9 @@ class ConversationAgent:
                 await self._graph.ainvoke(Command(resume={"mail_id": mail}), config)
                 return
             # An earlier run stopped between nodes (a crash): finish it first.
+            trigger = RUN_TRIGGER.set("retry")
             await self._graph.ainvoke(None, config)
+            RUN_TRIGGER.reset(trigger)
 
     async def _retry_later(
         self, conversation_id: uuid.UUID, mail_id: uuid.UUID, attempt: int
@@ -113,7 +124,10 @@ class ConversationAgent:
             draft = await self._store.draft(conversation_id)
             if draft.state not in FINAL_STATES:
                 await self._store.update_draft(
-                    draft.id, state=DraftState.HANDED_TO_HUMAN, awaiting_since=None
+                    draft.id,
+                    state=DraftState.HANDED_TO_HUMAN,
+                    awaiting_since=None,
+                    handed_over_reason=HandOverReason.MODEL_UNAVAILABLE.value,
                 )
             await self._store.mark_handled(mail_id)
             log.error("agent_gave_up", inbound_mail_id=str(mail_id), attempts=attempt)
