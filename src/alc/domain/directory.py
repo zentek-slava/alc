@@ -62,9 +62,10 @@ MAX_TEXT = 300
 
 # Order history writes order numbers as "En" + 8 digits; Senders and models write "EN".
 # Both are matched against the whole string (`fullmatch`): with `match`, a `$` would
-# also accept a trailing newline.
-ORDER_NUMBER = re.compile(r"EN\d{8}", re.IGNORECASE)
-PATTERN = re.compile(r"EN\d{0,8}%?")
+# also accept a trailing newline. Digits are ASCII only: `\d` (and str.isdigit) would also
+# take Arabic-Indic or fullwidth digits, which no order number has.
+ORDER_NUMBER = re.compile(r"EN[0-9]{8}", re.IGNORECASE | re.ASCII)
+PATTERN = re.compile(r"EN[0-9]{0,8}%?", re.ASCII)
 
 
 def is_order_number(value: object) -> bool:

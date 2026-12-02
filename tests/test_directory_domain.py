@@ -335,3 +335,20 @@ def test_near_duplicates_are_told_apart_by_the_postcode():
     )
     decision = decide_resolution(candidates)
     assert decision.resolved is not None and decision.resolved.customer_number == "1000001"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "EN" + "١٢٣٤٥٦٧٨",  # Arabic-Indic digits
+        "EN" + "１２３４５６７８",  # fullwidth digits
+        "EN1234567٨",  # one non-ASCII digit
+    ],
+)
+def test_order_numbers_and_patterns_accept_ascii_digits_only(value):
+    from alc.domain.directory import is_order_number, is_pattern
+    from alc.domain.orders import Hints
+
+    assert not is_order_number(value)
+    assert not is_pattern(value) and not is_pattern(value + "%")
+    assert Hints(order_numbers=[value]).cited_orders == []
