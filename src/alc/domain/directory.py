@@ -284,19 +284,31 @@ class ScanCursor:
     """Where the directory refresh stands: a stack of prefixes still to call.
 
     The last element is called next. A call that returns the row cap pushes the ten
-    one-digit-longer prefixes, the highest (newest order numbers) on top.
+    one-digit-longer prefixes, the highest (newest order numbers) on top. A prefix whose
+    call fails in MAX_FAILED_RUNS runs in a row is split one digit deeper (or, at full
+    length, skipped for this cycle) so it cannot hold up the rest of the scan.
     """
 
     pending: list[str] = field(default_factory=list)
     cycle: int = 0  # completed full scans
     calls_in_cycle: int = 0
+    failed_prefix: str | None = None  # the prefix whose call failed in the last run(s)
+    failed_runs: int = 0  # consecutive runs in which that prefix failed
+    skipped: list[str] = field(default_factory=list)  # full order numbers given up this cycle
 
     def next_prefix(self) -> str | None:
         return self.pending[-1] if self.pending else None
 
     def to_json(self) -> str:
         return json.dumps(
-            {"pending": self.pending, "cycle": self.cycle, "calls_in_cycle": self.calls_in_cycle}
+            {
+                "pending": self.pending,
+                "cycle": self.cycle,
+                "calls_in_cycle": self.calls_in_cycle,
+                "failed_prefix": self.failed_prefix,
+                "failed_runs": self.failed_runs,
+                "skipped": self.skipped,
+            }
         )
 
     @classmethod
@@ -305,10 +317,14 @@ class ScanCursor:
             return cls()
         data = json.loads(text)
         pending = [p for p in data.get("pending", []) if is_pattern(p)]
+        failed = data.get("failed_prefix")
         return cls(
             pending=pending,
             cycle=int(data.get("cycle", 0)),
             calls_in_cycle=int(data.get("calls_in_cycle", 0)),
+            failed_prefix=failed if is_pattern(failed) else None,
+            failed_runs=int(data.get("failed_runs", 0)) if is_pattern(failed) else 0,
+            skipped=[p for p in data.get("skipped", []) if is_pattern(p)],
         )
 
 
@@ -328,7 +344,45 @@ def next_cursor_after_call(
     pending = [p for p in cursor.pending if p != prefix]
     if rows_returned >= cap and len(prefix) < FULL_PATTERN_LENGTH:
         pending.extend(f"{prefix}{d}" for d in range(10))  # "…9" ends on top
-    return replace(cursor, pending=pending, calls_in_cycle=cursor.calls_in_cycle + 1)
+    failed = (
+        (None, 0)
+        if prefix == cursor.failed_prefix
+        else (
+            cursor.failed_prefix,
+            cursor.failed_runs,
+        )
+    )
+    return replace(
+        cursor,
+        pending=pending,
+        calls_in_cycle=cursor.calls_in_cycle + 1,
+        failed_prefix=failed[0],
+        failed_runs=failed[1],
+    )
+
+
+MAX_FAILED_RUNS = 3
+
+
+def next_cursor_after_failure(
+    cursor: ScanCursor, prefix: str, max_failed_runs: int = MAX_FAILED_RUNS
+) -> tuple[ScanCursor, str | None]:
+    """Count a run that failed on `prefix`. After `max_failed_runs` such runs in a row the
+    prefix is split into its ten one-digit-longer prefixes ("split") or, when it is a
+    full order number, dropped for this cycle ("skipped"); otherwise nothing changes
+    but the count (None)."""
+    runs = cursor.failed_runs + 1 if cursor.failed_prefix == prefix else 1
+    if runs < max_failed_runs:
+        return replace(cursor, failed_prefix=prefix, failed_runs=runs), None
+    pending = [p for p in cursor.pending if p != prefix]
+    if len(prefix) < FULL_PATTERN_LENGTH:
+        pending.extend(f"{prefix}{d}" for d in range(10))
+        return replace(cursor, pending=pending, failed_prefix=None, failed_runs=0), "split"
+    skipped = [*cursor.skipped, prefix]
+    return (
+        replace(cursor, pending=pending, failed_prefix=None, failed_runs=0, skipped=skipped),
+        "skipped",
+    )
 
 
 # --- search candidates ---------------------------------------------------------------
