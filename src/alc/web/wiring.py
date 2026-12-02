@@ -16,6 +16,7 @@ from alc.db.directory import SqlLocationDirectory
 from alc.db.feedback import SqlFeedbackStore
 from alc.db.knowledge import SqlEmbeddingHealth, SqlKnowledgeStore
 from alc.db.llm_usage import SqlAppSettings, SqlUsageStore
+from alc.db.nav import SqlNavCounts
 from alc.db.repositories import (
     SqlAuditLog,
     SqlLoginThrottle,
@@ -94,6 +95,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 scaling_history=SqlScalingSamples(sessions).recent,
                 feedback=SqlFeedbackStore(sessions),
                 directory=SqlLocationDirectory(sessions),
+                nav_counts=SqlNavCounts(sessions).counts,
             )
     finally:
         stop.set()

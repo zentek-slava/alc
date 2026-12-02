@@ -61,6 +61,9 @@ from alc.web.agent_layout import AgentPicture, agent_picture
 from alc.web.feedback import add_feedback_routes
 from alc.web.graph_layout import GraphLayout, layout_graph
 from alc.web.knowledge import add_knowledge_routes
+from alc.web.nav import REFRESH_SECONDS, STATE_VIEWS, CachedCounts, build_nav, search_entries
+from alc.web.nav import SEARCH_CONVERSATIONS as NAV_SEARCH_LIMIT
+from alc.web.scene import demo_document, json_island
 from alc.web.security import (
     SESSION_LIFETIME_SECONDS,
     CsrfFailed,
@@ -205,6 +208,17 @@ INBOX_VIEWS = (
     ("waiting", "Waiting for Sender"),
     ("confirmed", "Confirmed"),
 )
+# Views the navigation tree links to; shown as one extra filter while they are chosen.
+INBOX_TREE_VIEWS = {
+    "conversations": "In a Conversation",
+    **{view: state.value for view, state in STATE_VIEWS.items()},
+}
+INBOX_COUNT_KEYS = {
+    "all": "inbox.all",
+    "needs-person": "inbox.needs-person",
+    "waiting": "inbox.waiting",
+    "confirmed": "inbox.confirmed",
+}
 OUTBOX_TARGETS = (("all", "All targets"), *((t.value, TARGET_NAMES[t]) for t in OutboundTarget))
 SIMULATED_REPLY_MAX = 5000
 AGENT_RECENT = 20
@@ -320,6 +334,7 @@ def make_templates() -> Jinja2Templates:
     env.filters["pretty_json"] = _pretty_json
     env.filters["usd"] = _usd
     env.filters["thousands"] = _thousands
+    env.filters["json_island"] = json_island
     env.globals["category_tone"] = category_tone
     env.globals["draft_state_tone"] = draft_state_tone
     env.globals["needs_person_states"] = NEEDS_A_PERSON
@@ -379,10 +394,30 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     def svc(request: Request) -> WebServices:
         return request.app.state.services
 
+    def nav_counts(request: Request) -> CachedCounts | None:
+        """The navigation tree's counts, cached for a few seconds (alc.web.nav)."""
+        load = svc(request).nav_counts
+        if load is None:
+            return None
+        cache = getattr(request.app.state, "nav_counts", None)
+        if cache is None:
+            cache = request.app.state.nav_counts = CachedCounts(load)
+        return cache
+
     def render(request: Request, name: str, status_code: int = 200, **context) -> HTMLResponse:
         context.setdefault("user", current_user(request))
         context["csrf_token"] = csrf_token(request)
         context["path"] = request.url.path
+        # A page never waits for the tree's counts: it shows what the cache holds and
+        # the tree refreshes itself from /nav/counts.
+        cache = nav_counts(request)
+        context["nav"] = build_nav(
+            request.url.path,
+            request.query_params,
+            cache.peek() if cache else None,
+            dev_tools=settings.dev_tools_enabled,
+        )
+        context["nav_refresh_seconds"] = REFRESH_SECONDS
         return templates.TemplateResponse(request, name, context, status_code=status_code)
 
     @app.exception_handler(NotAuthenticated)
@@ -419,6 +454,37 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> Response:
         return RedirectResponse("/static/img/favicon.svg", status_code=301)
+
+    # --- shell: the tree's counts, the search palette's list -------------------
+
+    @app.get("/nav/counts", response_class=HTMLResponse)
+    async def nav_counts_fragment(request: Request, user: str = Depends(require_user)) -> Response:
+        """The tree's counts as out-of-band spans (numbers only): the tree keeps its
+        layout, its open folders and the keyboard focus while they refresh."""
+        cache = nav_counts(request)
+        counts = await cache.get() if cache else None
+        nav = build_nav("", {}, counts, dev_tools=settings.dev_tools_enabled)
+        return templates.TemplateResponse(request, "_nav_counts.html", {"nav": nav})
+
+    @app.get("/search.json")
+    async def search_list(request: Request, user: str = Depends(require_user)) -> JSONResponse:
+        """What the search palette (⌘K) can open: the pages and recent Conversations by
+        thread token and Draft State. Nothing from a mail is in this list."""
+        conversations = []
+        agent = svc(request).agent
+        if agent is not None:
+            try:
+                conversations = await agent.recent(NAV_SEARCH_LIMIT)
+            except Exception as exc:  # the pages are still searchable
+                log.warning("search_conversations_unavailable", error=type(exc).__name__)
+        return JSONResponse({"entries": search_entries(conversations)})
+
+    if settings.dev_tools_enabled:
+
+        @app.get("/dev/scene", response_class=HTMLResponse)
+        async def dev_scene(request: Request, user: str = Depends(require_user)) -> Response:
+            """Developer page: the scene kit drawing a synthetic scene inside the shell."""
+            return render(request, "dev_scene.html", scene=demo_document().to_dict())
 
     # --- auth ----------------------------------------------------------------
 
@@ -493,7 +559,19 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         return RedirectResponse("/inbox", status_code=303)
 
     def _view_name(view: str) -> str:
-        return view if view in dict(INBOX_VIEWS) else "all"
+        return view if view in dict(INBOX_VIEWS) or view in INBOX_TREE_VIEWS else "all"
+
+    def _inbox_views(view: str) -> tuple[tuple[str, str], ...]:
+        if view in INBOX_TREE_VIEWS:
+            return (*INBOX_VIEWS, (view, INBOX_TREE_VIEWS[view]))
+        return INBOX_VIEWS
+
+    def _inbox_counts(request: Request) -> dict[str, int]:
+        cache = nav_counts(request)
+        counts = cache.peek() if cache else None
+        if counts is None:
+            return {}
+        return {v: n for v, key in INBOX_COUNT_KEYS.items() if (n := counts.get(key)) is not None}
 
     async def _inbox_rows(request: Request, view: str):
         services = svc(request)
@@ -508,6 +586,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     ) -> Response:
         view = _view_name(view)
         rows = await _inbox_rows(request, view)
+        cache = nav_counts(request)
+        if cache is not None:
+            await cache.get()  # the filter counts: at most one refresh per few seconds
         cases = 0
         conversations = svc(request).conversations
         if view == "needs-person" and conversations is not None:
@@ -517,7 +598,13 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             except Exception as exc:  # a note only; the Inbox still opens
                 log.warning("salesforce_counts_unavailable", error=type(exc).__name__)
         return render(
-            request, "inbox.html", rows=rows, view=view, views=INBOX_VIEWS, cases_by_hand=cases
+            request,
+            "inbox.html",
+            rows=rows,
+            view=view,
+            views=_inbox_views(view),
+            view_counts=_inbox_counts(request),
+            cases_by_hand=cases,
         )
 
     @app.get("/inbox/rows", response_class=HTMLResponse)
@@ -526,7 +613,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     ) -> Response:
         view = _view_name(view)
         rows = await _inbox_rows(request, view)
-        return render(request, "_inbox_rows.html", rows=rows, view=view, views=INBOX_VIEWS)
+        return render(request, "_inbox_rows.html", rows=rows, view=view, views=_inbox_views(view))
 
     def _not_found(request: Request, title: str, message: str) -> HTMLResponse:
         return render(request, "error.html", status_code=404, title=title, message=message)

@@ -798,6 +798,10 @@ class SqlConversationStore:
             )
         elif view == "confirmed":
             stmt = stmt.where(OrderDraftRow.state == DraftState.CONFIRMED.value)
+        elif view == "conversations":  # the navigation tree's "Conversations"
+            stmt = stmt.where(InboundMailRow.conversation_id.is_not(None))
+        elif view.startswith("state-"):  # one Draft State, e.g. "state-awaiting-confirmation"
+            stmt = stmt.where(func.lower(func.replace(OrderDraftRow.state, " ", "-")) == view[6:])
         async with self._sessions() as s:
             rows = await s.execute(stmt)
             return [

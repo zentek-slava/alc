@@ -841,6 +841,12 @@ def _fake_web_reads():
                 continue
             if view == "confirmed" and state != DraftState.CONFIRMED:
                 continue
+            if view == "conversations" and m.conversation_id is None:
+                continue
+            if view.startswith("state-") and (
+                state is None or state.value.lower().replace(" ", "-") != view[6:]
+            ):
+                continue
             token = self.conversations[m.conversation_id].thread_token if draft else None
             followed = self.conversations.get(m.follows_conversation_id)
             rows.append(InboxRow(m, state, token, followed.thread_token if followed else None))

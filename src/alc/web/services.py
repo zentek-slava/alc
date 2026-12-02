@@ -80,3 +80,5 @@ class WebServices:
     feedback: Any = None
     # The Location Directory, for the candidates on "Mark as incorrect".
     directory: Any = None
+    # Counts for the navigation tree (alc.db.nav.SqlNavCounts.counts); None: no counts.
+    nav_counts: Callable[[], Awaitable[dict[str, int]]] | None = None

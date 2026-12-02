@@ -10,44 +10,79 @@
   <link rel="stylesheet" href="/static/css/components.css">
   <script src="/static/js/htmx.min.js" defer></script>
   <script src="/static/js/app.js" defer></script>
+  {% block scripts %}{% endblock %}
 </head>
-{% from "components/icon.html" import icon %}
-<body>
-  <div class="backdrop" aria-hidden="true">
-    <div class="backdrop__field backdrop__field--a"></div>
-    <div class="backdrop__field backdrop__field--b"></div>
-  </div>
+{% from "components/icon.html" import icon, folder_icon, brand_mark %}
+<body{% if user %} data-search="/search.json"{% endif %}>
   {% block body %}
   <a class="skip-link" href="#main">Skip to content</a>
+  {# The shell: a top bar, the navigation tree on the left, the content, and (where a
+     page fills the `aside` block) a context panel on the right. #}
+  <header class="topbar">
+    <button class="iconbtn topbar__menu" type="button" id="nav-toggle" aria-label="Open navigation" aria-expanded="false" aria-controls="tree">{{ icon("menu") }}</button>
+    <a class="brand" href="/inbox">{{ brand_mark() }}<span class="brand__text">ALC<small>AL-Customer</small></span></a>
+    {% if user %}
+    <button class="searchbox" type="button" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">{{ icon("search") }}<span class="searchbox__text">Search pages and Conversations…</span><kbd data-shortcut>Ctrl K</kbd></button>
+    <div class="topbar__user">
+      <span class="avatar" aria-hidden="true">{{ user[:1]|upper }}</span>
+      <span class="topbar__who">Signed in as<strong>{{ user }}</strong></span>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button button--quiet button--sm" type="submit">{{ icon("sign-out") }}<span class="button__label">Sign out</span></button>
+      </form>
+    </div>
+    {% endif %}
+  </header>
   <div class="shell">
-    <nav class="glass rail" aria-label="Main">
-      <span class="rail__brand">
-        <span class="brand-mark" aria-hidden="true">{{ icon("mail") }}</span>
-        <span class="rail__brand-text">ALC<small>AL-Customer</small></span>
-      </span>
-      <ul class="rail__links">
-        <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") or path.startswith("/conversations") %} aria-current="page"{% endif %}>{{ icon("inbox") }}<span>Inbox</span></a></li>
-        <li><a class="rail__link" href="/outbox"{% if path.startswith("/outbox") %} aria-current="page"{% endif %}>{{ icon("outbox") }}<span>Outbox</span></a></li>
-        <li><a class="rail__link" href="/knowledge"{% if path.startswith("/knowledge") %} aria-current="page"{% endif %}>{{ icon("knowledge") }}<span>Knowledge</span></a></li>
-        <li><a class="rail__link" href="/feedback"{% if path.startswith("/feedback") %} aria-current="page"{% endif %}>{{ icon("feedback") }}<span>Feedback</span></a></li>
-        <li><a class="rail__link" href="/agent"{% if path.startswith("/agent") %} aria-current="page"{% endif %}>{{ icon("agent") }}<span>Agent</span></a></li>
-        <li><a class="rail__link" href="/architecture"{% if path.startswith("/architecture") %} aria-current="page"{% endif %}>{{ icon("architecture") }}<span>Architecture</span></a></li>
+    <nav class="tree" id="tree" aria-label="Main">
+      <div class="tree__head"><span class="tree__title">{{ folder_icon() }}ALC</span><span class="tree__meta">AL-Customer</span></div>
+      {% if nav %}
+      <ul class="tree__list">
+        {%- for g in nav.groups %}
+        <li class="tree__group tone-{{ g.tone }}{% if g.open %} is-open{% endif %}">
+          <div class="tree__row{% if g.current %} is-current{% endif %}">
+            <button class="tree__toggle" type="button" aria-expanded="{{ "true" if g.open else "false" }}" aria-controls="tree-{{ g.key }}" aria-label="{{ g.label }}: show or hide">{{ icon("chevron") }}</button>
+            <a class="tree__link" href="{{ g.href }}"{% if g.current %} aria-current="page"{% endif %}>{{ folder_icon() }}<span class="tree__label">{{ g.label }}</span></a>
+            {%- if g.count_key %}<span class="tree__count" id="nc-g-{{ g.key }}">{{ nav.counts.get(g.count_key) if nav.counts.get(g.count_key) is not none }}</span>{% endif %}
+          </div>
+          <ul class="tree__items" id="tree-{{ g.key }}"{% if not g.open %} hidden{% endif %}>
+            {%- for item in g.items %}
+            <li><a class="tree__item" href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}>
+              {%- if item.dot %}<span class="dot dot--{{ item.dot }}" aria-hidden="true"></span>{% else %}{{ icon("file") }}{% endif -%}
+              <span class="tree__label">{{ item.label }}</span>
+              {%- if item.count_key %}<span class="tree__count" id="nc-{{ item.key }}">{{ nav.counts.get(item.count_key) if nav.counts.get(item.count_key) is not none }}</span>{% endif -%}
+            </a></li>
+            {%- endfor %}
+          </ul>
+        </li>
+        {%- endfor %}
       </ul>
-      {% if user %}
-      <div class="rail__user">
-        <span class="rail__avatar" aria-hidden="true">{{ user[:1]|upper }}</span>
-        <span class="rail__user-name">Signed in as<strong>{{ user }}</strong></span>
-        <form method="post" action="/logout">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button class="button button--quiet rail__signout" type="submit">{{ icon("sign-out") }}<span>Sign out</span></button>
-        </form>
-      </div>
+      {# Counts refresh without touching the tree's layout: the response carries numbers
+         only, one out-of-band span per count (templates/_nav_counts.html). #}
+      {% if user %}<div id="nav-counts" hidden hx-get="/nav/counts" hx-trigger="load, every {{ nav_refresh_seconds }}s" hx-swap="innerHTML"></div>{% endif %}
       {% endif %}
     </nav>
-    <main class="content" id="main" tabindex="-1">
+    {# A page that fills the `aside` block gets the right-hand context panel; `content_class`
+       adds modifiers such as " content--steps has-stepper" (step-through pages). #}
+    {%- set has_aside = self.aside()|trim != "" %}
+    <main class="content{% if has_aside %} content--aside{% endif %}{% block content_class %}{% endblock %}" id="main" tabindex="-1">
+      {% if has_aside %}<div class="content__main">{% endif %}
       {% block content %}{% endblock %}
+      {% if has_aside %}</div>
+      <aside class="content__aside" aria-label="{% block aside_label %}Details{% endblock %}">
+        {% block aside %}{% endblock %}
+      </aside>
+      {% endif %}
     </main>
   </div>
+  <div class="scrim" id="scrim"></div>
+  {% if user %}
+  <div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="Search" hidden>
+    <div class="palette__field">{{ icon("search") }}<input class="palette__input" type="text" id="palette-input" placeholder="Search pages and Conversations…" autocomplete="off" spellcheck="false" aria-label="Search pages and Conversations" aria-controls="palette-list"><kbd>Esc</kbd></div>
+    <ul class="palette__list" id="palette-list" role="listbox" aria-label="Results"></ul>
+    <p class="palette__hint"><kbd>↑</kbd><kbd>↓</kbd> move <span aria-hidden="true">·</span> <kbd>Enter</kbd> open <span aria-hidden="true">·</span> <kbd>Esc</kbd> close</p>
+  </div>
+  {% endif %}
   {% endblock %}
 </body>
 </html>

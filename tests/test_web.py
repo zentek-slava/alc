@@ -177,8 +177,10 @@ def test_unauthenticated_htmx_request_gets_hx_redirect(client):
 def test_static_files_are_public(client):
     assert client.get("/static/css/tokens.css").status_code == 200
     assert client.get("/static/js/htmx.min.js").status_code == 200
-    font = client.get("/static/fonts/roboto-latin-400-normal.woff2")
+    font = client.get("/static/fonts/JetBrainsMono-Regular.woff2")
     assert font.headers["content-type"] == "font/woff2"
+    # the typeface ships with its licence (SIL Open Font License)
+    assert "SIL OPEN FONT LICENSE" in client.get("/static/fonts/LICENSE-JetBrainsMono-OFL.txt").text
 
 
 def test_login_sets_httponly_lax_session_cookie_and_audits(client, env):
@@ -366,7 +368,7 @@ async def test_inbox_lists_mail_with_category_chip(client, env):
     html = client.get("/inbox").text
     assert "Bitte Abholung Container 1" in html
     assert "Erika Beispiel 1" in html
-    assert "chip--amber" in html and "Reklamation" in html
+    assert "chip--peach" in html and "Reklamation" in html
     assert "90 %" in html
     assert f'href="/inbound-mail/{mail_id}"' in html
     assert 'hx-trigger="every 10s"' in html
@@ -538,22 +540,35 @@ def test_pages_use_no_inline_style_or_script(client, env):
         assert not re.search(r"\son[a-z]+\s*=", html), path
         for script in re.findall(r"<script[^>]*>", html):
             assert "src=" in script, path
+        assert "nav/counts" in html or path in ("/login", "/architecture/diagram")
 
 
 def test_navigation_has_only_built_pages(client):
     login(client)
     html = client.get("/inbox").text
     nav = html[html.index("<nav") : html.index("</nav>")]
-    assert re.findall(r'href="([^"]+)"', nav) == [
+    # the folders of the tree, in order
+    assert re.findall(r'<a class="tree__link" href="([^"]+)"', nav) == [
         "/inbox",
+        "/inbox?view=conversations",
         "/outbox",
         "/knowledge",
         "/feedback",
         "/agent",
         "/architecture",
     ]
-    assert "admin" in nav
-    assert "Sign out" in nav
+    # every link in the tree leads to a page this app serves
+    pages = ("/inbox", "/outbox", "/knowledge", "/feedback", "/agent", "/architecture")
+    hrefs = re.findall(r'href="([^"]+)"', nav)
+    assert len(hrefs) == 26
+    assert all(h.split("?")[0].split("#")[0] in pages for h in hrefs), hrefs
+    for href in hrefs:
+        if not href.startswith(("/feedback", "/knowledge")):  # not wired in this environment
+            assert client.get(href).status_code == 200, href
+    # who is signed in, and Sign out, are in the top bar
+    bar = html[html.index('<header class="topbar">') : html.index("</header>")]
+    assert "admin" in bar
+    assert "Sign out" in bar and 'action="/logout"' in bar
 
 
 def test_security_headers(client):

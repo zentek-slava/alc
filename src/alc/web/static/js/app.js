@@ -1,6 +1,147 @@
-// Small behaviours on top of htmx. No client-side state.
+// Small behaviours on top of htmx: the shell (navigation drawer, tree folders, search
+// palette) and a few page helpers. No client-side state beyond what is on the page.
+// Safe under the Content-Security-Policy: classes, attributes and DOM calls only.
 (function () {
   "use strict";
+
+  var root = document.documentElement;
+
+  // --- Shell: the navigation tree ------------------------------------------------------
+  // A folder's chevron shows or hides its children. The server opens the current folder.
+  document.addEventListener("click", function (event) {
+    var toggle = event.target.closest ? event.target.closest(".tree__toggle") : null;
+    if (!toggle) return;
+    var group = toggle.closest(".tree__group");
+    var list = group && group.querySelector(".tree__items");
+    if (!list) return;
+    var open = !group.classList.contains("is-open");
+    group.classList.toggle("is-open", open);
+    list.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+  });
+
+  // Below 1180 px the tree is a drawer behind the menu button.
+  var navToggle = document.getElementById("nav-toggle");
+  function setDrawer(open) {
+    root.classList.toggle("nav-open", open);
+    if (!navToggle) return;
+    navToggle.setAttribute("aria-expanded", String(open));
+    navToggle.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
+  }
+  if (navToggle) {
+    navToggle.addEventListener("click", function () { setDrawer(!root.classList.contains("nav-open")); });
+  }
+
+  // --- Shell: the search palette (Ctrl K / ⌘K) -----------------------------------------
+  // Pages and recent Conversations by thread token, from /search.json (fetched on first
+  // use). Arrow keys move, Enter opens, Escape closes and returns the focus.
+  var palette = document.getElementById("palette");
+  var paletteInput = document.getElementById("palette-input");
+  var paletteList = document.getElementById("palette-list");
+  var searchUrl = document.body.getAttribute("data-search");
+  var entries = null, shown = [], active = 0, lastFocus = null, loading = false;
+  var shortcut = document.querySelector("[data-shortcut]");
+  if (shortcut && /Mac|iPhone|iPad/.test(navigator.platform || "")) shortcut.textContent = "⌘K";
+
+  function node(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function paintPalette() {
+    var q = paletteInput.value.trim().toLowerCase();
+    shown = (entries || []).filter(function (x) { return !q || (x.title + " " + x.sub).toLowerCase().indexOf(q) >= 0; });
+    active = Math.min(active, Math.max(0, shown.length - 1));
+    paletteList.textContent = "";
+    if (!shown.length) {
+      var words = entries === null ? (loading ? "Loading…" : "Search is not available right now.") : "Nothing matches. Try a page name or a thread token.";
+      paletteList.appendChild(node("li", "palette__empty", words));
+      paletteInput.removeAttribute("aria-activedescendant");
+      return;
+    }
+    var group = "";
+    shown.forEach(function (x, i) {
+      if (x.group !== group) {
+        group = x.group;
+        var head = node("li", "palette__group", group);
+        head.setAttribute("role", "presentation");
+        paletteList.appendChild(head);
+      }
+      var li = node("li", "palette__item" + (i === active ? " is-active" : ""));
+      li.id = "palette-item-" + i;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", String(i === active));
+      li.setAttribute("data-index", String(i));
+      li.appendChild(node("span", "palette__title", x.title));
+      li.appendChild(node("span", "palette__sub", x.sub));
+      paletteList.appendChild(li);
+    });
+    paletteInput.setAttribute("aria-activedescendant", "palette-item-" + active);
+    var current = document.getElementById("palette-item-" + active);
+    if (current && current.scrollIntoView) current.scrollIntoView({ block: "nearest" });
+  }
+  function loadEntries() {
+    if (entries !== null || loading || !searchUrl || !window.fetch) return;
+    loading = true;
+    fetch(searchUrl, { credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        loading = false;
+        // Only same-site paths are ever opened.
+        if (data && Array.isArray(data.entries)) {
+          entries = data.entries.filter(function (x) { return typeof x.href === "string" && x.href.charAt(0) === "/" && x.href.charAt(1) !== "/"; });
+        }
+        if (!palette.hidden) paintPalette();
+      })
+      .catch(function () { loading = false; if (!palette.hidden) paintPalette(); });
+  }
+  function openPalette() {
+    if (!palette) return;
+    lastFocus = document.activeElement;
+    setDrawer(false);
+    palette.hidden = false;
+    root.classList.add("has-overlay");
+    paletteInput.value = "";
+    active = 0;
+    loadEntries();
+    paintPalette();
+    paletteInput.focus();
+  }
+  function closePalette() {
+    if (!palette || palette.hidden) return;
+    palette.hidden = true;
+    root.classList.remove("has-overlay");
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  function go(i) { if (shown[i]) window.location.assign(shown[i].href); }
+  if (palette) {
+    var opener = document.getElementById("search-open");
+    if (opener) opener.addEventListener("click", openPalette);
+    paletteInput.addEventListener("input", function () { active = 0; paintPalette(); });
+    paletteList.addEventListener("click", function (event) {
+      var li = event.target.closest ? event.target.closest("[data-index]") : null;
+      if (li) go(+li.getAttribute("data-index"));
+    });
+    palette.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowDown") { active = Math.min(shown.length - 1, active + 1); paintPalette(); event.preventDefault(); }
+      else if (event.key === "ArrowUp") { active = Math.max(0, active - 1); paintPalette(); event.preventDefault(); }
+      else if (event.key === "Enter") { go(active); event.preventDefault(); }
+      else if (event.key === "Tab") { event.preventDefault(); paletteInput.focus(); } // the dialog keeps the focus
+    });
+  }
+  var scrim = document.getElementById("scrim");
+  if (scrim) scrim.addEventListener("click", function () { setDrawer(false); closePalette(); });
+  document.addEventListener("keydown", function (event) {
+    if ((event.metaKey || event.ctrlKey) && (event.key === "k" || event.key === "K")) {
+      if (!palette) return;
+      event.preventDefault();
+      if (palette.hidden) openPalette(); else closePalette();
+    } else if (event.key === "Escape") {
+      if (palette && !palette.hidden) { closePalette(); event.preventDefault(); }
+      else if (root.classList.contains("nav-open")) { setDrawer(false); if (navToggle) navToggle.focus(); }
+    }
+  });
 
   // A live fragment that fails to refresh keeps its content and shows an `unknown` status.
   function markStale(event) {
