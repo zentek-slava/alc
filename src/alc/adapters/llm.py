@@ -57,8 +57,13 @@ class LLMError(Exception):
 class LLMUnavailable(LLMError):
     """The provider could not be used: transport, timeout, rate limit, auth or server error.
 
-    Says something about the provider, so OpenAI is shown offline.
+    Says something about the provider, so OpenAI is shown offline. `status`: the HTTP
+    status the provider answered with, when it answered (None for transport errors).
     """
+
+    def __init__(self, message: str = "", status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class LLMUnusableAnswer(LLMError):
@@ -103,18 +108,21 @@ def render_mail(subject: str, body_text: str) -> str:
     return f"{OPEN_MARK}\nSubject: {_defang(subject)}\n\n{_defang(body)}\n{CLOSE_MARK}"
 
 
-async def metered(meter, purpose: Purpose, model: str, call):
+async def metered(meter, purpose: Purpose, model: str, call, record_error=None):
     """Run one provider call behind the budget guard and record its usage (issue #12).
 
     The guard raises BudgetExceeded before anything is sent. The usage row holds token
     counts only; a failed call is recorded as an error (with the tokens the provider
-    reports for it, if any)."""
+    reports for it, if any), unless `record_error(exc)` says it is not worth a row (a
+    request the provider refused outright: no work done, nothing billed)."""
     if meter is None:
         return await call()
     await meter.guard(purpose)
     try:
         result = await call()
     except Exception as exc:
+        if record_error is not None and not record_error(exc):
+            raise
         tokens = usage_numbers(getattr(getattr(exc, "completion", None), "usage", None))
         await meter.record(
             purpose,

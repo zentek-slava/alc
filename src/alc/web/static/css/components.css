@@ -869,6 +869,12 @@ tr.is-selected td { background: var(--tint-active); }
 .gh-22{--gh:22} .gh-23{--gh:23} .gh-24{--gh:24} .gh-25{--gh:25} .gh-26{--gh:26} .gh-27{--gh:27} .gh-28{--gh:28} .gh-29{--gh:29} .gh-30{--gh:30} .gh-31{--gh:31} .gh-32{--gh:32} .gh-33{--gh:33}
 .gh-34{--gh:34} .gh-35{--gh:35} .gh-36{--gh:36} .gh-37{--gh:37} .gh-38{--gh:38} .gh-39{--gh:39} .gh-40{--gh:40}
 
+/* the Knowledge page's "Embedding model" section */
+.embeddings { display: grid; gap: var(--space-3); justify-items: start; max-width: var(--measure); }
+.embeddings p { margin: 0; }
+.embeddings__check { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.embeddings__check .icon { width: 16px; height: 16px; color: var(--zt-blue-700); }
+
 /* an Outbound Request someone must check by hand (components/outbound.html) */
 .card--amber { border-left: 3px solid var(--zt-amber-500); }
 .card--red { border-left: 3px solid var(--zt-red-500); }

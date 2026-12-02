@@ -67,5 +67,8 @@ class WebServices:
     agent: Any = None
     # Knowledge Entries and Knowledge Proposals (alc.db.knowledge.SqlKnowledgeStore).
     knowledge: Any = None
+    # The embedding model's shared back-off and "Check again now" requests
+    # (alc.db.knowledge.SqlEmbeddingHealth); None: the section is hidden.
+    embeddings: Any = None
     # Language-model cost and the daily limit (alc.llm_usage.CostService); None: hidden.
     costs: Any = None

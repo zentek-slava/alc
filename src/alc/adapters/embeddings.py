@@ -18,6 +18,18 @@ from alc.llm_usage import Purpose
 
 EMBED_TIMEOUT_SECONDS = 10
 MAX_INPUT_CHARS = 8000
+# The provider refused the request outright (the API project may not use the model):
+# no work was done, so no usage row (it would only inflate a step's "calls").
+REFUSED_STATUSES = (403, 404)
+
+
+def _status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def refused(exc: BaseException) -> bool:
+    return _status(exc) in REFUSED_STATUSES
 
 
 class OpenAIEmbedder:
@@ -60,9 +72,10 @@ class OpenAIEmbedder:
                     dimensions=EMBEDDING_DIMS,
                     encoding_format="float",
                 ),
+                record_error=lambda exc: not refused(exc),
             )
         except openai.OpenAIError as exc:
-            raise LLMUnavailable(type(exc).__name__) from None
+            raise LLMUnavailable(type(exc).__name__, status=_status(exc)) from None
         vectors = [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
         if len(vectors) != len(texts) or any(len(v) != EMBEDDING_DIMS for v in vectors):
             raise LLMUnusableAnswer("unexpected embedding shape")

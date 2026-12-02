@@ -1060,6 +1060,31 @@ class FakeEmbedder:
         return [self.vector(t) for t in texts]
 
 
+class FakeEmbeddingHealth:
+    """Mirrors alc.db.knowledge.SqlEmbeddingHealth: one shared JSON value."""
+
+    def __init__(self) -> None:
+        self.value: dict[str, Any] = {}
+        self.fail = False
+        self.audit: list[dict[str, Any]] = []
+
+    async def get(self):
+        if self.fail:
+            raise ConnectionError("database gone")
+        return dict(self.value)
+
+    async def update(self, patch):
+        if self.fail:
+            raise ConnectionError("database gone")
+        self.value.update(patch)
+
+    async def request_check(self, actor, at=None):
+        at = at or datetime.now(UTC)
+        self.value.update(check_requested_at=at.isoformat(), check_requested_by=actor)
+        self.audit.append({"actor": actor, "action": "embedding_check_requested"})
+        return self.value["check_requested_at"]
+
+
 def knowledge_entry(title="KX-Tausch", body="Synthetic definition.", **overrides):
     from alc.domain.knowledge import AppliesTo, EntryStatus, Kind, KnowledgeEntry
 

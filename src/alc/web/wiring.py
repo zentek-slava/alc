@@ -13,7 +13,7 @@ from alc.config import Settings
 from alc.db.agent_steps import SqlAgentLog
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
-from alc.db.knowledge import SqlKnowledgeStore
+from alc.db.knowledge import SqlEmbeddingHealth, SqlKnowledgeStore
 from alc.db.llm_usage import SqlAppSettings, SqlUsageStore
 from alc.db.repositories import (
     SqlAuditLog,
@@ -86,6 +86,7 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 publisher=queue.get,
                 agent=agent,
                 knowledge=SqlKnowledgeStore(sessions),
+                embeddings=SqlEmbeddingHealth(sessions, actor="web"),
                 costs=CostService(usage=usage, settings=app_settings, prices=prices),
             )
     finally:

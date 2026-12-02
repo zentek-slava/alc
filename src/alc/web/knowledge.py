@@ -9,12 +9,15 @@ rate-limited per process. Entry text is shown escaped and never logged or audite
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -58,6 +61,12 @@ DONE_MESSAGES = {
     "approved": ("Knowledge Proposal approved and applied to the Knowledge Entry.", "green"),
     "rejected": ("Knowledge Proposal rejected.", "green"),
     "decided": ("This Knowledge Proposal was already decided.", "amber"),
+    "checked": ("Embedding model checked. The result is under “Embedding model”.", "green"),
+    "check_pending": (
+        "Check requested. No worker answered yet; one answers within about 15 seconds. "
+        "Reload this page to see the result.",
+        "amber",
+    ),
     "stale": (
         "The Knowledge Entry changed after this proposal was made. "
         "Reject it and ask for a new one.",
@@ -125,6 +134,43 @@ class RateLimit:
         return True
 
 
+CHECK_WAIT_SECONDS = 20.0  # how long "Check again now" waits for a worker's answer
+CHECK_POLL_SECONDS = 0.5
+CHECK_OUTCOMES = {
+    "available": "Available (HTTP {http})",
+    "refused": "Refused by OpenAI (HTTP {http}): this API project may not use the embedding model",
+    "failed": "Failed ({http_words}): tried again automatically",
+    "budget": "Not checked: today's language-model budget is used up",
+}
+
+
+def _when(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def embedding_view(state: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The Knowledge page's "Embedding model" section from the shared state
+    (alc.knowledge): whether the model is used now, a pending request, the last check."""
+    paused = _when(state.get("paused_until"))
+    last = state.get("last_check") or None
+    requested = state.get("check_requested_at")
+    words = None
+    if last:
+        http = last.get("http") or "no answer"
+        http_words = f"HTTP {http}" if http.endswith("xx") else http
+        template = CHECK_OUTCOMES.get(last.get("outcome"), "{http_words}")
+        words = template.format(http=http, http_words=http_words)
+    return {
+        "paused_until": paused if paused and paused > now else None,
+        "reason": state.get("reason"),
+        "pending_since": _when(requested)
+        if requested and requested != (last or {}).get("requested_at")
+        else None,
+        "requested_by": state.get("check_requested_by"),
+        "last": {**last, "at": _when(last.get("at")), "words": words} if last else None,
+    }
+
+
 def add_knowledge_routes(app: FastAPI, *, settings, render, svc) -> None:
     def page(request: Request, name: str, status_code: int = 200, **context) -> Response:
         return render(
@@ -173,6 +219,13 @@ def add_knowledge_routes(app: FastAPI, *, settings, render, svc) -> None:
         ]
         context = {"tab": tab, "tabs": tabs, "q": q, "notice": toast_for(request)}
         if tab == "entries":
+            health = svc(request).embeddings
+            if health is not None:
+                try:
+                    state = await health.get()
+                    context["embeddings"] = embedding_view(state, datetime.now(UTC))
+                except Exception as exc:  # the section is informational
+                    log.warning("embedding_health_unavailable", error=type(exc).__name__)
             context["entries"] = await kb.list_entries(q)
             context["total"] = len(context["entries"]) if not q else await kb.count_entries()
         else:
@@ -186,6 +239,26 @@ def add_knowledge_routes(app: FastAPI, *, settings, render, svc) -> None:
             context["source_names"] = SOURCE_NAMES
             context["reason_max"] = REASON_MAX
         return page(request, "knowledge.html", **context)
+
+    @app.post("/knowledge/embeddings/check")
+    async def check_embeddings(request: Request, user: str = Depends(require_user)) -> Response:
+        """Ask the workers to clear the embedding back-off and test the model (they hold
+        the OpenAI key; the web does not). Waits briefly for the answer."""
+        store(request)
+        health = svc(request).embeddings
+        if health is None:
+            raise HTTPException(status_code=404)
+        form = await request.form()
+        check_csrf(request, form)
+        requested = await health.request_check(user)
+        log.info("knowledge_embedding_check_requested")
+        deadline = time.monotonic() + CHECK_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(CHECK_POLL_SECONDS)
+            state = await health.get()
+            if (state.get("last_check") or {}).get("requested_at") == requested:
+                return RedirectResponse("/knowledge?done=checked", status_code=303)
+        return RedirectResponse("/knowledge?done=check_pending", status_code=303)
 
     @app.get("/knowledge/new")
     async def new_entry_form(request: Request, user: str = Depends(require_user)) -> Response:

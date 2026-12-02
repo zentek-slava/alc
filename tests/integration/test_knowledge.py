@@ -451,3 +451,93 @@ def test_knowledge_pages_use_no_inline_style_or_script(web):
         assert not re.search(r"\son[a-z]+\s*=", html), path
         for script in re.findall(r"<script[^>]*>", html):
             assert "src=" in script, path
+
+
+async def test_the_embedding_back_off_and_check_requests_are_shared_through_postgres(sessions):
+    from alc.adapters.llm import LLMUnavailable
+    from alc.db.knowledge import SqlEmbeddingHealth
+    from alc.db.llm_usage import SqlAppSettings
+    from alc.db.models import AppSettingRow
+
+    health = SqlEmbeddingHealth(sessions)
+    assert await health.get() == {}
+    refused = FakeEmbedder(fail=LLMUnavailable("PermissionDeniedError", status=403))
+    one = KnowledgeBase(
+        store=SqlKnowledgeStore(sessions),
+        embedder=refused,
+        status=FakeStatusStore(),
+        health=SqlEmbeddingHealth(sessions),
+    )
+    other_embedder = FakeEmbedder()
+    other = KnowledgeBase(
+        store=SqlKnowledgeStore(sessions),
+        embedder=other_embedder,
+        status=FakeStatusStore(),
+        health=SqlEmbeddingHealth(sessions),
+    )
+    await one.retrieve("Anfrage", AppliesTo.EXTRACTION)
+    state = await health.get()
+    assert state["reason"] == "Refused (HTTP 403)" and state["paused_until"]
+    await other.retrieve("Anfrage", AppliesTo.EXTRACTION)
+    assert other_embedder.calls == []  # the other pod read the shared back-off
+
+    await health.request_check("admin")
+    result = await other.check_if_requested()
+    assert result["outcome"] == "available" and result["http"] == "2xx"
+    state = await health.get()
+    assert state["paused_until"] is None and state["last_check"]["requested_by"] == "admin"
+    assert state["check_requested_by"] == "admin"
+    async with sessions() as s:
+        audit = (
+            await s.scalars(
+                select(AuditLogRow).where(AuditLogRow.action == "embedding_check_requested")
+            )
+        ).all()
+        row = await s.get(AppSettingRow, "knowledge_embeddings")
+    assert [(a.actor, a.subject_id) for a in audit] == [("admin", "knowledge_embeddings")]
+    assert row.updated_by == "worker"
+    # system state, not a setting someone changed: not in the Cost panel's change list
+    assert await SqlAppSettings(sessions).changes() == []
+
+
+def test_check_again_now_asks_the_workers_and_shows_the_answer(web, monkeypatch):
+    """The web has no OpenAI key: it records the request (audited) and waits briefly for
+    a worker's answer, then shows it plainly."""
+    from alc.adapters.llm import LLMUnavailable
+    from alc.db.knowledge import SqlEmbeddingHealth
+    from alc.web import knowledge as web_knowledge
+
+    client, settings = web
+    r = client.post("/knowledge/embeddings/check", data={}, follow_redirects=False)
+    assert r.status_code in (303, 401, 403)
+    _login(client)
+    page = client.get("/knowledge").text
+    assert "Embedding model" in page and "Check again now" in page
+    assert "Not checked yet" in page
+    assert client.post("/knowledge/embeddings/check", data={}).status_code == 403  # no CSRF
+
+    async def worker_answers(health_url):
+        engine = make_engine(health_url)
+        sessions = make_sessionmaker(engine)
+        kb = KnowledgeBase(
+            store=SqlKnowledgeStore(sessions),
+            embedder=FakeEmbedder(fail=LLMUnavailable("PermissionDeniedError", status=403)),
+            status=FakeStatusStore(),
+            health=SqlEmbeddingHealth(sessions),
+        )
+        result = await kb.check_if_requested()
+        await engine.dispose()
+        return result
+
+    monkeypatch.setattr(web_knowledge, "CHECK_WAIT_SECONDS", 0.0)
+    token = _csrf(client.get("/knowledge").text)
+    r = client.post(
+        "/knowledge/embeddings/check", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert r.status_code == 303 and r.headers["location"] == "/knowledge?done=check_pending"
+    page = client.get(r.headers["location"]).text
+    assert "Check requested" in page and "a worker answers" in page
+    assert client.portal.call(worker_answers, settings.database_url)["outcome"] == "refused"
+    page = client.get("/knowledge").text
+    assert "Refused by OpenAI (HTTP 4xx)" in page and "asked by admin" in page
+    assert "titles only" in page

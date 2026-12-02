@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from alc.db.models import (
+    AppSettingRow,
     AuditLogRow,
     KnowledgeEntryRow,
     KnowledgeEntryVersionRow,
@@ -563,3 +565,60 @@ class SqlKnowledgeStore:
                 proposal_id,
                 with_reason=bool(reason),
             )
+
+
+# --- the embedding model's shared back-off and "Check again now" -------------------------
+
+EMBEDDINGS_KEY = "knowledge_embeddings"
+
+
+class SqlEmbeddingHealth:
+    """The embedding back-off every worker shares, and "Check again now" requests and
+    their answers (alc.knowledge.KnowledgeBase): one JSON value in app_setting. System
+    state, so updates are not audited; a person's check request is."""
+
+    def __init__(self, sessions: async_sessionmaker, actor: str = "worker") -> None:
+        self._sessions = sessions
+        self._actor = actor
+
+    async def get(self) -> dict[str, Any]:
+        async with self._sessions() as s:
+            value = await s.scalar(
+                select(AppSettingRow.value).where(AppSettingRow.key == EMBEDDINGS_KEY)
+            )
+            return dict(value or {})
+
+    async def _merge(self, s: AsyncSession, patch: dict[str, Any], actor: str) -> None:
+        stmt = insert(AppSettingRow).values(
+            key=EMBEDDINGS_KEY, value=patch, updated_by=actor, updated_at=func.now()
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["key"],
+            set_={
+                "value": AppSettingRow.value.op("||")(stmt.excluded.value),
+                "updated_by": stmt.excluded.updated_by,
+                "updated_at": func.now(),
+            },
+        )
+        await s.execute(stmt)
+
+    async def update(self, patch: dict[str, Any]) -> None:
+        async with self._sessions.begin() as s:
+            await self._merge(s, patch, self._actor)
+
+    async def request_check(self, actor: str, at: datetime | None = None) -> str:
+        """A person asked to check the embedding model again (audited). Returns the
+        request's time, which the answer carries as `last_check.requested_at`."""
+        async with self._sessions.begin() as s:
+            when = (at or await s.scalar(select(func.now()))).isoformat()
+            await self._merge(s, {"check_requested_at": when, "check_requested_by": actor}, actor)
+            s.add(
+                AuditLogRow(
+                    actor=actor,
+                    action="embedding_check_requested",
+                    subject_type="app_setting",
+                    subject_id=EMBEDDINGS_KEY,
+                    detail={"key": EMBEDDINGS_KEY},
+                )
+            )
+            return when

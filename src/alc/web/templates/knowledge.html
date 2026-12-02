@@ -10,6 +10,7 @@
 {% from "components/diff.html" import diff_side %}
 {% from "components/field.html" import textarea_field %}
 {% from "components/icon.html" import icon %}
+{% from "components/status.html" import status %}
 {% block title %}Knowledge{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
@@ -53,6 +54,27 @@
 {% endif %}
 {% endif %}
 {% endcall %}
+{% if embeddings %}
+{% set ev = embeddings %}
+{% call panel("Embedding model", id="embeddings") %}
+<div class="embeddings">
+  <p class="embeddings__state">
+    {%- if ev.paused_until %}{{ status("degraded", "Not used until " ~ (ev.paused_until|local_time)) }} <span class="muted">{{ ev.reason or "" }}. Knowledge search uses titles only meanwhile.</span>
+    {%- else %}{{ status("online", "In use for Knowledge search") }}{% endif %}
+  </p>
+  <p class="embeddings__check">
+    {%- if ev.pending_since %}{{ icon("clock") }} Check requested <time class="tabular" datetime="{{ ev.pending_since.isoformat() }}">{{ ev.pending_since|local_time }}</time>{% if ev.requested_by %} by {{ ev.requested_by }}{% endif %}; a worker answers within about 15 seconds.
+    {%- elif ev.last %}{{ icon("check" if ev.last.outcome == "available" else "alert") }} Last check <time class="tabular" datetime="{{ ev.last.at.isoformat() }}">{{ ev.last.at|local_time }}</time>{% if ev.last.requested_by %}, asked by {{ ev.last.requested_by }}{% endif %}: <strong>{{ ev.last.words }}</strong>
+    {%- else %}{{ icon("info") }} Not checked yet.{% endif %}
+  </p>
+  <form method="post" action="/knowledge/embeddings/check" data-busy-on-submit>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ button("Check again now", "secondary", type="submit", icon_name="poller") }}
+  </form>
+  <p class="muted embeddings__note">Clears the pause and has a worker send one fixed test text (no mail or entry text) to the embedding model; the answer appears here within about 20 seconds. Recorded in the audit log with your name.</p>
+</div>
+{% endcall %}
+{% endif %}
 
 {% else %}
 {% call panel("Open Knowledge Proposals", strong=True, id="open-proposals") %}

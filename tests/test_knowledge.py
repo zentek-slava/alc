@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import httpx2
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from alc.adapters.llm import LLMUnavailable, OpenAIAgentModel, OpenAIClassifier
@@ -356,10 +358,13 @@ TITLE_ONLY = "Knowledge search by title only — embedding model not available f
 
 class Clock:
     def __init__(self) -> None:
-        self.t = 1000.0
+        self.now = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
 
-    def __call__(self) -> float:
-        return self.t
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
 
 
 async def test_a_forbidden_embedding_model_is_not_called_again_for_an_hour():
@@ -378,7 +383,7 @@ async def test_a_forbidden_embedding_model_is_not_called_again_for_an_hour():
     assert len(embedder.calls) == 1  # no call while unavailable
     assert await kb.embed_pending() == 0 and len(embedder.calls) == 1
 
-    clock.t += 3601
+    clock.advance(3601)
     await kb.retrieve("text", AppliesTo.EXTRACTION)
     assert len(embedder.calls) == 2
 
@@ -409,3 +414,123 @@ def test_title_only_search_is_a_note_on_openai_not_a_degraded_state():
     view = by_key(derive(inputs([ok, note])))["openai"]
     assert view.state == "online" and view.label == "Last call succeeded"
     assert TITLE_ONLY in view.notes
+
+
+# --- the back-off shared by every worker, and "Check again now" ----------------------------
+
+
+class Refused(LLMUnavailable):
+    def __init__(self, status=403):
+        super().__init__("PermissionDeniedError", status=status)
+
+
+async def test_the_back_off_is_shared_by_every_worker():
+    from tests.fakes import FakeEmbeddingHealth
+
+    b = knowledge_entry("B")
+    health, clock = FakeEmbeddingHealth(), Clock()
+    first, second = FakeEmbedder(fail=Refused()), FakeEmbedder()
+    kb1 = KnowledgeBase(
+        store=FakeStore(titles=[b]),
+        embedder=first,
+        status=FakeStatusStore(),
+        clock=clock,
+        health=health,
+    )
+    kb2 = KnowledgeBase(
+        store=FakeStore(titles=[b]),
+        embedder=second,
+        status=FakeStatusStore(),
+        clock=clock,
+        health=health,
+    )
+    await kb1.retrieve("text", AppliesTo.EXTRACTION)
+    assert len(first.calls) == 1
+    state = await health.get()
+    assert state["reason"] == "Refused (HTTP 403)"
+    assert datetime.fromisoformat(state["paused_until"]) == clock.now + timedelta(hours=1)
+    # the other worker reads the shared state and does not call the model either
+    assert await kb2.retrieve("text", AppliesTo.EXTRACTION) == [b]
+    assert await kb2.embed_pending() == 0
+    assert second.calls == []
+    clock.advance(3601)
+    await kb2.retrieve("text", AppliesTo.EXTRACTION)
+    assert len(second.calls) == 1
+
+
+async def test_a_broken_shared_state_falls_back_to_the_local_back_off():
+    from tests.fakes import FakeEmbeddingHealth
+
+    health = FakeEmbeddingHealth()
+    health.fail = True
+    embedder = FakeEmbedder(fail=Refused())
+    kb = KnowledgeBase(
+        store=FakeStore(titles=[]),
+        embedder=embedder,
+        status=FakeStatusStore(),
+        clock=Clock(),
+        health=health,
+    )
+    for _ in range(3):
+        assert await kb.retrieve("text", AppliesTo.EXTRACTION) == []
+    assert len(embedder.calls) == 1
+
+
+async def test_a_refused_embedding_call_is_not_recorded_as_usage():
+    from alc.adapters.embeddings import OpenAIEmbedder
+    from tests.test_llm_usage import meter
+
+    m, usage, _ = meter()
+    refused = OpenAIEmbedder(
+        client=_client(lambda _: httpx2.Response(403, json={"error": {}}), []),
+        model="text-embedding-3-small",
+        meter=m,
+    )
+    with pytest.raises(LLMUnavailable) as info:
+        await refused.embed(["x"])
+    assert info.value.status == 403
+    assert usage.rows == []  # refused before any work: no row, no "call" on the step
+    failing = OpenAIEmbedder(
+        client=_client(lambda _: httpx2.Response(500, json={"error": {}}), []),
+        model="text-embedding-3-small",
+        meter=m,
+    )
+    with pytest.raises(LLMUnavailable):
+        await failing.embed(["x"])
+    assert [r["outcome"] for r in usage.rows] == ["error"]
+
+
+@pytest.mark.parametrize(
+    "fail, outcome, http, paused",
+    [
+        (None, "available", "2xx", False),
+        (Refused(403), "refused", "4xx", True),
+        (Refused(404), "refused", "4xx", True),
+        (LLMUnavailable("InternalServerError", status=503), "failed", "5xx", True),
+        (TimeoutError(), "failed", "timeout", True),
+    ],
+)
+async def test_check_again_now_clears_the_back_off_and_tests_the_model(fail, outcome, http, paused):
+    from tests.fakes import FakeEmbeddingHealth
+
+    health, clock, status = FakeEmbeddingHealth(), Clock(), FakeStatusStore()
+    embedder = FakeEmbedder(fail=Refused())
+    kb = KnowledgeBase(
+        store=FakeStore(titles=[]), embedder=embedder, status=status, clock=clock, health=health
+    )
+    await kb.retrieve("text", AppliesTo.EXTRACTION)  # refused: paused for an hour
+    assert await kb.check_if_requested() is None  # nobody asked
+    assert len(embedder.calls) == 1
+
+    clock.advance(60)
+    await health.request_check("admin", clock.now)
+    embedder.fail = fail
+    result = await kb.check_if_requested()
+    assert result["outcome"] == outcome and result["http"] == http
+    assert len(embedder.calls) == 2 and embedder.calls[-1] == ["ALC embedding check"]
+    state = await health.get()
+    assert state["last_check"]["outcome"] == outcome
+    assert state["last_check"]["requested_by"] == "admin"
+    assert (state["paused_until"] is not None) == paused
+    assert await kb.check_if_requested() is None  # answered once
+    assert len(embedder.calls) == 2

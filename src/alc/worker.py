@@ -240,7 +240,7 @@ async def _run() -> None:
     from alc.config import get_settings
     from alc.db.conversations import SqlConversationStore
     from alc.db.directory import SqlLocationDirectory
-    from alc.db.knowledge import SqlKnowledgeStore
+    from alc.db.knowledge import SqlEmbeddingHealth, SqlKnowledgeStore
     from alc.db.llm_usage import SqlAppSettings, SqlUsageStore
     from alc.db.repositories import SqlMailStore, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
@@ -290,6 +290,7 @@ async def _run() -> None:
         embedder=OpenAIEmbedder.from_settings(settings, meter=meter),
         status=status,
         min_similarity=settings.knowledge_min_similarity,
+        health=SqlEmbeddingHealth(sessions),
     )
     embedding = asyncio.create_task(knowledge.run_embedding(stop))
     try:
