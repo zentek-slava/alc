@@ -31,7 +31,7 @@
       {{ stat("Last 7 days", "≈ " ~ (s.last_7_days.cost_usd|usd), (s.last_7_days.tokens|thousands) ~ " tokens") }}
       {{ stat("Last 30 days", "≈ " ~ (s.last_30_days.cost_usd|usd), (s.last_30_days.tokens|thousands) ~ " tokens") }}
       {{ stat("Total", "≈ " ~ (s.total.cost_usd|usd), (("Since " ~ (s.since|local_time)[:10]) if s.since else "Nothing recorded yet") ~ " · " ~ (s.total.tokens|thousands) ~ " tokens") }}
-      {{ stat("Per Conversation", ("≈ " ~ (s.average_per_conversation|usd) ~ " on average") if s.average_per_conversation is not none else "–", (s.conversations ~ " Conversation" ~ ("" if s.conversations == 1 else "s") ~ " with model calls") if s.conversations else None) }}
+      {{ stat("Per Conversation", ("≈ " ~ (s.average_per_conversation|usd)) if s.average_per_conversation is not none else "–", ("Average of " ~ s.conversations ~ " Conversation" ~ ("" if s.conversations == 1 else "s")) if s.conversations else "No Conversation yet") }}
     </dl>
   </div>
   {% if s.total.calls == 0 %}
