@@ -1,0 +1,102 @@
+# ALC architecture
+
+What ALC consists of, what each part is responsible for, where data lives, how a message moves and what happens when something fails. Terms are defined in [`GLOSSARY.md`](../GLOSSARY.md); decisions are in [`docs/adr/`](adr/); the cluster itself is described in [`infra/README.md`](../infra/README.md).
+
+Sections marked **Placeholder** describe work that happens on other branches and was not visible when this document was written. The integrator must confirm or replace them.
+
+## Components and responsibilities
+
+| Component | Runs as | Responsible for |
+|---|---|---|
+| **Poller** (`alc.poller`) | 1 pod, `Recreate` | Every 60 s reads new mail from the shared mailbox through Microsoft Graph (read-only, a lookback of 3 days), stores each new one as an Inbound Mail (de-duplicated by its internet message id), and publishes its id to the queue. Ignores mail from ALC's own sender address (loop prevention). Never modifies the mailbox. |
+| **Queue** (NATS JetStream) | 1 pod, file store | Stream `ALC`, durable pull consumer `worker`. Carries Inbound Mail ids only, never mail content. Work-queue retention, explicit acks. |
+| **Worker** (`alc.worker`) | 2..6 pods, scaled by KEDA | Takes one mail id at a time. A reply whose subject carries a known Thread token is attached to its Conversation and handed to the agent; any other mail gets its Category from the language model; a New Order Request starts a Conversation and the agent's first run. Burst mail from the developer tool is categorised by a stand-in and goes no further. |
+| **Agent** (`alc.agent`, inside the Worker) | | The Order Draft loop as a LangGraph graph, one thread per Conversation: read the mail, find the Customer, collect the details, send the summary, wait for the Sender, read the answer, record the order. Writes Draft State changes, Agent Replies, Outbound Requests and the Step log. |
+| **Scheduler** (`alc.scheduler`) | 1 pod, `Recreate` | Every 2 min re-queues work nobody is doing (the sweep). Daily: the retention purge. Every 6 h: refreshes the Location directory from order history. Every 10 s: records a scaling sample (queue depth, running Workers). |
+| **Web** (`alc.web`) | 2..5 pods, HPA on CPU | The UI (Inbox, Inbound Mail, Conversation, Outbox, Agent, Architecture), sign-in, health probes. Reads the database; reads Deployment replica counts from the Kubernetes API; publishes to the queue only for the developer tools. |
+| **Migrate** (`alc.migrate`) | Helm pre-install/pre-upgrade Job | Applies Alembic migrations, creates the LangGraph checkpoint tables, seeds the admin account. |
+| **PostgreSQL** | 1 pod, StatefulSet | All state. |
+| **KEDA** | namespace `keda` | Scales the Workers on the consumer's pending count. |
+
+External systems, and what ALC may do with each, are listed in [`docs/compliance/processors.md`](compliance/processors.md): Microsoft Graph (read), OpenAI API (request/response), Snowflake order history (read), SendGrid (Real write, allowlist), Salesforce test org (Real write, switched off), MyNature (Stubbed), Zentek Connect (read; its order request Stubbed).
+
+Each service reports a heartbeat (`component_status`) every 10 s; calls to external systems update that system's row. The Architecture page derives every tile from these rows, the queue depth and the Kubernetes replica counts (`alc.status`).
+
+## Data model
+
+All tables are in PostgreSQL and change only through Alembic migrations (`src/alc/db/migrations`).
+
+| Table | Holds | Personal data | Deleted |
+|---|---|---|---|
+| `inbound_mail` | Each Inbound Mail: subject, body text, Sender name and address, received time, Category with confidence and reason, classify and agent attempt counters and claims, its Conversation, flags `simulated` and `load_test` | **Yes**: mail content, Sender name and address | 90 days after receipt (`RETENTION_DAYS`), or with its Conversation |
+| `conversation` | Thread token, created and last activity time | No | 90 days after its last activity, with everything below |
+| `order_draft` | One per Conversation: Draft State, Customer and Location (name, address, ids), service point, action, container, waste type, quantity, date, notes, round counters, Hand-over reason | Business data; `notes` may carry text from a mail | With its Conversation |
+| `agent_reply` | Each Agent Reply: kind, intended and actual recipient, subject, body, delivery state, provider message id | **Yes**: recipient addresses, reply text | With its Conversation |
+| `outbound_request` | Each Stubbed request: target, mode, payload (Customer number, Location and service point ids, order positions) | Business data | With its Conversation |
+| `agent_step` | The Step log: node, times, trigger, next node and a snapshot of the draft's structured fields; never mail text | No mail text | With its Conversation |
+| `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` | LangGraph state per Conversation thread | Extracted order details | With its Conversation (purge deletes the thread) |
+| `directory_entry`, `directory_scan_state` | The Location directory: Customer, Location address, service point, container, waste type, Disposer, last order ([ADR-0005](adr/0005-local-location-directory.md)); the refresh cursor | Business data and Location addresses; contact persons, phones and e-mail addresses are dropped at import | Entries unseen for 13 months |
+| `app_user` | UI accounts: username, argon2 password hash | Username | By hand |
+| `login_attempt` | Failed sign-ins for throttling, as keyed hashes of username or IP | No (HMAC only) | After 1 day |
+| `audit_log` | Who did what when: actor, action, subject id, small detail (ids and counts) | Actor usernames | After 400 days |
+| `component_status` | Heartbeats and last-call state per component and instance | No | Rows untouched for 1 day |
+| `scaling_sample` | Every 10 s: queue depth and running Workers | No | After 24 hours |
+
+A Sender's data stays findable and deletable because every table that holds it references the Inbound Mail or Conversation it came from (checklist A6).
+
+## Message flow
+
+1. The Poller stores a new Inbound Mail and publishes its id with a de-duplication id (`<mail id>:<attempts>`); JetStream drops a second publish of the same id within 2 minutes.
+2. A Worker pulls one message. If the mail is burst mail it is claimed, categorised by the stand-in and acked. If the subject carries a known Thread token the mail is attached to that Conversation and the agent resumes the parked graph. Otherwise the Worker **claims** the mail (one row update that also counts the attempt) and asks the language model for its Category.
+3. The Category and an audit row are stored in one transaction; then the message is acked. A New Order Request received within 7 days starts a Conversation and the agent's first run.
+4. The agent runs under a per-Conversation advisory lock, after **claiming** the mail for the Order Draft loop (its own counter and claim). It runs until it parks at "Wait for the Sender" or reaches an end state, then marks the mail handled.
+
+### Failure handling
+
+- **Claims** make work at-most-once per attempt. Two Workers never classify the same mail: the claim is one `UPDATE … WHERE unclaimed or claim older than 3 min`. A mail gets at most `CLASSIFY_MAX_ATTEMPTS` (5) language-model calls however often its id is delivered, and at most `AGENT_MAX_ATTEMPTS` (5) agent runs; after the last the mail is left Unclassified (counted on the OpenAI tile) or the draft is Handed to Human ("the language model was unavailable").
+- **Retries:** a failed call releases the claim and naks the message with a growing delay (10, 30, 60, 120 s). A handler exception naks with the same delays; JetStream delivers a message at most 5 times (`max_deliver`) and redelivers an unacknowledged one after 180 s (`ack_wait`).
+- **The sweep:** every 2 minutes the Scheduler republishes Unclassified mails nobody holds a claim on, agent work not handled yet, and New Order Requests without a Conversation. So a lost message (publish failure, `max_deliver` reached, a killed Worker) is retried within the attempt limits. Burst mail never starts a Conversation, so the sweep leaves it out of that last group.
+- **Idempotency:** at most one Agent Reply of each kind per Inbound Mail (unique index) and one Outbound Request per Order Draft and target. A reply is recorded as `sending` before it is sent; after a crash between the two it becomes `unconfirmed` and is never sent again. LangGraph checkpoints let a run that stopped between steps finish from where it was.
+- **Shutdown:** on SIGTERM a Worker reports "Stopping", lets the message in hand finish for up to 25 s, otherwise cancels it, gives a classification claim back at once and naks the message for redelivery within a second. A cancelled agent run keeps its claim until it expires (5 min) and is then picked up by the sweep from its last checkpoint. The pod has 60 s (`worker.terminationGracePeriodSeconds`) for this. A Worker killed outright is covered by `ack_wait` and the sweep.
+- **Unavailable systems** are reported on the Architecture page (an offline or degraded tile with a short reason) and logged as events; a service whose credentials are missing reports "not configured" and keeps running.
+
+## Scaling model
+
+- **Workers** scale on the queue: KEDA's `nats-jetstream` scaler reads the pending count of consumer `worker` every 10 s and asks for one replica per 5 pending (`lagThreshold`), between the floor `worker.minReplicas` (2, the owner's choice) and the ceiling `worker.maxReplicas` (6). Workers above the floor leave after the HPA's scale-down window (300 s); with a floor of 0 the last leaves after `cooldownPeriod` (120 s), and the first pending message wakes one again. `values.demo.yaml` (`make demo-scaling`) sets floor 0, cooldown 60 s and a 30 s window for the demo.
+- Workers are stateless and every message is independent, so any number can run; the claims above keep them from doing the same work twice.
+- **Web** scales on CPU (2..5). **Poller** and **Scheduler** are singletons (`Recreate`), because two pollers would only duplicate reads and two schedulers would duplicate the sweep and the refresh.
+- The Architecture page shows scaling as it happens: the "Worker scaling" strip (running, wanted, floor, ceiling, waiting, and 10-minute sparklines from the Scheduler's samples), one tile per Worker with "Starting" and "Stopping" states, and faster dots on the queue edges under a backlog.
+- **The proof:** `make scaling-proof` (`scripts/scaling-proof.sh`) sends a burst of synthetic test mail and records the scale-up, drain and return to the floor. Burst mail is categorised by a stand-in that pauses 2–4 s instead of calling the language model, so a burst costs nothing and starts no Conversation.
+
+## Security model
+
+- **Secrets per component.** `secrets/local.env` (git-ignored) is the only source of external credentials. Terraform turns it, plus generated values (session secret, admin and database passwords), into one Kubernetes Secret, and each Deployment receives only the keys it needs, by name: the web only the session secret, the Poller only the mailbox credentials, the Worker the model, SendGrid, order-history and Zentek Connect credentials, the Scheduler only order-history credentials, the migration only the admin account. The database password is substituted into `DATABASE_URL` in the pod spec and never appears in a manifest.
+- **Network policy.** Default deny for ingress and egress in namespace `alc`. Allowed: DNS; ALC services to PostgreSQL and NATS; Poller, Worker and Scheduler out on TCP 443 to addresses outside the cluster; traefik to the web; the web to the Kubernetes API; the `keda` namespace to NATS monitoring. The web and the migration get no external egress.
+- **RBAC.** The web's service account may only `get` the four named ALC Deployments. Every other pod runs without a service-account token.
+- **Pods** run as a non-root UID with a read-only root filesystem, no capabilities, no privilege escalation and seccomp `RuntimeDefault`.
+- **UI.** Every page except the health probes requires a signed-in session: argon2 password hashes, a signed session cookie (HttpOnly, SameSite=Lax) with an absolute 8-hour lifetime, CSRF tokens on every form, a login throttle, and audit rows for sign-ins and every developer-tool action. A strict Content-Security-Policy allows only the app's own scripts, styles and fonts (no inline scripts or styles), plus `frame-ancestors 'none'`, `nosniff` and `no-store`.
+- **Mail content is untrusted:** rendered escaped, never interpolated into SQL, and never able to change recipients, skip the confirmation or choose the agent's next step. Logs carry identifiers only.
+- **Outbound guards:** the SendGrid adapter redirects every reply to the first allowlisted address and refuses when the allowlist or sender address is missing; order-creating requests are Stubbed ([ADR-0004](adr/0004-remote-systems-read-only-with-two-write-exceptions.md)).
+
+## Deliberately not built yet
+
+From the compliance checklist's known open items:
+
+- **Sender identity is not verified** ([ADR-0001](adr/0001-fully-autonomous-agent.md)); must be solved before any order-creating Outbound Request becomes Real.
+- **The language-model provider receives mail content;** a data processing agreement and a region decision are needed before real Customer mail is processed.
+- **Local accounts only;** single sign-on is required before any non-local deployment.
+- **Sessions cannot be revoked** before they expire (signed cookies, no server-side store); only rotating `SESSION_SECRET` ends them.
+- **All services connect to PostgreSQL as the database owner;** separate least-privilege roles per component are still to do.
+- **The per-IP login throttle** depends on the client address the ingress passes on, which changes between requests in the local k3d cluster; only the per-username limit is reliable there.
+
+Also not built: Real order-creating requests to MyNature and Zentek Connect, and any deployment beyond the local k3d cluster.
+
+## Placeholder: work on other branches
+
+The integrator must confirm each of the following against the merged code and replace this section with the real description.
+
+- **Language-model cost and daily budget.** Confirm: where usage and cost are recorded (table, retention), what pauses when the budget is reached and how it shows on the Architecture page, and whether burst mail (stand-in, no model calls) is excluded from it.
+- **Knowledge Entries and Knowledge Proposals.** Confirm: the tables, how retrieval works (embeddings or titles), which page approves a Knowledge Proposal, what the skill API exposes and how it is authenticated.
+- **Feedback Cases and the Benchmark.** Confirm: how a person marks an Inbound Mail as wrongly handled, how pseudonymisation is done before storage, how a Benchmark run is started and scored.
+- **Timers, Stalled and the Salesforce Case.** Confirm: the reminder schedule, when an Order Draft becomes Stalled, the switch that enables the Salesforce Case, "Skip time" as a developer tool, and the Salesforce tile on the Architecture page.
+- **Data model rows** for the tables these add, with their personal data and retention.
