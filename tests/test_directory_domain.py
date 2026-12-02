@@ -247,3 +247,13 @@ def test_order_numbers_and_patterns_match_as_a_whole():
     assert PATTERN.fullmatch("EN26%\n") is None
     assert Hints(order_numbers=["EN12345678\n", "EN87654321"]).cited_orders == ["EN87654321"]
     assert ScanCursor.from_json('{"pending": ["EN26\\n", "EN25"]}').pending == ["EN25"]
+
+
+def test_rows_without_customer_or_location_are_skipped_at_import():
+    rows = [
+        minimise_row(raw_row(LEISTUNGSORT_NR="900001")),
+        minimise_row(raw_row(LEISTUNGSORT_NR="900002", KUNDE_NR=None)),
+        minimise_row(raw_row(LEISTUNGSORT_NR="900003", LOCATION_ID=None)),
+        minimise_row(raw_row(LEISTUNGSORT_NR="900004", KUNDE_NR="  ", LOCATION_ID="")),
+    ]
+    assert [e.service_point for e in entries_from_rows(rows)] == ["900001"]

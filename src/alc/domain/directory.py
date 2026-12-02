@@ -260,10 +260,15 @@ def entry_from_row(row: OrderRow) -> DirectoryEntry:
 
 
 def entries_from_rows(rows: Iterable[OrderRow]) -> list[DirectoryEntry]:
-    """One entry per service point, from its newest order position among `rows`."""
+    """One entry per service point, from its newest order position among `rows`.
+
+    Rows without a service point, Customer number or Location id are skipped: without
+    them an entry cannot be told apart from other unidentified ones, and all of those
+    would collapse into one search candidate.
+    """
     newest: dict[str, OrderRow] = {}
     for row in rows:
-        if not row.service_point:
+        if not (row.service_point and row.customer_number and row.location_id):
             continue
         current = newest.get(row.service_point)
         if current is None or _newness(row) > _newness(current):
