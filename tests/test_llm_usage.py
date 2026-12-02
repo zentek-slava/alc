@@ -160,9 +160,41 @@ def test_prices_can_be_overridden_or_extended_by_json():
     assert "no-input" not in prices
 
 
-@pytest.mark.parametrize("bad", ["not json", '{"gpt-5.4": {"input": -1}}', "[1, 2]"])
-def test_an_invalid_price_override_is_ignored(bad):
-    assert load_prices(bad) == DEFAULT_PRICES
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not json",
+        '{"gpt-5.4": {"input": -1}}',
+        "[1, 2]",
+        '{"gpt-5.4": {"input": "NaN"}}',
+        '{"gpt-5.4": {"output": "Infinity"}}',
+        '{"x": {"input": 1e999}}',
+        '{"gpt-5.4": {"input": "abc"}}',
+        '{"gpt-5.4": {"input": true}}',
+        '{"gpt-5.4": {"input": [1]}}',
+        '{"gpt-5.4": 3}',
+        '{"gpt-5.4": {"aliases": "gpt-5.4-x"}}',
+        '{"gpt-5.4": {"input": "1e9"}}',
+    ],
+)
+def test_an_invalid_price_override_is_ignored_with_a_warning(bad):
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        assert load_prices(bad) == DEFAULT_PRICES
+    assert [e["event"] for e in logs] == ["llm_prices_override_ignored"]
+    assert logs[0]["log_level"] == "warning"
+    assert "NaN" not in str(logs) and "abc" not in str(logs)  # no values logged
+
+
+async def test_recording_never_fails_because_of_a_bad_price():
+    m, usage, _ = meter(prices={"x": Price(input=Decimal("Infinity"))})
+    await m.record(Purpose.CLASSIFICATION, "x", input_tokens=10, output_tokens=1)
+    (row,) = usage.rows
+    assert row["estimated_cost_usd"] is None  # counted as unpriced: the token cap applies
+    m, usage, _ = meter(prices={"x": Price(input=Decimal("NaN"))})
+    await m.record(Purpose.CLASSIFICATION, "x", input_tokens=10)
+    assert usage.rows[0]["estimated_cost_usd"] is None
 
 
 def test_usage_numbers_read_chat_and_embedding_usage():

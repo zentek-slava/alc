@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from alc.logging import get_logger
 
@@ -64,14 +64,22 @@ DEFAULT_PRICES: dict[str, Price] = {
 }
 
 _MILLION = Decimal(1_000_000)
+# Far above any real price per 1M tokens: a larger value is a typo, not a price.
+MAX_PRICE_PER_MILLION = Decimal(10_000)
 
 
 def _decimal(value) -> Decimal | None:
+    """A price from the override: a finite number from 0 to MAX_PRICE_PER_MILLION."""
     if value is None:
         return None
-    number = Decimal(str(value))
-    if number < 0:
-        raise ValueError("a price cannot be negative")
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ValueError("a price must be a number")
+    try:
+        number = Decimal(str(value).strip())
+    except InvalidOperation:
+        raise ValueError("a price must be a number") from None
+    if not number.is_finite() or not 0 <= number <= MAX_PRICE_PER_MILLION:
+        raise ValueError("a price must be finite, not negative and not absurdly large")
     return number
 
 
@@ -82,7 +90,9 @@ def _aliases(current: tuple[str, ...], value) -> tuple[str, ...]:
 
 
 def load_prices(override_json: str = "") -> dict[str, Price]:
-    """DEFAULT_PRICES with LLM_PRICES_JSON applied; an invalid override is ignored."""
+    """DEFAULT_PRICES with LLM_PRICES_JSON applied. An invalid override (bad JSON, a
+    price that is not a finite number, a wrong shape) is ignored as a whole with a
+    warning that names only the error type; start-up never fails because of it."""
     prices = dict(DEFAULT_PRICES)
     if not override_json.strip():
         return prices
@@ -102,7 +112,7 @@ def load_prices(override_json: str = "") -> dict[str, Price]:
             if model not in prices and "input" not in fields:
                 continue  # a new model needs at least its input price
             prices[model] = replace(base, **changes)
-    except (ValueError, TypeError, AttributeError) as exc:
+    except (ValueError, TypeError, AttributeError, ArithmeticError) as exc:
         log.warning("llm_prices_override_ignored", error=type(exc).__name__)
         return dict(DEFAULT_PRICES)
     return prices

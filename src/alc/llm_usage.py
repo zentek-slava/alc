@@ -227,9 +227,7 @@ class LlmMeter:
     ) -> None:
         """One llm_usage row; never raises (cost recording must not fail a call)."""
         who = current_attribution()
-        cost = estimate_cost(
-            price_for(self._prices, model), input_tokens, cached_input_tokens, output_tokens
-        )
+        cost = self._cost(model, input_tokens, cached_input_tokens, output_tokens)
         try:
             await self._usage.record(
                 purpose=purpose.value,
@@ -245,6 +243,20 @@ class LlmMeter:
             )
         except Exception as exc:
             log.warning("llm_usage_not_recorded", purpose=purpose.value, error=type(exc).__name__)
+
+
+    def _cost(self, model: str, *tokens: int) -> Decimal | None:
+        """The estimate, or None (unpriced: the token cap bounds it) when the configured
+        price cannot produce a finite amount."""
+        try:
+            cost = estimate_cost(price_for(self._prices, model), *tokens)
+        except ArithmeticError:
+            cost = None
+        else:
+            if cost is None or cost.is_finite():
+                return cost
+        log.warning("llm_price_unusable", model=model[:100])
+        return None
 
 
 async def read_budget(settings) -> Budget:
