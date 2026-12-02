@@ -77,6 +77,9 @@ class InboundMail:
     agent_attempts: int = 0  # Order Draft loop attempts (bounded, see alc.agent)
     agent_handled_at: datetime | None = None
     simulated: bool = False  # created by the "Simulate Sender reply" dev tool
+    # A mail carrying the thread token of a finished Conversation: classified as a new
+    # mail and only linked to that earlier Conversation, never resuming it.
+    follows_conversation_id: uuid.UUID | None = None
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")

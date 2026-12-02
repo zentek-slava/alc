@@ -409,7 +409,10 @@ class FakeConversationStore:
         self.agent_claimed: dict[uuid.UUID, datetime | None] = {}
         self.locked: set[uuid.UUID] = set()
         self.crash_on_finish_reply: Exception | None = None  # raised once by finish_reply
+        # Raised once by update_draft after the values are stored (a commit, then a crash).
+        self.crash_after_update: Callable[[dict], Any] | None = None
         self.steps: list[dict[str, Any]] = []
+        self.clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     async def by_token(self, token):
         return next((c for c in self.conversations.values() if c.thread_token == token), None)
@@ -469,6 +472,11 @@ class FakeConversationStore:
             )
             values["state"] = state
         self.drafts[cid] = replace(draft, **values)
+        if self.crash_after_update is not None and self.crash_after_update(values):
+            self.crash_after_update = None
+            from tests.test_agent_loop import Crash
+
+            raise Crash("worker killed after the commit")
         return self.drafts[cid]
 
     async def reply_exists(self, inbound_mail_id, kind):
@@ -484,12 +492,78 @@ class FakeConversationStore:
             conversation_id=conversation_id,
             inbound_mail_id=inbound_mail_id,
             kind=kind,
-            created_at=datetime.now(UTC),
+            created_at=self.clock(),
             **values,
         )
         self.replies.append(reply)
         self.audit.append({"action": "agent_reply", "detail": {"kind": kind.value}})
         return reply
+
+    async def retry_reply(self, reply_id, *, subject, body_text, summary_hash=None):
+        from alc.domain.orders import ReplyState
+
+        for i, r in enumerate(self.replies):
+            if r.id == reply_id and r.state in (ReplyState.FAILED, ReplyState.REFUSED):
+                self.replies[i] = replace(
+                    r,
+                    state=ReplyState.SENDING,
+                    subject=subject,
+                    body_text=body_text,
+                    summary_hash=summary_hash,
+                    created_at=self.clock(),
+                )
+                self.audit.append({"action": "agent_reply_retry", "detail": {"kind": r.kind}})
+                return self.replies[i]
+        return None
+
+    async def reply_count(self, conversation_id, kind, *, exclude_mail=None, summary_hash=None):
+        return sum(
+            1
+            for r in self.replies
+            if r.conversation_id == conversation_id
+            and r.kind == kind
+            and (exclude_mail is None or r.inbound_mail_id != exclude_mail)
+            and (summary_hash is None or r.summary_hash == summary_hash)
+        )
+
+    async def summary_confirmable(self, conversation_id, summary_hash, before):
+        from alc.domain.orders import ReplyKind, ReplyState
+
+        return any(
+            r.conversation_id == conversation_id
+            and r.kind == ReplyKind.CONFIRMATION_REQUEST
+            and r.state == ReplyState.SENT
+            and r.summary_hash == summary_hash
+            and r.created_at < before
+            for r in self.replies
+        )
+
+    async def mail_count(self, conversation_id):
+        return sum(1 for m in self.mails.rows.values() if m.conversation_id == conversation_id)
+
+    async def participants(self, conversation_id):
+        sender = await self.sender_address(conversation_id)
+        found = {sender} | {
+            r.actual_recipient for r in self.replies if r.conversation_id == conversation_id
+        }
+        return {a.strip().lower() for a in found if a}
+
+    async def link_follow_up(self, mail_id, conversation_id):
+        row = self.mails.rows.get(mail_id)
+        if row is None or row.follows_conversation_id is not None:
+            return False
+        self.mails.rows[mail_id] = replace(row, follows_conversation_id=conversation_id)
+        self.audit.append({"action": "mail_follows", "subject_id": str(conversation_id)})
+        return True
+
+    async def record_token_mismatch(self, mail_id, conversation_id):
+        self.audit.append(
+            {
+                "action": "token_sender_mismatch",
+                "subject_id": str(conversation_id),
+                "detail": {"inbound_mail_id": str(mail_id)},
+            }
+        )
 
     async def record_step(self, conversation_id, **values):
         self.steps.append({"conversation_id": conversation_id, "id": len(self.steps) + 1, **values})
@@ -693,7 +767,8 @@ def _fake_web_reads():
             if view == "confirmed" and state != DraftState.CONFIRMED:
                 continue
             token = self.conversations[m.conversation_id].thread_token if draft else None
-            rows.append(InboxRow(m, state, token))
+            followed = self.conversations.get(m.follows_conversation_id)
+            rows.append(InboxRow(m, state, token, followed.thread_token if followed else None))
         return rows[:limit]
 
     async def view(self, conversation_id):

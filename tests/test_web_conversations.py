@@ -195,3 +195,15 @@ async def test_an_unconfirmed_reply_shows_an_amber_chip_in_the_outbox_and_timeli
     chip = '<span class="chip chip--amber">Unconfirmed</span>'
     assert chip in client.get("/outbox").text
     assert chip in client.get(f"/conversations/{conv.id}").text
+
+
+async def test_a_mail_following_a_finished_conversation_links_to_it(client, env):
+    """S1: visible in the Inbox and on the Inbound Mail page; the Conversation is not
+    resumed."""
+    conv, _ = await conversation(env, DraftState.CONFIRMED, n=1)
+    (mail_id,) = await env.mails.insert_new([fetched_mail(2, subject="Bitte doch stornieren")])
+    await env.conversations.link_follow_up(mail_id, conv.id)
+    login(client)
+    assert f"Follows {conv.thread_token}" in client.get("/inbox/rows").text
+    detail = client.get(f"/inbound-mail/{mail_id}").text
+    assert f'href="/conversations/{conv.id}"' in detail and conv.thread_token in detail

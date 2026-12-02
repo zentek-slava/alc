@@ -45,6 +45,7 @@ def _to_domain(row: InboundMailRow) -> InboundMail:
         agent_attempts=row.agent_attempts,
         agent_handled_at=row.agent_handled_at,
         simulated=row.simulated,
+        follows_conversation_id=row.follows_conversation_id,
     )
 
 
@@ -314,7 +315,9 @@ class SqlMaintenance:
     def __init__(self, sessions: async_sessionmaker) -> None:
         self._sessions = sessions
 
-    async def purge_inbound_mail(self, retention_days: int) -> int:
+    async def purge_inbound_mail(
+        self, retention_days: int, conversation_max_age_days: int | None = None
+    ) -> int:
         """Delete what holds mail or Sender data past the retention window; audit counts.
 
         Conversations without activity for the window go first, with their Inbound
@@ -325,7 +328,7 @@ class SqlMaintenance:
         from alc.db.conversations import purge_conversations
 
         async with self._sessions.begin() as s:
-            conversations = await purge_conversations(s, retention_days)
+            conversations = await purge_conversations(s, retention_days, conversation_max_age_days)
             result = await s.execute(
                 delete(InboundMailRow).where(
                     InboundMailRow.conversation_id.is_(None),

@@ -3,6 +3,7 @@ the mails (Hints), and the plain decisions of the Order Draft loop. Pure: no I/O
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 import uuid
@@ -59,6 +60,12 @@ class HandOverReason(StrEnum):
     CONFIRMATION_UNCLEAR = "confirmation_unclear"
     SERVICE_POINT_GONE = "service_point_gone"
     MODEL_UNAVAILABLE = "model_unavailable"
+    PROCESSING_FAILED = "processing_failed"
+    TOO_MANY_MAILS = "too_many_mails"
+
+
+# Inbound Mails in one Conversation before change/confirm cycles stop (Handed to Human).
+MAX_CONVERSATION_MAILS = 12
 
 
 def hand_over_words(reason: str | None, *, details_rounds: int = 3, confirmations: int = 2) -> str:
@@ -75,6 +82,10 @@ def hand_over_words(reason: str | None, *, details_rounds: int = 3, confirmation
             "The service point is no longer in the Location directory"
         ),
         HandOverReason.MODEL_UNAVAILABLE: "Language model unavailable",
+        HandOverReason.PROCESSING_FAILED: "Processing failed repeatedly",
+        HandOverReason.TOO_MANY_MAILS: (
+            f"More than {MAX_CONVERSATION_MAILS} mails without a confirmed order"
+        ),
     }
     if reason is None:
         return "Reason not recorded"
@@ -144,13 +155,16 @@ ACTION_NAMES = {
 
 # --- thread tokens -------------------------------------------------------------------
 
-# Crockford base32 (no I, L, O, U); a thread token is a reference, not a secret.
+# Crockford base32 (no I, L, O, U); a thread token is a reference, not a secret, but it
+# is hard to guess: 12 characters (60 bits). Tokens from before (6 characters) are still
+# recognised. A reply is attached only when its sender also matches (alc.worker).
 _TOKEN_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # noqa: S105
-_TOKEN = re.compile(r"\[(ALC-[0-9A-HJKMNP-TV-Z]{6})\]", re.IGNORECASE)
+TOKEN_LENGTH = 12
+_TOKEN = re.compile(r"\[(ALC-(?:[0-9A-HJKMNP-TV-Z]{12}|[0-9A-HJKMNP-TV-Z]{6}))\]", re.IGNORECASE)
 
 
 def new_thread_token() -> str:
-    return "ALC-" + "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(6))
+    return "ALC-" + "".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(TOKEN_LENGTH))
 
 
 def parse_thread_token(subject: str | None) -> str | None:
@@ -221,6 +235,8 @@ class AgentReply:
     provider_message_id: str | None
     state: ReplyState
     created_at: datetime
+    # For a confirmation request: the fingerprint of the Order Draft it summarised.
+    summary_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,3 +448,29 @@ def missing_details(service_point, action, requested_date) -> list[str]:
         "requested_date": requested_date is not None,
     }
     return [k for k in REQUIRED_DETAILS if not present[k]]
+
+
+# --- the summary the Sender confirms ---------------------------------------------------
+
+SUMMARY_FIELDS = (
+    "customer_number",
+    "location_id",
+    "location_name",
+    "location_address",
+    "service_point",
+    "container",
+    "waste_type",
+    "action",
+    "quantity",
+    "requested_date",
+)
+
+
+def summary_fingerprint(draft: OrderDraft) -> str:
+    """A hash of the Order Draft fields a summary shows. A Sender's confirmation counts
+    only for a summary whose fingerprint equals the draft's current one."""
+    parts = []
+    for name in SUMMARY_FIELDS:
+        value = getattr(draft, name)
+        parts.append(f"{name}={value.isoformat() if hasattr(value, 'isoformat') else value}")
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()

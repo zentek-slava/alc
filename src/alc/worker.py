@@ -1,9 +1,12 @@
 """Worker: assigns a Category to each queued Inbound Mail and runs the Order Draft loop.
 
-A mail whose subject carries the thread token of a known Conversation is a Sender reply:
-it is attached to that Conversation before (instead of) classification and handed to the
-agent (alc.agent.service), which resumes the parked graph. An unknown or forged token is
-ignored: the mail is classified like any other. A New Order Request starts a
+A mail whose subject carries the thread token of a known, unfinished Conversation and
+comes from its Sender (or from the address its Agent Replies were redirected to) is a
+Sender reply: it is attached to that Conversation before (instead of) classification and
+handed to the agent (alc.agent.service), which resumes the parked graph. An unknown or
+forged token, a token from another address, or the token of a finished Conversation is
+ignored for attaching: the mail is classified like any other (a finished Conversation's
+token only links the mail to it as "follows"). A New Order Request starts a
 Conversation and the agent's first run.
 
 Stateless and safe to kill at any time (checklist B8). Before calling the LLM the worker
@@ -27,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 
 from alc.adapters.llm import LLMError, LLMUnavailable
 from alc.domain import Category
-from alc.domain.orders import parse_thread_token
+from alc.domain.orders import FINAL_STATES, parse_thread_token
 from alc.logging import get_logger
 from alc.ports import Classifier, MailStore, StatusStore
 from alc.queue import Ack, Nak, Outcome
@@ -93,6 +96,8 @@ class Worker:
             conversation = await self._conversations.by_token(token) if token else None
             if conversation is None:
                 return None
+            if not await self._attachable(mail, conversation.id):
+                return None
             await self._conversations.attach_mail(mail_id, conversation.id)
             log.info("reply_attached", inbound_mail_id=str(mail_id))
             mail = await self._store.get(mail_id)
@@ -102,6 +107,35 @@ class Worker:
                 return None
             await self._conversations.start_for_mail(mail_id)
         return await self._agent.advance(mail_id)
+
+    async def _attachable(self, mail, conversation_id: uuid.UUID) -> bool:
+        """Whether a mail carrying this Conversation's thread token is its Sender's reply.
+
+        A finished Conversation is never resumed (S1): the mail is classified like any
+        other and only linked to it ("follows"). A token from an address that is neither
+        the Conversation's Sender nor the address its Agent Replies actually went to
+        (test-mode redirect) does not attach either (S2); that is audited, ids only.
+        """
+        draft = await self._conversations.draft(conversation_id)
+        if draft.state in FINAL_STATES:
+            await self._conversations.link_follow_up(mail.id, conversation_id)
+            log.info(
+                "mail_follows_finished_conversation",
+                inbound_mail_id=str(mail.id),
+                conversation_id=str(conversation_id),
+            )
+            return False
+        allowed = await self._conversations.participants(conversation_id)
+        sender = (mail.sender_address or "").strip().lower()
+        if not sender or sender not in allowed:
+            await self._conversations.record_token_mismatch(mail.id, conversation_id)
+            log.warning(
+                "token_sender_mismatch",
+                inbound_mail_id=str(mail.id),
+                conversation_id=str(conversation_id),
+            )
+            return False
+        return True
 
     async def _classify(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
         if not self._classifier.configured:
@@ -243,6 +277,7 @@ async def _run() -> None:
                 graph=build_graph(steps, checkpointer),
                 status=status,
                 max_attempts=settings.agent_max_attempts,
+                steps=steps,
             )
             health.set("online", "Heartbeat")
             worker = Worker(

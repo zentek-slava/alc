@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from alc.db.models import (
     AgentReplyRow,
@@ -45,6 +46,7 @@ from alc.domain.orders import (
 
 _DRAFT_FIELDS = {f.name for f in fields(OrderDraft)} - {"id", "conversation_id", "state"}
 INBOX_VIEWS = ("all", "needs-person", "waiting", "confirmed")
+_FINAL_VALUES = {s.value for s in FINAL_STATES}
 
 
 def _conversation(row: ConversationRow) -> Conversation:
@@ -73,6 +75,7 @@ def _reply(row: AgentReplyRow) -> AgentReply:
         provider_message_id=row.provider_message_id,
         state=ReplyState(row.state),
         created_at=row.created_at,
+        summary_hash=row.summary_hash,
     )
 
 
@@ -104,6 +107,7 @@ class InboxRow:
     mail: InboundMail
     draft_state: DraftState | None
     thread_token: str | None
+    follows_token: str | None = None  # the finished Conversation this mail follows
 
 
 @dataclass(frozen=True)
@@ -252,7 +256,8 @@ class SqlConversationStore:
             row = await s.get(OrderDraftRow, draft_id, with_for_update=True)
             for name, value in values.items():
                 setattr(row, name, value)
-            if state is not None and row.state != state.value:
+            changed = state is not None and row.state != state.value
+            if changed:
                 s.add(
                     _audit(
                         actor,
@@ -264,11 +269,13 @@ class SqlConversationStore:
                 )
                 row.state = state.value
             row.updated_at = func.now()
-            await s.execute(
-                update(ConversationRow)
-                .where(ConversationRow.id == row.conversation_id)
-                .values(last_activity_at=func.now())
-            )
+            # A finished draft is no new activity: retention counts from when it ended.
+            if changed or row.state not in _FINAL_VALUES:
+                await s.execute(
+                    update(ConversationRow)
+                    .where(ConversationRow.id == row.conversation_id)
+                    .values(last_activity_at=func.now())
+                )
             await s.flush()
             await s.refresh(row)
             return _draft(row)
@@ -277,6 +284,157 @@ class SqlConversationStore:
         """Add a row to the step log (alc.agent.graph._record_step)."""
         async with self._sessions.begin() as s:
             s.add(AgentStepRow(conversation_id=conversation_id, **values))
+
+    async def reply_count(
+        self,
+        conversation_id: uuid.UUID,
+        kind: ReplyKind,
+        *,
+        exclude_mail: uuid.UUID | None = None,
+        summary_hash: str | None = None,
+    ) -> int:
+        """Agent Replies of a kind in the Conversation (the loop's round counters)."""
+        stmt = select(func.count()).where(
+            AgentReplyRow.conversation_id == conversation_id, AgentReplyRow.kind == kind.value
+        )
+        if exclude_mail is not None:
+            stmt = stmt.where(
+                or_(
+                    AgentReplyRow.inbound_mail_id.is_(None),
+                    AgentReplyRow.inbound_mail_id != exclude_mail,
+                )
+            )
+        if summary_hash is not None:
+            stmt = stmt.where(AgentReplyRow.summary_hash == summary_hash)
+        async with self._sessions() as s:
+            return await s.scalar(stmt) or 0
+
+    async def summary_confirmable(
+        self, conversation_id: uuid.UUID, summary_hash: str, before
+    ) -> bool:
+        """Whether a summary of exactly these fields left (`sent`) before `before`."""
+        async with self._sessions() as s:
+            found = await s.scalar(
+                select(AgentReplyRow.id)
+                .where(
+                    AgentReplyRow.conversation_id == conversation_id,
+                    AgentReplyRow.kind == ReplyKind.CONFIRMATION_REQUEST.value,
+                    AgentReplyRow.state == ReplyState.SENT.value,
+                    AgentReplyRow.summary_hash == summary_hash,
+                    AgentReplyRow.created_at < before,
+                )
+                .limit(1)
+            )
+            return found is not None
+
+    async def retry_reply(
+        self,
+        reply_id: uuid.UUID,
+        *,
+        subject: str,
+        body_text: str,
+        summary_hash: str | None = None,
+    ) -> AgentReply | None:
+        """Send a `failed` or `refused` reply again: the same row goes back to `sending`
+        with today's text. None when it is in any other state."""
+        async with self._sessions.begin() as s:
+            row = await s.scalar(
+                select(AgentReplyRow)
+                .where(
+                    AgentReplyRow.id == reply_id,
+                    AgentReplyRow.state.in_([ReplyState.FAILED.value, ReplyState.REFUSED.value]),
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return None
+            previous = row.state
+            row.state = ReplyState.SENDING.value
+            row.subject = subject
+            row.body_text = body_text
+            row.summary_hash = summary_hash
+            row.actual_recipient = None
+            row.provider_message_id = None
+            row.created_at = func.now()
+            s.add(
+                _audit(
+                    "agent",
+                    "agent_reply_retry",
+                    "agent_reply",
+                    row.id,
+                    {
+                        "conversation_id": str(row.conversation_id),
+                        "kind": row.kind,
+                        "from": previous,
+                    },
+                )
+            )
+            await s.flush()
+            await s.refresh(row)
+            return _reply(row)
+
+    async def mail_count(self, conversation_id: uuid.UUID) -> int:
+        async with self._sessions() as s:
+            return (
+                await s.scalar(
+                    select(func.count()).where(InboundMailRow.conversation_id == conversation_id)
+                )
+                or 0
+            )
+
+    async def participants(self, conversation_id: uuid.UUID) -> set[str]:
+        """Addresses whose mail with the thread token counts as the Sender's reply: the
+        Sender, and where its Agent Replies actually went (the test-mode redirect)."""
+        async with self._sessions() as s:
+            sender = await s.scalar(_sender_query(conversation_id))
+            redirected = await s.scalars(
+                select(AgentReplyRow.actual_recipient)
+                .where(
+                    AgentReplyRow.conversation_id == conversation_id,
+                    AgentReplyRow.actual_recipient.is_not(None),
+                )
+                .distinct()
+            )
+            found = {sender, *redirected}
+        return {a.strip().lower() for a in found if a}
+
+    async def link_follow_up(self, mail_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
+        """Link a new mail to the finished Conversation whose token it carries (once)."""
+        async with self._sessions.begin() as s:
+            result = await s.execute(
+                update(InboundMailRow)
+                .where(
+                    InboundMailRow.id == mail_id,
+                    InboundMailRow.follows_conversation_id.is_(None),
+                    InboundMailRow.conversation_id.is_(None),
+                )
+                .values(follows_conversation_id=conversation_id)
+            )
+            if not result.rowcount:
+                return False
+            s.add(
+                _audit(
+                    "agent",
+                    "mail_follows",
+                    "conversation",
+                    conversation_id,
+                    {"inbound_mail_id": str(mail_id)},
+                )
+            )
+            return True
+
+    async def record_token_mismatch(self, mail_id: uuid.UUID, conversation_id: uuid.UUID) -> None:
+        """A valid thread token from an address outside the Conversation (ids only)."""
+        async with self._sessions.begin() as s:
+            s.add(
+                _audit(
+                    "agent",
+                    "token_sender_mismatch",
+                    "conversation",
+                    conversation_id,
+                    {"inbound_mail_id": str(mail_id)},
+                )
+            )
 
     async def reply_exists(self, inbound_mail_id: uuid.UUID, kind: ReplyKind) -> bool:
         async with self._sessions() as s:
@@ -300,6 +458,7 @@ class SqlConversationStore:
         subject: str,
         body_text: str,
         provider_message_id: str | None,
+        summary_hash: str | None = None,
     ) -> AgentReply | None:
         try:
             async with self._sessions.begin() as s:
@@ -314,6 +473,7 @@ class SqlConversationStore:
                     subject=subject,
                     body_text=body_text,
                     provider_message_id=provider_message_id,
+                    summary_hash=summary_hash,
                 )
                 s.add(row)
                 s.add(
@@ -536,10 +696,17 @@ class SqlConversationStore:
     # --- the web's side ----------------------------------------------------------------
 
     async def inbox(self, view: str = "all", limit: int = 200) -> list[InboxRow]:
+        followed = aliased(ConversationRow)
         stmt = (
-            select(InboundMailRow, OrderDraftRow.state, ConversationRow.thread_token)
+            select(
+                InboundMailRow,
+                OrderDraftRow.state,
+                ConversationRow.thread_token,
+                followed.thread_token,
+            )
             .outerjoin(ConversationRow, ConversationRow.id == InboundMailRow.conversation_id)
             .outerjoin(OrderDraftRow, OrderDraftRow.conversation_id == ConversationRow.id)
+            .outerjoin(followed, followed.id == InboundMailRow.follows_conversation_id)
             .order_by(InboundMailRow.received_at.desc())
             .limit(limit)
         )
@@ -555,8 +722,10 @@ class SqlConversationStore:
         async with self._sessions() as s:
             rows = await s.execute(stmt)
             return [
-                InboxRow(_mail_to_domain(mail), DraftState(state) if state else None, token)
-                for mail, state, token in rows
+                InboxRow(
+                    _mail_to_domain(mail), DraftState(state) if state else None, token, follows
+                )
+                for mail, state, token, follows in rows
             ]
 
     async def view(self, conversation_id: uuid.UUID) -> ConversationView | None:
@@ -648,7 +817,11 @@ class SqlConversationStore:
                     simulated=True,
                 )
             )
-            conversation.last_activity_at = func.now()
+            draft_state = await s.scalar(
+                select(OrderDraftRow.state).where(OrderDraftRow.conversation_id == conversation_id)
+            )
+            if draft_state not in _FINAL_VALUES:
+                conversation.last_activity_at = func.now()
             s.add(
                 _audit(
                     actor,
@@ -661,15 +834,18 @@ class SqlConversationStore:
             return mail_id
 
 
-async def purge_conversations(s, retention_days: int) -> list[str]:
-    """Delete Conversations without activity for `retention_days` (their mails, Order
-    Draft, Agent Replies and Outbound Requests go with them), and their LangGraph
-    checkpoint threads. Returns the purged ids. Runs inside the caller's transaction."""
-    result = await s.execute(
-        delete(ConversationRow)
-        .where(ConversationRow.last_activity_at < func.now() - timedelta(days=retention_days))
-        .returning(ConversationRow.id)
-    )
+async def purge_conversations(s, retention_days: int, max_age_days: int | None = None) -> list[str]:
+    """Delete Conversations without activity for `retention_days`, and any Conversation
+    started more than `max_age_days` ago however active it still is (a cap, so a thread
+    kept alive by mail cannot keep its data forever). Their mails, Order Draft, Agent
+    Replies and Outbound Requests go with them, and their LangGraph checkpoint threads.
+    Returns the purged ids. Runs inside the caller's transaction."""
+    expired = ConversationRow.last_activity_at < func.now() - timedelta(days=retention_days)
+    if max_age_days is not None:
+        expired = or_(
+            expired, ConversationRow.created_at < func.now() - timedelta(days=max_age_days)
+        )
+    result = await s.execute(delete(ConversationRow).where(expired).returning(ConversationRow.id))
     ids = [str(i) for i in result.scalars()]
     if ids:
         for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):

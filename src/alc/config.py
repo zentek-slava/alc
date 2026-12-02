@@ -35,6 +35,8 @@ class Settings(BaseSettings):
 
     # Inbound Mails older than this are deleted by the scheduler (checklist A3).
     retention_days: int = 90
+    # A Conversation is deleted this long after it started, even if mail keeps arriving.
+    conversation_max_age_days: int = 180
 
     # Order history ("Snowflake" component) and the Location directory (ADR-0005).
     snowflake_api_url: str = ""

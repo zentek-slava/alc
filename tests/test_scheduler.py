@@ -23,10 +23,14 @@ class FakeMaintenance:
         self.calls: list[tuple] = []
         self.fail = False
 
-    async def purge_inbound_mail(self, retention_days: int) -> int:
+    async def purge_inbound_mail(
+        self, retention_days: int, conversation_max_age_days: int | None = None
+    ) -> int:
         if self.fail:
             raise ConnectionError("database down")
         self.calls.append(("purge_inbound_mail", retention_days))
+        if conversation_max_age_days is not None:
+            self.calls.append(("conversation_max_age_days", conversation_max_age_days))
         return 3
 
     async def prune_audit_log(self, older_than: timedelta) -> int:

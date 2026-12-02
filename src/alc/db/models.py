@@ -95,6 +95,11 @@ class InboundMailRow(Base):
     simulated: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # Carries the thread token of a Conversation that had already finished: the mail is a
+    # new one (classified normally) and only links back to that Conversation.
+    follows_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL")
+    )
 
 
 class AppUserRow(Base):
@@ -343,6 +348,9 @@ class AgentReplyRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # A confirmation request: fingerprint of the Order Draft fields it summarised
+    # (alc.domain.orders.summary_fingerprint); a confirmation counts only for a match.
+    summary_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class OutboundRequestRow(Base):

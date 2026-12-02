@@ -2,7 +2,7 @@
 the LangGraph Postgres checkpointer. All data is invented."""
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import func, select, text, update
 
@@ -260,7 +260,9 @@ async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
         assert (await store.draft(conversation.id)).state == DraftState.AWAITING_CONFIRMATION
         assert await agent.advance(mail_id) == Ack()  # redelivered: nothing more
 
-        (reply_id,) = await mails.insert_new([fetched_mail(2, subject="AW: ja")])
+        (reply_id,) = await mails.insert_new(
+            [fetched_mail(2, subject="AW: ja", received_at=datetime.now(UTC))]
+        )
         await store.attach_mail(reply_id, conversation.id)
         model.intents.append("confirm")
         assert await agent.advance(reply_id) == Ack()
@@ -286,3 +288,126 @@ async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
     async with sessions() as s:
         threads = await s.scalar(text("SELECT count(DISTINCT thread_id) FROM checkpoints"))
     assert threads == 1
+
+
+# --- review findings: summary validity, participants, follow-ups, retention ---------------
+
+
+def _reply_values(**over):
+    values = dict(
+        state=ReplyState.SENDING,
+        intended_recipient="disponent1@beispiel-gmbh.example",
+        actual_recipient=None,
+        subject="s",
+        body_text="b",
+        provider_message_id=None,
+    )
+    values.update(over)
+    return values
+
+
+async def test_a_summary_counts_only_when_sent_before_the_answer_with_the_same_fields(sessions):
+    store, mail_id, conversation = await started(sessions)
+    row = await store.record_reply(
+        conversation.id,
+        mail_id,
+        ReplyKind.CONFIRMATION_REQUEST,
+        **_reply_values(summary_hash="h1"),
+    )
+    later = datetime.now(UTC) + timedelta(minutes=5)
+    assert not await store.summary_confirmable(conversation.id, "h1", later)  # still sending
+    await store.finish_reply(
+        row.id,
+        state=ReplyState.FAILED,
+        actual_recipient="allowed@example.test",
+        subject="s",
+        body_text="b",
+        provider_message_id=None,
+    )
+    assert not await store.summary_confirmable(conversation.id, "h1", later)
+    again = await store.retry_reply(row.id, subject="s2", body_text="b2", summary_hash="h2")
+    assert again.id == row.id and again.state == ReplyState.SENDING
+    assert await store.retry_reply(row.id, subject="x", body_text="x") is None  # not failed
+    await store.finish_reply(
+        row.id,
+        state=ReplyState.SENT,
+        actual_recipient="Allowed@Example.test",
+        subject="s2",
+        body_text="b2",
+        provider_message_id="m",
+    )
+    assert await store.summary_confirmable(conversation.id, "h2", later)
+    assert not await store.summary_confirmable(conversation.id, "h1", later)  # outdated
+    earlier = datetime.now(UTC) - timedelta(minutes=5)
+    assert not await store.summary_confirmable(conversation.id, "h2", earlier)
+    assert await store.reply_count(conversation.id, ReplyKind.CONFIRMATION_REQUEST) == 1
+    assert (
+        await store.reply_count(
+            conversation.id, ReplyKind.CONFIRMATION_REQUEST, exclude_mail=mail_id
+        )
+        == 0
+    )
+    assert (
+        await store.reply_count(conversation.id, ReplyKind.CONFIRMATION_REQUEST, summary_hash="h2")
+        == 1
+    )
+    assert await store.participants(conversation.id) == {
+        "disponent1@beispiel-gmbh.example",
+        "allowed@example.test",
+    }
+    assert await store.mail_count(conversation.id) == 1
+    async with sessions() as s:
+        actions = list(await s.scalars(select(AuditLogRow.action).order_by(AuditLogRow.id)))
+    assert "agent_reply_retry" in actions
+
+
+async def test_follow_up_link_and_token_mismatch_are_recorded_with_ids_only(sessions):
+    store, _, conversation = await started(sessions, n=31)
+    mails = SqlMailStore(sessions)
+    (mail_id,) = await mails.insert_new([fetched_mail(32)])
+    assert await store.link_follow_up(mail_id, conversation.id)
+    assert not await store.link_follow_up(mail_id, conversation.id)  # once
+    assert (await mails.get(mail_id)).follows_conversation_id == conversation.id
+    await store.record_token_mismatch(mail_id, conversation.id)
+    async with sessions() as s:
+        rows = list(
+            await s.scalars(
+                select(AuditLogRow).where(
+                    AuditLogRow.action.in_(["mail_follows", "token_sender_mismatch"])
+                )
+            )
+        )
+    assert {r.action for r in rows} == {"mail_follows", "token_sender_mismatch"}
+    for r in rows:
+        assert conversation.thread_token not in str(r.detail)
+        assert "beispiel" not in str(r.detail)
+    rows = await store.inbox()
+    (row,) = [r for r in rows if r.mail.id == mail_id]
+    assert row.follows_token == conversation.thread_token
+
+
+async def test_a_finished_conversation_does_not_stay_alive_and_old_ones_go(sessions):
+    store, _, conversation = await started(sessions, n=41)
+    draft = await store.draft(conversation.id)
+    await store.update_draft(draft.id, state=DraftState.DECLINED)
+    async with sessions.begin() as s:
+        await s.execute(
+            update(ConversationRow)
+            .where(ConversationRow.id == conversation.id)
+            .values(last_activity_at=func.now() - timedelta(days=10))
+        )
+    await store.update_draft(draft.id, notes=None)  # no new activity for a final draft
+    assert (await store.get(conversation.id)).last_activity_at < datetime.now(UTC) - timedelta(
+        days=9
+    )
+
+    _, _, busy = await started(sessions, n=42)
+    async with sessions.begin() as s:
+        await s.execute(
+            update(ConversationRow)
+            .where(ConversationRow.id == busy.id)
+            .values(created_at=func.now() - timedelta(days=200))
+        )
+    await SqlMaintenance(sessions).purge_inbound_mail(90, conversation_max_age_days=180)
+    assert await store.get(busy.id) is None  # active, but older than the cap
+    assert await store.get(conversation.id) is not None

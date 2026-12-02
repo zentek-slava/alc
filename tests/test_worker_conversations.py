@@ -15,7 +15,7 @@ from tests.fakes import (
     FakeStatusStore,
     fetched_mail,
 )
-from tests.test_agent_loop import CLEAR, Harness
+from tests.test_agent_loop import CLEAR, SENDER, Harness
 from tests.test_orders_domain import entry
 
 
@@ -63,7 +63,9 @@ async def test_a_reply_with_a_known_token_is_attached_not_classified():
     h.model.intents.append("confirm")
     classifier = FakeClassifier()
     subject = f"AW: [{conversation.thread_token.lower()}] Bitte bestätigen"
-    (reply_id,) = await h.mails.insert_new([fetched_mail(50, subject=subject)])
+    (reply_id,) = await h.mails.insert_new(
+        [fetched_mail(50, minutes=50, subject=subject, sender_address=SENDER.upper())]
+    )
 
     assert await worker_for(h, classifier).handle(reply_id, 1) == Ack()
 
@@ -90,7 +92,9 @@ async def test_a_processed_reply_redelivered_is_acked_without_a_second_reply():
     conversation, _, _ = await h.request(CLEAR)
     h.model.intents.append("confirm")
     subject = f"AW: [{conversation.thread_token}] ok"
-    (reply_id,) = await h.mails.insert_new([fetched_mail(50, subject=subject)])
+    (reply_id,) = await h.mails.insert_new(
+        [fetched_mail(50, minutes=50, subject=subject, sender_address=SENDER)]
+    )
     worker = worker_for(h)
     await worker.handle(reply_id, 1)
     sent = len(h.sender.sent)
@@ -137,3 +141,80 @@ async def test_poller_ignores_mail_from_the_service_address_and_its_own_replies(
     )
     assert await poller.poll_once() == 1
     assert [m.graph_id for m in await store.list_recent()] == ["graph-1"]
+
+
+async def test_a_reply_from_another_address_is_not_attached():
+    """S2: a valid token from someone who is not part of the Conversation is a new mail."""
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    h.model.intents.append("confirm")
+    classifier = FakeClassifier(Classification(Category.GENERAL_INQUIRY, 0.8, "A question."))
+    subject = f"AW: [{conversation.thread_token}] Ja"
+    (mail_id,) = await h.mails.insert_new(
+        [fetched_mail(60, minutes=60, subject=subject, sender_address="x@elsewhere.example")]
+    )
+    assert await worker_for(h, classifier).handle(mail_id, 1) == Ack()
+    mail = await h.mails.get(mail_id)
+    assert mail.conversation_id is None and mail.category == Category.GENERAL_INQUIRY
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+    (audit,) = [a for a in h.store.audit if a["action"] == "token_sender_mismatch"]
+    assert audit["detail"] == {"inbound_mail_id": str(mail_id)}
+    assert conversation.thread_token not in str(audit)
+
+
+async def test_a_reply_from_the_redirected_test_address_is_attached():
+    """S2: in test mode the replies reach the allowlisted address, which may answer."""
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    h.model.intents.append("confirm")
+    subject = f"AW: [{conversation.thread_token}] Ja"
+    (mail_id,) = await h.mails.insert_new(
+        [fetched_mail(61, minutes=61, subject=subject, sender_address="Allowed@Example.test")]
+    )
+    assert await worker_for(h).handle(mail_id, 1) == Ack()
+    assert (await h.mails.get(mail_id)).conversation_id == conversation.id
+    assert await h.state(conversation) == DraftState.CONFIRMED
+
+
+async def test_mail_to_a_finished_conversation_is_classified_and_linked():
+    """S1: a finished Conversation is never resumed; the mail is a new one that follows it."""
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.CONFIRMED
+    sent = len(h.sender.sent)
+
+    change = Classification(Category.ORDER_CHANGE_CANCELLATION, 0.9, "Cancels an order.")
+    classifier = FakeClassifier(change)
+    subject = f"AW: [{conversation.thread_token}] Bitte doch stornieren"
+    (mail_id,) = await h.mails.insert_new(
+        [fetched_mail(80, minutes=80, subject=subject, sender_address=SENDER)]
+    )
+    assert await worker_for(h, classifier).handle(mail_id, 1) == Ack()
+    mail = await h.mails.get(mail_id)
+    assert len(classifier.calls) == 1
+    assert mail.category == Category.ORDER_CHANGE_CANCELLATION and mail.conversation_id is None
+    assert mail.follows_conversation_id == conversation.id
+    assert len(h.sender.sent) == sent and await h.state(conversation) == DraftState.CONFIRMED
+
+
+async def test_a_new_request_in_a_finished_thread_starts_a_new_conversation():
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="decline")
+    subject = f"AW: [{conversation.thread_token}] Neuer Auftrag"
+    h.model.extractions[subject] = CLEAR
+    (mail_id,) = await h.mails.insert_new(
+        [fetched_mail(81, minutes=81, subject=subject, sender_address=SENDER)]
+    )
+    assert await worker_for(h).handle(mail_id, 1) == Ack()
+    mail = await h.mails.get(mail_id)
+    assert mail.conversation_id not in (None, conversation.id)
+    assert mail.follows_conversation_id == conversation.id
+    assert await h.state(await h.store.get(mail.conversation_id)) == (
+        DraftState.AWAITING_CONFIRMATION
+    )

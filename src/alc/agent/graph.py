@@ -17,6 +17,7 @@ a crash or a redelivery does not send twice.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -38,6 +39,8 @@ from alc.domain.directory import (
     group_by_location,
 )
 from alc.domain.orders import (
+    FINAL_STATES,
+    MAX_CONVERSATION_MAILS,
     DraftState,
     HandOverReason,
     Hints,
@@ -50,8 +53,10 @@ from alc.domain.orders import (
     fill_details,
     merge_hints,
     missing_details,
+    summary_fingerprint,
 )
 from alc.domain.outbound import mynature_payload, zentek_connect_payload
+from alc.domain.quoting import strip_quoted
 from alc.domain.replies import (
     ReplyDraft,
     clarification_reply,
@@ -69,6 +74,14 @@ log = get_logger(__name__)
 MAX_DETAILS_ROUNDS = 3  # details replies before the Order Draft is Handed to Human
 MAX_CLARIFICATIONS = 1  # clarification replies in Customer Resolution
 MAX_UNCLEAR_CONFIRMATIONS = 1  # times the summary is sent again after an unclear answer
+# A cited order's live lookup inside an agent run; the directory refresh keeps the
+# adapter's longer timeout. Keeps the worst-case run short (N8).
+CITED_LOOKUP_SECONDS = 20.0
+
+
+class ReplyNotSent(Exception):
+    """The summary did not leave (failed or refused). The run fails, so the worker tries
+    again later instead of waiting for an answer to a mail the Sender never got."""
 
 
 class AgentState(TypedDict, total=False):
@@ -128,7 +141,8 @@ STEPS: dict[str, StepInfo] = {
     ),
     "interpret": StepInfo(
         "Read the answer",
-        "Understands the answer to the summary: confirm, decline, change or unclear.",
+        "Understands the answer to the summary: confirm, decline, change or unclear. A "
+        "confirmation counts only for a summary that was sent and still matches the draft.",
         uses_model=True,
         sends_reply=True,
         may_hand_over=True,
@@ -166,9 +180,9 @@ TRANSITIONS: dict[tuple[str, str], str] = {
     ("wait", "interpret"): "answer",
     ("interpret", "finalise"): "confirmed",
     ("interpret", "extract"): "change requested",
-    ("interpret", "confirm"): "unclear: asks again",
+    ("interpret", "confirm"): "unclear or unseen: asks again",
     ("interpret", DraftState.DECLINED.value): "declined",
-    ("interpret", DraftState.HANDED_TO_HUMAN.value): "unclear twice",
+    ("interpret", DraftState.HANDED_TO_HUMAN.value): "unclear twice, too many mails",
     ("finalise", DraftState.CONFIRMED.value): "recorded",
     ("finalise", DraftState.HANDED_TO_HUMAN.value): "service point gone",
 }
@@ -234,42 +248,55 @@ class OrderDraftSteps:
     def _ids(state: AgentState) -> tuple[uuid.UUID, uuid.UUID]:
         return uuid.UUID(state["conversation_id"]), uuid.UUID(state["mail_id"])
 
-    async def _reply(self, state: AgentState, draft: ReplyDraft) -> None:
+    async def _reply(
+        self, state: AgentState, draft: ReplyDraft, summary_hash: str | None = None
+    ) -> ReplyState:
         """Send one Agent Reply answering the current mail, at most once per kind.
 
         The reply is recorded as `sending` before it is handed to the provider and gets
         its outcome afterwards. A retry that finds it still `sending` (the worker
         stopped in between) cannot know whether it left, so it is never sent again: it
-        is marked unconfirmed and the loop carries on.
+        is marked unconfirmed and the loop carries on. A reply that `failed` or was
+        `refused` did not leave: a later run sends it again (same row). Returns the
+        reply's state afterwards.
         """
         conversation_id, mail_id = self._ids(state)
         kind = ReplyKind(draft.kind)
         existing = await self.d.store.reply_for(mail_id, kind)
+        row = None
         if existing is not None:
             if existing.state == ReplyState.SENDING:
                 await self.d.store.mark_reply_unconfirmed(existing.id)
                 log.warning(
                     "agent_reply_unconfirmed", conversation_id=str(conversation_id), kind=kind.value
                 )
-            else:
+                return ReplyState.UNCONFIRMED
+            if existing.state not in (ReplyState.FAILED, ReplyState.REFUSED):
                 log.info(
                     "agent_reply_exists", conversation_id=str(conversation_id), kind=kind.value
                 )
-            return
+                return existing.state
+            row = await self.d.store.retry_reply(
+                existing.id, subject=draft.subject, body_text=draft.body, summary_hash=summary_hash
+            )
+            if row is None:  # settled meanwhile by another run
+                return (await self.d.store.reply_for(mail_id, kind)).state
         intended = await self.d.store.sender_address(conversation_id)
-        row = await self.d.store.record_reply(
-            conversation_id,
-            mail_id,
-            kind,
-            state=ReplyState.SENDING,
-            intended_recipient=intended,
-            actual_recipient=None,
-            subject=draft.subject,
-            body_text=draft.body,
-            provider_message_id=None,
-        )
-        if row is None:  # recorded meanwhile by another run
-            return
+        if row is None:
+            row = await self.d.store.record_reply(
+                conversation_id,
+                mail_id,
+                kind,
+                state=ReplyState.SENDING,
+                intended_recipient=intended,
+                actual_recipient=None,
+                subject=draft.subject,
+                body_text=draft.body,
+                provider_message_id=None,
+                summary_hash=summary_hash,
+            )
+            if row is None:  # recorded meanwhile by another run
+                return (await self.d.store.reply_for(mail_id, kind)).state
         result = await self.d.sender.send(OutgoingReply(intended, draft.subject, draft.body))
         await self.d.store.finish_reply(
             row.id,
@@ -285,6 +312,14 @@ class OrderDraftSteps:
             kind=kind.value,
             state=result.state,
         )
+        return ReplyState(result.state)
+
+    async def _sender_text(self, state: AgentState, mail) -> str:
+        """The mail's own text: a Sender reply loses its quoted part (S9)."""
+        first = state.get("consumed", [])[:1]
+        if first == [state["mail_id"]]:
+            return mail.body_text
+        return strip_quoted(mail.body_text)
 
     async def _token(self, state: AgentState) -> str:
         conversation = await self.d.store.get(uuid.UUID(state["conversation_id"]))
@@ -308,11 +343,36 @@ class OrderDraftSteps:
         await self.d.store.update_draft(draft.id, awaiting_since=self.d.clock(), **values)
         return {"route": "wait", "waiting_for": waiting_for}
 
+    async def give_up(
+        self, conversation_id: uuid.UUID, mail_id: uuid.UUID, why: HandOverReason, notify: bool
+    ) -> None:
+        """Hand the Order Draft to a person after the last processing attempt (outside the
+        graph). Tells the Sender unless sending replies is what keeps failing."""
+        draft = await self.d.store.draft(conversation_id)
+        if draft.state in FINAL_STATES:
+            return
+        await self.d.store.update_draft(
+            draft.id,
+            state=DraftState.HANDED_TO_HUMAN,
+            awaiting_since=None,
+            handed_over_reason=why.value,
+        )
+        if notify:
+            state: AgentState = {
+                "conversation_id": str(conversation_id),
+                "mail_id": str(mail_id),
+            }
+            try:
+                await self._reply(state, handed_over_reply(await self._token(state)))
+            except Exception as exc:  # the hand-over itself is recorded either way
+                log.warning("handed_over_reply_failed", error=type(exc).__name__)
+
     # --- nodes -----------------------------------------------------------------------
 
     async def extract(self, state: AgentState) -> dict:
         mail = await self.d.mails.get(uuid.UUID(state["mail_id"]))
-        new = await self.d.model.extract(mail.subject, mail.body_text, mail.received_at)
+        text = await self._sender_text(state, mail)
+        new = await self.d.model.extract(mail.subject, text, mail.received_at) if text else Hints()
         hints = merge_hints(Hints.from_dict(state.get("hints")), new)
         draft = await self._draft(state)
         resolved = draft.customer_number is not None and draft.location_id is not None
@@ -323,7 +383,8 @@ class OrderDraftSteps:
         entries: list[DirectoryEntry] = []
         for number in hints.cited_orders:
             try:
-                rows = await self.d.history.orders_matching(number)
+                async with asyncio.timeout(CITED_LOOKUP_SECONDS):
+                    rows = await self.d.history.orders_matching(number)
             except Exception as exc:  # the directory search is the fallback
                 await self.d.status.report(
                     c.SNOWFLAKE, "lookup", "degraded", f"Lookup failed ({reason_of(exc)})", ok=False
@@ -384,13 +445,14 @@ class OrderDraftSteps:
                 awaiting_since=None,
             )
             return {"route": "collect", **found}
-        if draft.clarification_attempts < MAX_CLARIFICATIONS:
+        conversation_id, mail_id = self._ids(state)
+        asked = await self.d.store.reply_count(
+            conversation_id, ReplyKind.CLARIFICATION, exclude_mail=mail_id
+        )
+        if asked < MAX_CLARIFICATIONS:
             await self._reply(state, clarification_reply(await self._token(state)))
             parked = await self._park(
-                state,
-                draft,
-                "clarification",
-                clarification_attempts=draft.clarification_attempts + 1,
+                state, draft, "clarification", clarification_attempts=asked + 1
             )
             return {**parked, **found}
         return {**await self._hand_over(state, draft, HandOverReason.CUSTOMER_UNCLEAR), **found}
@@ -418,19 +480,23 @@ class OrderDraftSteps:
                 draft.id, state=DraftState.AWAITING_CONFIRMATION, notes=hints.notes, **details
             )
             return {"route": "confirm"}
-        if draft.details_rounds >= MAX_DETAILS_ROUNDS:
+        conversation_id, mail_id = self._ids(state)
+        rounds = await self.d.store.reply_count(
+            conversation_id, ReplyKind.DETAILS, exclude_mail=mail_id
+        )
+        if rounds >= MAX_DETAILS_ROUNDS:
             return await self._hand_over(state, draft, HandOverReason.DETAILS_INCOMPLETE)
         known = {k: v for k, v in details.items() if v is not None}
         await self.d.store.update_draft(draft.id, state=DraftState.COLLECTING_DETAILS, **known)
         token = await self._token(state)
         await self._reply(state, details_reply(token, missing, entries))
-        return await self._park(state, draft, "details", details_rounds=draft.details_rounds + 1)
+        return await self._park(state, draft, "details", details_rounds=rounds + 1)
 
     async def confirm(self, state: AgentState) -> dict:
         """Send the German summary and wait for the Sender's confirmation."""
         draft = await self._draft(state)
         location = ", ".join(p for p in (draft.location_name, draft.location_address) if p)
-        await self._reply(
+        sent = await self._reply(
             state,
             confirmation_request_reply(
                 await self._token(state),
@@ -441,7 +507,10 @@ class OrderDraftSteps:
                 quantity=draft.quantity,
                 requested_date=draft.requested_date,
             ),
+            summary_hash=summary_fingerprint(draft),
         )
+        if sent in (ReplyState.FAILED, ReplyState.REFUSED):
+            raise ReplyNotSent(sent.value)
         return await self._park(state, draft, "confirmation")
 
     async def wait(self, state: AgentState) -> dict:
@@ -458,26 +527,47 @@ class OrderDraftSteps:
         }
 
     async def interpret(self, state: AgentState) -> dict:
-        """Classify the Sender's answer to the summary."""
-        mail = await self.d.mails.get(uuid.UUID(state["mail_id"]))
-        intent = await self.d.model.classify_reply(mail.subject, mail.body_text)
+        """Classify the Sender's answer to the summary.
+
+        A confirmation counts only for a summary that left (`sent`; `unconfirmed` is not
+        enough), before the answer was received, and that shows the Order Draft as it is
+        now. Otherwise the summary is sent (again) and the loop waits for its answer.
+        """
+        conversation_id, mail_id = self._ids(state)
+        mail = await self.d.mails.get(mail_id)
+        text = strip_quoted(mail.body_text)
+        intent = await self.d.model.classify_reply(mail.subject, text) if text else "unclear"
         draft = await self._draft(state)
         log.info("confirmation_answer", conversation_id=state["conversation_id"], intent=intent)
+        fingerprint = summary_fingerprint(draft)
         if intent == "confirm":
-            return {"route": "finalise", "waiting_for": None}
+            if await self.d.store.summary_confirmable(
+                conversation_id, fingerprint, mail.received_at
+            ):
+                return {"route": "finalise", "waiting_for": None}
+            log.info("confirmation_without_summary", conversation_id=state["conversation_id"])
+            return {"route": "confirm"}
         if intent == "decline":
             await self.d.store.update_draft(draft.id, state=DraftState.DECLINED)
             await self._reply(state, declined_reply(await self._token(state)))
             return {"route": "end", "waiting_for": None}
+        if await self.d.store.mail_count(conversation_id) >= MAX_CONVERSATION_MAILS:
+            return await self._hand_over(state, draft, HandOverReason.TOO_MANY_MAILS)
         if intent == "change":
             await self.d.store.update_draft(
                 draft.id, state=DraftState.COLLECTING_DETAILS, confirmation_rounds=0
             )
             return {"route": "extract", "waiting_for": None}
-        if draft.confirmation_rounds < MAX_UNCLEAR_CONFIRMATIONS:
-            await self.d.store.update_draft(
-                draft.id, confirmation_rounds=draft.confirmation_rounds + 1
-            )
+        # Summaries of this very draft sent so far: each one after the first answered an
+        # unclear answer (counted from the reply rows, so a re-run never counts twice).
+        asked = await self.d.store.reply_count(
+            conversation_id,
+            ReplyKind.CONFIRMATION_REQUEST,
+            exclude_mail=mail_id,
+            summary_hash=fingerprint,
+        )
+        if asked <= MAX_UNCLEAR_CONFIRMATIONS:
+            await self.d.store.update_draft(draft.id, confirmation_rounds=asked)
             return {"route": "confirm"}
         return await self._hand_over(state, draft, HandOverReason.CONFIRMATION_UNCLEAR)
 

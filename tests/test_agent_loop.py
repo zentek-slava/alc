@@ -58,6 +58,7 @@ class Harness:
         self.mails = FakeMailStore()
         self.mails.now = lambda: BASE_TIME
         self.store = FakeConversationStore(self.mails)
+        self.store.clock = lambda: BASE_TIME
         self.directory = FakeDirectory()
         self.history = FakeOrderHistory([])
         self.model = FakeAgentModel()
@@ -84,6 +85,7 @@ class Harness:
             graph=self.graph,
             status=self.status,
             max_attempts=3,
+            steps=steps,
         )
         self.n = 0
 
@@ -102,20 +104,21 @@ class Harness:
         outcome = await self.agent.advance(mail_id)
         return conversation, mail_id, outcome
 
-    async def reply(self, conversation, hints: Hints | None = None, intent: str | None = None):
+    async def reply(
+        self,
+        conversation,
+        hints: Hints | None = None,
+        intent: str | None = None,
+        **mail,
+    ):
         self.n += 1
         subject = f"AW: [{conversation.thread_token}] Antwort {self.n}"
         if hints is not None:
             self.model.extractions[subject] = hints
         if intent is not None:
             self.model.intents.append(intent)
-        (mail_id,) = await self.mails.insert_new(
-            [
-                fetched_mail(
-                    self.n, minutes=self.n, subject=subject, sender_address="someone@else.example"
-                )
-            ]
-        )
+        values = {"minutes": self.n, "subject": subject, "sender_address": SENDER, **mail}
+        (mail_id,) = await self.mails.insert_new([fetched_mail(self.n, **values)])
         assert await self.store.attach_mail(mail_id, conversation.id)
         outcome = await self.agent.advance(mail_id)
         return mail_id, outcome
@@ -330,7 +333,7 @@ async def test_a_busy_conversation_is_retried_later(h):
     conversation, _, _ = await h.request(CLEAR)
     h.store.locked.add(conversation.id)
     h.model.intents.append("confirm")
-    (mail_id,) = await h.mails.insert_new([fetched_mail(99, subject="AW: x")])
+    (mail_id,) = await h.mails.insert_new([fetched_mail(99, minutes=99, subject="AW: x")])
     await h.store.attach_mail(mail_id, conversation.id)
     assert isinstance(await h.agent.advance(mail_id), Nak)
     h.store.locked.clear()
@@ -371,13 +374,78 @@ async def test_zentek_connect_lookup_failure_records_only_mynature(h):
     assert report["state"] == "degraded" and report["detail"] == "Lookup failed (HTTP 503)"
 
 
-async def test_a_refused_reply_is_recorded_and_the_loop_still_parks(h):
+async def test_a_summary_that_failed_is_retried_not_parked(h):
+    """B1: the loop never waits for an answer to a summary that did not leave."""
+    h.sender.state = "failed"
+    await h.known(entry("900001"))
+    conversation, mail_id, outcome = await h.request(CLEAR)
+    assert isinstance(outcome, Nak)
+    (reply,) = h.store.replies
+    assert reply.state == ReplyState.FAILED
+    assert (await h.store.draft(conversation.id)).awaiting_since is None
+
+    h.sender.state = "sent"
+    assert await h.agent.advance(mail_id) == Ack()
+    (reply,) = h.store.replies  # the same row, sent this time
+    assert reply.state == ReplyState.SENT and len(h.sender.sent) == 2
+    assert (await h.store.draft(conversation.id)).awaiting_since is not None
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.CONFIRMED
+
+
+async def test_a_summary_refused_every_time_goes_to_a_person_without_a_reply(h):
     h.sender.state = "refused"
     await h.known(entry("900001"))
+    conversation, mail_id, _ = await h.request(CLEAR)
+    for _ in range(2):
+        outcome = await h.agent.advance(mail_id)
+    assert outcome == Ack()
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.HANDED_TO_HUMAN
+    assert draft.handed_over_reason == HandOverReason.PROCESSING_FAILED.value
+    assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST]  # no hand-over reply attempted
+    assert (await h.mails.get(mail_id)).agent_handled_at is not None
+
+
+async def test_a_confirmation_received_before_the_summary_was_sent_does_not_confirm(h):
+    """B1: the answering mail must be younger than the summary it confirms."""
+    await h.known(entry("900001"))
+    h.store.clock = lambda: BASE_TIME + timedelta(hours=1)
     conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="confirm")  # received at BASE_TIME + minutes
     assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
-    (reply,) = h.store.replies
-    assert reply.state.value == "refused" and reply.actual_recipient is None
+    assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST, ReplyKind.CONFIRMATION_REQUEST]
+    assert h.store.outbound == []
+
+
+async def test_a_confirmation_of_an_outdated_summary_sends_the_current_one(h):
+    """B1: a change to the summarised fields after the summary invalidates it."""
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    draft = await h.store.draft(conversation.id)
+    await h.store.update_draft(draft.id, requested_date=date(2026, 12, 18))
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+    assert "18.12.2026" in h.sender.sent[-1].body
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.CONFIRMED
+
+
+async def test_a_summary_not_known_to_have_left_is_sent_again_before_confirming(h):
+    """B1: an `unconfirmed` summary is not enough; the Sender gets the summary again."""
+    await h.known(entry("900001"))
+    h.store.crash_on_finish_reply = Crash("worker killed")
+    with pytest.raises(Crash):
+        await h.request(CLEAR)
+    h.store.agent_claimed.clear()  # the dead worker's claim expires
+    (mail_id,) = list(h.mails.rows)
+    await h.agent.advance(mail_id)
+    conversation = next(iter(h.store.conversations.values()))
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+    assert [r.state for r in h.store.replies] == [ReplyState.UNCONFIRMED, ReplyState.SENT]
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.CONFIRMED
 
 
 async def test_mail_text_cannot_redirect_the_reply(h):
@@ -395,7 +463,7 @@ def test_claim_ttl_exceeds_the_queue_ack_wait():
     assert timedelta(seconds=ACK_WAIT_SECONDS) < CLAIM_TTL
 
 
-class Crash(Exception):
+class Crash(BaseException):
     """The worker dies at this point (simulated)."""
 
 
@@ -407,6 +475,7 @@ async def test_crash_after_the_provider_accepted_does_not_send_twice(h):
     h.store.crash_on_finish_reply = Crash("worker killed")
     with pytest.raises(Crash):
         await h.request(CLEAR)
+    h.store.agent_claimed.clear()  # the dead worker's claim expires
     (mail_id,) = [m for m in h.mails.rows]
     (row,) = h.store.replies
     assert row.state == ReplyState.SENDING and len(h.sender.sent) == 1
@@ -427,6 +496,7 @@ async def test_crash_before_the_provider_call_does_not_send_on_retry_either(h):
     h.sender.crash = Crash("worker killed")
     with pytest.raises(Crash):
         await h.request(CLEAR)
+    h.store.agent_claimed.clear()  # the dead worker's claim expires
     assert h.sender.sent == []
     (mail_id,) = [m for m in h.mails.rows]
     assert await h.agent.advance(mail_id) == Ack()
@@ -526,3 +596,164 @@ def test_hand_over_words_are_plain():
     )
     assert hand_over_words("model_unavailable") == "Language model unavailable"
     assert hand_over_words(None) == "Reason not recorded"
+
+
+# --- crashes, give-up, quoting and caps (review findings) -------------------------------
+
+
+async def test_crash_after_confirmed_before_the_final_reply_still_sends_it(h):
+    """S6: the state change is committed, the checkpoint and the reply are not."""
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    h.store.crash_after_update = lambda values: values.get("state") == DraftState.CONFIRMED
+    h.model.intents.append("confirm")
+    (mail_id,) = await h.mails.insert_new(
+        [
+            fetched_mail(
+                70,
+                minutes=70,
+                subject=f"AW: [{conversation.thread_token}] ok",
+                sender_address=SENDER,
+            )
+        ]
+    )
+    await h.store.attach_mail(mail_id, conversation.id)
+    with pytest.raises(Crash):
+        await h.agent.advance(mail_id)
+    h.store.agent_claimed.clear()  # the dead worker's claim expires
+    assert await h.state(conversation) == DraftState.CONFIRMED
+    assert h.kinds()[-1] != ReplyKind.CONFIRMED
+
+    assert await h.agent.advance(mail_id) == Ack()
+    assert h.kinds()[-1] == ReplyKind.CONFIRMED
+    assert len(h.store.outbound) == 1
+
+
+async def test_crash_between_park_and_checkpoint_does_not_count_a_round_twice(h):
+    """N1: the round counters come from the reply rows, not from increments."""
+    await h.known(entry("900001"))
+    h.store.crash_after_update = lambda values: (
+        "awaiting_since" in values and values.get("awaiting_since")
+    )
+    with pytest.raises(Crash):
+        await h.request(Hints(company="Beispiel Bau GmbH", street="Musterweg 1"))
+    h.store.agent_claimed.clear()  # the dead worker's claim expires
+    (mail_id,) = list(h.mails.rows)
+    assert await h.agent.advance(mail_id) == Ack()
+    conversation = next(iter(h.store.conversations.values()))
+    draft = await h.store.draft(conversation.id)
+    assert draft.details_rounds == 1
+    assert h.kinds() == [ReplyKind.DETAILS]
+
+
+async def test_any_failure_that_persists_hands_over_after_the_last_attempt(h):
+    """S7: not only model errors: any exception, bounded by the attempts."""
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("directory down")
+
+    h.directory.search = broken
+    conversation, mail_id, outcome = await h.request(Hints(company="Beispiel Bau GmbH"))
+    assert isinstance(outcome, Nak)
+    for _ in range(2):
+        outcome = await h.agent.advance(mail_id)
+    assert outcome == Ack()
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.HANDED_TO_HUMAN
+    assert draft.handed_over_reason == HandOverReason.PROCESSING_FAILED.value
+    assert hand_over_words(draft.handed_over_reason) == "Processing failed repeatedly"
+    assert h.kinds() == [ReplyKind.HANDED_OVER]
+    assert (await h.mails.get(mail_id)).agent_handled_at is not None
+
+
+async def test_attempts_used_up_by_crashes_still_hand_over(h):
+    """S7: a worker killed on every attempt never reaches the except clause."""
+    await h.known(entry("900001"))
+    conversation, mail_id, _ = await h.request(Hints(company="Beispiel Bau GmbH"))
+    h.model.fail = None
+    row = h.mails.rows[mail_id]
+    h.mails.rows[mail_id] = __import__("dataclasses").replace(
+        row, agent_attempts=3, agent_handled_at=None
+    )
+    assert await h.agent.advance(mail_id) == Ack()
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.HANDED_TO_HUMAN
+    assert draft.handed_over_reason == HandOverReason.PROCESSING_FAILED.value
+
+
+async def test_quoted_summary_is_not_read_as_the_answer(h):
+    """S9: only the Sender's own text reaches the reply classification."""
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    seen = []
+    original = h.model.classify_reply
+
+    async def watch(subject, body_text):
+        seen.append(body_text)
+        return await original(subject, body_text)
+
+    h.model.classify_reply = watch
+    summary = h.sender.sent[0].body
+    quoted = "Bitte erst nächste Woche.\n\n" + "".join(f"> {x}\n" for x in summary.splitlines())
+    await h.reply(
+        conversation, hints=Hints(requested_date="2026-12-11"), intent="change", body_text=quoted
+    )
+    assert seen == ["Bitte erst nächste Woche."]
+
+    only_quote = "".join(f"> {x}\n" for x in summary.splitlines())
+    await h.reply(conversation, intent="confirm", body_text=only_quote)
+    assert len(seen) == 1  # nothing left to read: unclear, no model call
+    assert h.model.intents == ["confirm"]
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+
+
+async def test_quoted_details_request_is_not_extracted(h):
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(Hints(company="Beispiel Bau GmbH", street="Musterweg 1"))
+    seen = []
+    original = h.model.extract
+
+    async def watch(subject, body_text, received_at):
+        seen.append(body_text)
+        return await original(subject, body_text, received_at)
+
+    h.model.extract = watch
+    asked = h.sender.sent[0].body
+    body = "Am 07.12.2026 bitte.\n\nVon: Service\nGesendet: heute\nAn: mich\n\n" + asked
+    await h.reply(conversation, hints=Hints(requested_date="2026-12-07"), body_text=body)
+    assert seen == ["Am 07.12.2026 bitte."]
+
+
+async def test_endless_change_cycles_end_with_a_person(h):
+    """N7: a cap on the Conversation's mails bounds change/confirm cycles."""
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    for day in range(11):
+        when = (date(2026, 12, 4) + timedelta(days=day + 1)).isoformat()
+        await h.reply(conversation, hints=Hints(requested_date=when), intent="change")
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.HANDED_TO_HUMAN
+    assert draft.handed_over_reason == HandOverReason.TOO_MANY_MAILS.value
+
+
+async def test_a_slow_order_lookup_is_cut_short(h, monkeypatch):
+    """N8: a cited order's live lookup cannot hold the agent run for the adapter's full
+    timeout; the directory search takes over."""
+    import asyncio
+
+    import alc.agent.graph as graph_module
+
+    monkeypatch.setattr(graph_module, "CITED_LOOKUP_SECONDS", 0.01)
+
+    async def slow(pattern):
+        await asyncio.sleep(1)
+        return []
+
+    h.history.orders_matching = slow
+    await h.known(entry("900001"))
+    conversation, _, outcome = await h.request(
+        Hints(**{**CLEAR.to_dict(), "order_numbers": ["EN26000042"]})
+    )
+    assert outcome == Ack()
+    assert h.status.last("snowflake")["state"] == "degraded"
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION

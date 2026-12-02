@@ -58,8 +58,10 @@ class Scheduler:
         conversations=None,
         agent_max_attempts: int = 5,
         start_max_age: timedelta = timedelta(days=7),
+        conversation_max_age_days: int | None = None,
     ) -> None:
         self._store = store
+        self._conversation_max_age_days = conversation_max_age_days
         self._conversations = conversations
         self._agent_max_attempts = agent_max_attempts
         self._start_max_age = start_max_age
@@ -142,7 +144,12 @@ class Scheduler:
 
     async def purge(self) -> None:
         m = self._maintenance
-        deleted = await m.purge_inbound_mail(self._retention_days)
+        if self._conversation_max_age_days is None:
+            deleted = await m.purge_inbound_mail(self._retention_days)
+        else:
+            deleted = await m.purge_inbound_mail(
+                self._retention_days, self._conversation_max_age_days
+            )
         audit = await m.prune_audit_log(AUDIT_RETENTION)
         status = await m.prune_component_status(STATUS_RETENTION)
         attempts = await m.prune_login_attempts(LOGIN_ATTEMPT_RETENTION)
@@ -204,6 +211,7 @@ async def _run() -> None:
         conversations=SqlConversationStore(sessions),
         agent_max_attempts=settings.agent_max_attempts,
         start_max_age=timedelta(days=settings.conversation_start_max_age_days),
+        conversation_max_age_days=settings.conversation_max_age_days,
     )
     history = HttpOrderHistory(
         url=settings.snowflake_api_url,

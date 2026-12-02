@@ -524,7 +524,10 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
                 title="Inbound Mail not found",
                 message="This Inbound Mail does not exist. Go back to the Inbox and pick another.",
             )
-        return render(request, "mail_detail.html", mail=mail)
+        follows = None
+        if mail.follows_conversation_id is not None and svc(request).conversations:
+            follows = await svc(request).conversations.get(mail.follows_conversation_id)
+        return render(request, "mail_detail.html", mail=mail, follows=follows)
 
     async def _components(request: Request):
         try:

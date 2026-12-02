@@ -27,6 +27,19 @@ ACTION_LABELS = {
 _WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 
 
+# Lines that open ALC's own reply texts: where a reply quotes one of them without ">"
+# markers, the quote starts here (alc.domain.quoting).
+OWN_MARKERS = (
+    "Damit wir Ihre Anfrage dem richtigen Standort",
+    "Für Ihren Auftrag benötigen wir noch folgende Angaben",
+    "Wir haben Ihren Auftrag wie folgt aufgenommen",
+    "Bitte bestätigen Sie uns den Auftrag",
+    "Wir haben den Auftrag wie gewünscht nicht erteilt",
+    "kümmert sich persönlich um Ihre Anfrage",
+    "vielen Dank für Ihre Bestätigung. Wir haben Ihren Auftrag aufgenommen",
+)
+
+
 def banner(intended_recipient: str) -> str:
     return f"{BANNER_PREFIX} Intended recipient: {intended_recipient}]"
 
@@ -118,9 +131,8 @@ def confirmation_request_reply(
         _body(
             "vielen Dank für Ihre Nachricht. Wir haben Ihren Auftrag wie folgt aufgenommen:",
             summary,
-            "Bitte bestätigen Sie uns den Auftrag mit einer kurzen Antwort auf diese E-Mail, "
-            "zum Beispiel „Ja, bitte so ausführen“. Wenn etwas nicht stimmt, nennen Sie uns "
-            "bitte die gewünschte Änderung.",
+            "Bitte bestätigen Sie uns den Auftrag mit einer kurzen Antwort auf diese "
+            "E-Mail. Wenn etwas nicht stimmt, nennen Sie uns bitte die gewünschte Änderung.",
         ),
     )
 

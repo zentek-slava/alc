@@ -28,7 +28,12 @@
       <dd>{{ mail.category_reason or "" }}</dd>
       <dt>Classified</dt>
       <dd class="tabular">{{ mail.classified_at|local_time }}</dd>
-      {% else %}
+      {% endif %}
+      {% if follows %}
+      <dt>Follows</dt>
+      <dd><a href="/conversations/{{ follows.id }}">{{ follows.thread_token }}</a><br><span class="muted">It carries the thread token of this finished Conversation, so it was categorised as a new Inbound Mail and not added to it.</span></dd>
+      {% endif %}
+      {% if not mail.category %}
       <dt>Reason</dt>
       <dd class="muted">Not classified yet. It is classified as soon as a Worker and the language model are available.</dd>
       {% endif %}
