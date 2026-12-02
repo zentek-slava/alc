@@ -13,13 +13,14 @@ from alc.domain.orders import (
     DraftState,
     OrderDraft,
     OutboundMode,
+    OutboundState,
     OutboundTarget,
     ReplyKind,
     ReplyState,
 )
 from alc.domain.replies import BANNER_PREFIX, reminder_reply
 from alc.domain.timers import TimerAction, TimerPolicy, due_action
-from alc.timers import CaseSettings, Timers
+from alc.timers import CASE_BACKOFF, CASE_MAX_ATTEMPTS, CaseSettings, Timers
 from tests.fakes import (
     BASE_TIME,
     FakeCaseCreator,
@@ -187,7 +188,9 @@ class World:
             case_settings=CaseSettings(),
         )
 
-    async def waiting(self, state=DraftState.AWAITING_CONFIRMATION, n=1, kind=None):
+    async def waiting(
+        self, state=DraftState.AWAITING_CONFIRMATION, n=1, kind=None, state_of_reply="sent"
+    ):
         """A Conversation whose agent answered its mail and parked, waiting now."""
         (mail_id,) = await self.mails.insert_new(
             [fetched_mail(n, sender_address=SENDER, body_text="Bitte Mulde tauschen. Geheim-42")]
@@ -208,15 +211,24 @@ class World:
             requested_date=date(2026, 12, 8),
             awaiting_since=self.clock(),
         )
-        await self.answer(conversation.id, mail_id, kind or ReplyKind.CONFIRMATION_REQUEST)
+        kind = kind or ReplyKind.CONFIRMATION_REQUEST
+        await self.answer(conversation.id, mail_id, kind, state_of_reply)
         return conversation
 
-    async def answer(self, conversation_id, mail_id, kind):
+    async def answer(self, conversation_id, mail_id, kind, state_of_reply="sent"):
+        from alc.domain.orders import summary_fingerprint
+
+        fingerprint = None
+        if kind == ReplyKind.CONFIRMATION_REQUEST:
+            fingerprint = summary_fingerprint(await self.store.draft(conversation_id))
+        if state_of_reply == "stale":
+            fingerprint, state_of_reply = "an older summary", "sent"
         await self.store.record_reply(
             conversation_id,
             mail_id,
             kind,
-            state=ReplyState.SENT,
+            summary_hash=fingerprint,
+            state=ReplyState(state_of_reply),
             intended_recipient=SENDER,
             actual_recipient="allowed@example.test",
             subject="s",
@@ -321,23 +333,88 @@ async def test_switch_on_creates_exactly_one_case_and_stores_its_id():
     (payload,) = w.cases.payloads
     (case,) = w.store.outbound
     assert case["mode"] == OutboundMode.REAL and case["external_id"] == "500TEST00000000001"
+    assert case["state"] == OutboundState.SENT and case["attempts"] == 1
     assert case["payload"] == payload
     assert w.sender.sent == []  # Stalled directly: no reminder at day 8
 
 
-async def test_a_failed_case_is_retried_on_the_next_pass_then_recorded_once():
+async def test_the_case_is_recorded_as_sending_before_salesforce_is_called():
+    w = World(switch_on=True)
+    seen = []
+
+    async def watch(payload):
+        seen.append([(o["state"], o["mode"]) for o in w.store.outbound])
+        return await original(payload)
+
+    original, w.cases.create_case = w.cases.create_case, watch
+    await w.waiting()
+    w.clock.advance(days=7)
+    await w.timers.run_once()
+    assert seen == [[(OutboundState.SENDING, OutboundMode.REAL)]]
+    assert w.store.outbound[0]["state"] == OutboundState.SENT
+
+
+async def test_a_case_cut_off_mid_call_is_unconfirmed_and_never_sent_again():
+    """The scheduler stopped after Salesforce had the request: a retry cannot know whether
+    the Case exists, so it does not create a second one; a person checks by hand."""
+    w = World(switch_on=True)
+    w.cases.crash = RuntimeError("scheduler killed")
+    conversation = await w.waiting()
+    w.clock.advance(days=7)
+    await w.timers.run_once()
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.SENDING and len(w.cases.payloads) == 1
+    for _ in range(3):
+        w.clock.advance(days=1)
+        await w.timers.run_once()
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.UNCONFIRMED and len(w.cases.payloads) == 1
+    request = await w.store.outbound_for(case["draft_id"], OutboundTarget.SALESFORCE)
+    assert request.needs_a_person
+    assert (await w.store.salesforce_counts())["unconfirmed"] == 1
+    assert await w.store.timer_candidates(w.clock(), w.clock()) == []
+    assert (await w.store.draft(conversation.id)).state == DraftState.STALLED
+
+
+async def test_a_failing_case_is_retried_with_backoff_and_given_up_after_six_attempts():
     w = World(switch_on=True, case_state="failed")
     conversation = await w.waiting()
     w.clock.advance(days=7)
     assert (await w.timers.run_once()).cases == {"failed": 1}
-    assert w.store.outbound == []
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.FAILED and case["last_error"] == "HTTP 400"
+    assert case["next_attempt_at"] == w.clock() + CASE_BACKOFF[0]
+    assert (await w.timers.run_once()).cases == {}  # not before the backoff is over
+    started = w.clock()
+    for _ in range(200):  # passes every 10 minutes for well over a day
+        w.clock.advance(minutes=10)
+        await w.timers.run_once()
+    assert len(w.cases.payloads) == CASE_MAX_ATTEMPTS == 6
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.FAILED and case["attempts"] == 6
+    assert case["next_attempt_at"] is None  # given up: visible, not retried
+    last_try = started + sum(CASE_BACKOFF, timedelta())
+    assert timedelta(hours=20) <= last_try - started <= timedelta(hours=26)
+    counts = await w.store.salesforce_counts()
+    assert counts["failed"] == 1 and counts["retrying"] == 0
     assert (await w.store.draft(conversation.id)).state == DraftState.STALLED
+
+
+async def test_a_failed_case_that_goes_through_later_is_recorded_once():
+    w = World(switch_on=True, case_state="failed")
+    await w.waiting()
+    w.clock.advance(days=7)
+    await w.timers.run_once()
     w.cases.state = "created"
+    w.clock.advance(minutes=10)
     assert (await w.timers.run_once()).cases == {"created": 1}
+    w.clock.advance(days=1)
     assert (await w.timers.run_once()).cases == {}
-    assert len(w.store.outbound) == 1 and len(w.cases.payloads) == 2
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.SENT and case["attempts"] == 2
+    assert len(w.cases.payloads) == 2
     # the retry still knows what the draft stalled in
-    assert "stalled: Awaiting Confirmation" in w.store.outbound[0]["payload"]["Description"]
+    assert "stalled: Awaiting Confirmation" in case["payload"]["Description"]
 
 
 async def test_a_busy_conversation_is_left_for_the_next_pass():
@@ -360,6 +437,92 @@ async def test_an_unhandled_sender_answer_suppresses_reminder_and_stall():
     report = await w.timers.run_once()
     assert (report.reminded, report.stalled) == (0, 0)
     assert (await w.store.draft(conversation.id)).state == DraftState.AWAITING_CONFIRMATION
+
+
+@pytest.mark.parametrize("held_by", ["unhandled", "budget", "unattached"])
+async def test_pending_sender_mail_holds_reminder_and_stall(held_by):
+    """The wait is not the Sender's: their answer is in, and the worker has not got to it
+    (still queued, paused by the daily budget, or not yet attached by its token)."""
+    w = World()
+    conversation = await w.waiting()
+    subject = f"AW: [{conversation.thread_token}] Ja, passt"
+    (mail_id,) = await w.mails.insert_new([fetched_mail(9, sender_address=SENDER, subject=subject)])
+    if held_by != "unattached":
+        await w.store.attach_mail(mail_id, conversation.id)
+    if held_by == "budget":
+        await w.store.defer_agent(mail_id, timedelta(minutes=5), timedelta(hours=8))
+    w.clock.advance(days=8)
+    report = await w.timers.run_once()
+    assert (report.reminded, report.stalled) == (0, 0) and w.sender.sent == []
+    assert (await w.store.draft(conversation.id)).state == DraftState.AWAITING_CONFIRMATION
+
+
+async def test_a_reminder_cut_off_mid_send_is_unconfirmed_and_not_sent_again():
+    w = World()
+    w.sender.crash = RuntimeError("scheduler killed")
+    await w.waiting()
+    w.clock.advance(days=3)
+    await w.timers.run_once()
+    (reminder,) = w.reminders()
+    assert reminder.state == ReplyState.SENDING  # recorded before it was handed over
+    w.clock.advance(hours=1)
+    await w.timers.run_once()
+    (reminder,) = w.reminders()
+    assert reminder.state == ReplyState.UNCONFIRMED and w.sender.sent == []
+    actors = {a.get("actor") for a in w.store.audit if a["action"].startswith("agent_reply")}
+    assert actors == {"agent", "scheduler"}  # the summary by the agent, the rest by the timer
+
+
+@pytest.mark.parametrize("summary", ["unconfirmed", "failed", "stale"])
+async def test_a_summary_not_known_to_have_left_is_sent_again_instead_of_a_reminder(summary):
+    from alc.domain.orders import summary_fingerprint
+
+    w = World()
+    conversation = await w.waiting(kind=ReplyKind.CONFIRMATION_REQUEST, state_of_reply=summary)
+    draft_now = await w.store.draft(conversation.id)
+    w.clock.advance(days=3)
+    assert (await w.timers.run_once()).reminded == 1
+    (sent,) = w.sender.sent
+    assert sent.subject == f"[{conversation.thread_token}] Bitte bestätigen Sie Ihren Auftrag"
+    assert "Erinnerung" not in sent.subject and "Absetzmulde 7 cbm" in sent.body
+    (again,) = [r for r in w.store.replies if r.kind == ReplyKind.SUMMARY_RESENT]
+    assert again.summary_hash == summary_fingerprint(draft_now)
+    # the Sender's "Ja" to it counts: it is the summary as the draft is now
+    assert await w.store.summary_confirmable(
+        conversation.id, summary_fingerprint(draft_now), w.clock()
+    )
+    w.clock.advance(hours=12)
+    await w.timers.run_once()
+    assert len(w.sender.sent) == 1  # one timer mail per waiting period
+
+
+async def test_a_reminder_shows_the_current_summary_and_counts_as_one():
+    from alc.domain.orders import summary_fingerprint
+
+    w = World()
+    conversation = await w.waiting()
+    w.clock.advance(days=3)
+    await w.timers.run_once()
+    (reminder,) = w.reminders()
+    draft_now = await w.store.draft(conversation.id)
+    assert reminder.summary_hash == summary_fingerprint(draft_now)
+
+
+async def test_the_timer_pass_writes_the_step_log():
+    w = World()
+    conversation = await w.waiting()
+    w.clock.advance(days=3)
+    await w.timers.run_once()
+    w.clock.advance(days=4)
+    await w.timers.run_once()
+    rows = [(s["node"], s["outcome"], s["next"], s["trigger"]) for s in w.store.steps]
+    assert rows == [
+        ("wait", "reminded", None, "timer"),
+        ("wait", "done", "Stalled", "timer"),
+    ]
+    assert all(s["conversation_id"] == conversation.id for s in w.store.steps)
+    assert w.store.steps[1]["draft"]["state"] == "Stalled"
+    assert "notes" not in w.store.steps[1]["draft"]  # structured fields only
 
 
 async def test_a_refused_reminder_is_recorded_once_and_not_retried():
@@ -391,7 +554,7 @@ async def test_skip_time_moves_the_waiting_clock_and_nudges_the_pass():
 # --- with the real Order Draft graph ----------------------------------------------------
 
 
-async def test_graph_loop_reminder_then_answer_then_stalled_and_a_late_answer_is_ignored():
+async def test_graph_loop_reminder_then_answer_then_stalled_and_a_late_answer_follows():
     from tests.test_agent_loop import CLEAR, Harness
     from tests.test_orders_domain import entry
 
@@ -416,8 +579,25 @@ async def test_graph_loop_reminder_then_answer_then_stalled_and_a_late_answer_is
     assert report.stalled == 1 and report.reminded == 0
     assert await h.state(conversation) == DraftState.STALLED
 
+    # Too late: Stalled is final. The answer is not taken in (not even silently marked
+    # handled); the worker classifies it like any new mail and links it as "follows".
+    from alc.domain import Classification
+    from tests.fakes import FakeClassifier
+    from tests.test_agent_loop import SENDER as LOOP_SENDER
+    from tests.test_worker_conversations import worker_for
+
     sent = len(h.sender.sent)
-    await h.reply(conversation, intent="confirm")  # too late: a person follows up now
+    subject = f"AW: [{conversation.thread_token}] Ja, bitte so ausführen"
+    (late,) = await h.mails.insert_new(
+        [fetched_mail(70, minutes=70, subject=subject, sender_address=LOOP_SENDER)]
+    )
+    assert not await h.store.attach_mail(late, conversation.id)  # never onto a final draft
+    answer = Classification(Category.GENERAL_INQUIRY, 0.8, "Answers an old question.")
+    classifier = FakeClassifier(answer)
+    await worker_for(h, classifier).handle(late, 1)
+    mail = await h.mails.get(late)
+    assert len(classifier.calls) == 1 and mail.category == Category.GENERAL_INQUIRY
+    assert mail.conversation_id is None and mail.follows_conversation_id == conversation.id
     assert await h.state(conversation) == DraftState.STALLED
     assert len(h.sender.sent) == sent
     assert [o["target"] for o in h.store.outbound] == [OutboundTarget.SALESFORCE]

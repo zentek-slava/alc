@@ -446,9 +446,15 @@ def _cases(n: int) -> str:
     return f"{n} Case" if n == 1 else f"{n} Cases"
 
 
+# The fixed reason on the Salesforce tile while a Case needs someone to look (it failed
+# on every attempt, or was cut off mid-call and may or may not exist).
+CASES_NEED_A_PERSON = "Cases to check by hand"
+
+
 def _salesforce(inp: StatusInputs) -> ComponentView:
-    """The Case switch (reported by the scheduler), the Cases recorded or created, and
-    the state of the latest call while the switch is on."""
+    """The Case switch (reported by the scheduler), the Cases recorded or created, the
+    state of the latest call while the switch is on, and Cases that need a person
+    (degraded, whatever the switch says now)."""
     if not inp.db_ok or inp.now is None:
         return _view(c.SALESFORCE, "unknown", "Database unreachable")
     rows = [r for r in inp.rows if r.component == c.SALESFORCE]
@@ -457,6 +463,17 @@ def _salesforce(inp: StatusInputs) -> ComponentView:
     )
     counts = inp.salesforce_cases or {}
     stubbed, real = counts.get("stubbed", 0), counts.get("real", 0)
+    failed, unconfirmed = counts.get("failed", 0), counts.get("unconfirmed", 0)
+    retrying = counts.get("retrying", 0)
+    attention: tuple[str, ...] = ()
+    if failed or unconfirmed:
+        parts = [
+            f"{failed} failed" if failed else "",
+            f"{unconfirmed} unconfirmed" if unconfirmed else "",
+        ]
+        attention = (f"{CASES_NEED_A_PERSON}: {', '.join(p for p in parts if p)}",)
+    if retrying:
+        attention += (f"{_cases(retrying)} to be tried again",)
     if switch is None:
         return _view(c.SALESFORCE, "unknown", "Switch state not reported yet")
     if switch.detail != "Switch on":
@@ -464,21 +481,25 @@ def _salesforce(inp: StatusInputs) -> ComponentView:
         if inp.salesforce_cases is None:
             label = "Switch off — none sent"
         notes = (f"{_cases(real)} created earlier",) if real else ()
-        return _view(c.SALESFORCE, "online", label, notes=notes, switch_on=False)
+        state = "degraded" if failed or unconfirmed else "online"
+        return _view(c.SALESFORCE, state, label, notes=attention + notes, switch_on=False)
     label = f"{_cases(real)} created" if inp.salesforce_cases is not None else "Switch on"
     extra = (f"{_cases(stubbed)} recorded while the switch was off",) if stubbed else ()
     calls = [r for r in rows if r.instance != "switch"]
-    if not calls:
-        return _view(c.SALESFORCE, "online", label, notes=extra, switch_on=True)
-    latest = max(calls, key=lambda r: r.updated_at)
-    main, why = split_detail(latest.detail)
-    notes = () if latest.state == "online" else tuple(p for p in (main, why) if p)
+    state, last_ok, notes = "online", None, ()
+    if calls:
+        latest = max(calls, key=lambda r: r.updated_at)
+        main, why = split_detail(latest.detail)
+        notes = () if latest.state == "online" else tuple(p for p in (main, why) if p)
+        state, last_ok = latest.state, latest.last_ok_at
+    if (failed or unconfirmed) and state == "online":
+        state = "degraded"
     return _view(
         c.SALESFORCE,
-        latest.state,
+        state,
         label,
-        last_ok_at=latest.last_ok_at,
-        notes=notes + extra,
+        last_ok_at=last_ok,
+        notes=notes + attention + extra,
         switch_on=True,
     )
 

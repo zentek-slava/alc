@@ -250,9 +250,10 @@ DRAFT_STATE_CHECK = (
 )
 REPLY_KIND_CHECK = (
     "kind IN ('clarification', 'details', 'confirmation_request', 'confirmed', "
-    "'declined', 'handed_over', 'reminder')"
+    "'declined', 'handed_over', 'reminder', 'summary_resent')"
 )
 OUTBOUND_TARGET_CHECK = "target IN ('mynature', 'zentek_connect', 'salesforce')"
+OUTBOUND_STATE_CHECK = "state IN ('recorded', 'sending', 'sent', 'failed', 'unconfirmed')"
 
 
 class ConversationRow(Base):
@@ -364,6 +365,7 @@ class OutboundRequestRow(Base):
     __table_args__ = (
         CheckConstraint(OUTBOUND_TARGET_CHECK, name="ck_outbound_request_target"),
         CheckConstraint("mode IN ('stubbed', 'real')", name="ck_outbound_request_mode"),
+        CheckConstraint(OUTBOUND_STATE_CHECK, name="ck_outbound_request_state"),
         Index("ix_outbound_request_created_at", "created_at"),
         Index("ux_outbound_request_draft_target", "order_draft_id", "target", unique=True),
     )
@@ -380,6 +382,18 @@ class OutboundRequestRow(Base):
     )
     # The remote record a Real request created (the Salesforce Case id).
     external_id: Mapped[str | None] = mapped_column(String(64))
+    # Record-before-send for a Real request (alc.domain.orders.OutboundState).
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="recorded", server_default="recorded"
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(80))
+
+
+# done, parked (a LangGraph node run); reminded, summary_resent (the scheduler's timer
+# pass mailed the Sender while the graph waits; alc.timers).
+AGENT_STEP_OUTCOME_CHECK = "outcome IN ('done', 'parked', 'reminded', 'summary_resent')"
 
 
 class AgentStepRow(Base):
@@ -391,7 +405,7 @@ class AgentStepRow(Base):
 
     __tablename__ = "agent_step"
     __table_args__ = (
-        CheckConstraint("outcome IN ('done', 'parked')", name="ck_agent_step_outcome"),
+        CheckConstraint(AGENT_STEP_OUTCOME_CHECK, name="ck_agent_step_outcome"),
         Index("ix_agent_step_conversation", "conversation_id", "id"),
         Index("ix_agent_step_finished_at", "finished_at"),
         Index("ix_agent_step_step_key", "step_key"),

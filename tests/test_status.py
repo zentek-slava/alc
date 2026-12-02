@@ -233,6 +233,19 @@ def test_salesforce_switched_on_counts_created_cases_and_shows_failures():
     assert v.notes == ("Last Case failed", "Not authorised (HTTP 401)")
 
 
+def test_salesforce_cases_that_need_a_person_degrade_the_tile_with_a_fixed_reason():
+    counts = {"stubbed": 1, "real": 2, "failed": 1, "unconfirmed": 2, "retrying": 0}
+    off = by_key(derive(_switch(False, counts)))["salesforce"]
+    assert off.state == "degraded"
+    assert off.notes[0] == "Cases to check by hand: 1 failed, 2 unconfirmed"
+    on = by_key(derive(_switch(True, counts)))["salesforce"]
+    assert on.state == "degraded" and on.label == "2 Cases created"
+    assert "Cases to check by hand: 1 failed, 2 unconfirmed" in on.notes
+    retrying = {"stubbed": 0, "real": 0, "failed": 0, "unconfirmed": 0, "retrying": 1}
+    v = by_key(derive(_switch(True, retrying)))["salesforce"]
+    assert v.state == "online" and v.notes == ("1 Case to be tried again",)
+
+
 def test_snowflake_shows_the_location_directory():
     refreshed = NOW - timedelta(minutes=12)
     rows = [row("snowflake", instance="directory", detail="Last refresh succeeded")]

@@ -108,6 +108,20 @@ class ReplyKind(StrEnum):
     DECLINED = "declined"
     HANDED_OVER = "handed_over"
     REMINDER = "reminder"  # sent by the scheduler's timer pass (alc.timers)
+    # The timer pass's day-3 mail when the summary is not known to have left (failed,
+    # unconfirmed, or no longer the draft's): the summary itself, not a reminder of it.
+    SUMMARY_RESENT = "summary_resent"
+
+
+# The timer pass's mails: at most one of them per waiting period (alc.timers).
+TIMER_REPLY_KINDS = (ReplyKind.REMINDER, ReplyKind.SUMMARY_RESENT)
+# Replies that show the Order Draft's summary and ask to confirm it: a confirmation
+# counts for any of them that left (`sent`) with the draft's current fingerprint.
+SUMMARY_REPLY_KINDS = (
+    ReplyKind.CONFIRMATION_REQUEST,
+    ReplyKind.REMINDER,
+    ReplyKind.SUMMARY_RESENT,
+)
 
 
 class ReplyState(StrEnum):
@@ -143,6 +157,33 @@ class OutboundTarget(StrEnum):
 class OutboundMode(StrEnum):
     STUBBED = "stubbed"
     REAL = "real"
+
+
+class OutboundState(StrEnum):
+    """Where an Outbound Request stands. Stubbed ones are only ever `recorded`. A Real
+    one (the Salesforce Case) is recorded as `sending` before the call and gets its
+    outcome afterwards, like an Agent Reply."""
+
+    RECORDED = "recorded"  # Stubbed: recorded, never sent
+    SENDING = "sending"  # the call is being made
+    SENT = "sent"  # created; external_id holds the remote record's id
+    FAILED = "failed"  # did not go through; retried with backoff until attempts run out
+    # Found still `sending` on a retry: the call may or may not have created the Case.
+    # Never sent again; a person checks in Salesforce.
+    UNCONFIRMED = "unconfirmed"
+
+
+_OUTBOUND_TONES = {
+    OutboundState.RECORDED: "neutral",
+    OutboundState.SENDING: "blue",
+    OutboundState.SENT: "green",
+    OutboundState.FAILED: "red",
+    OutboundState.UNCONFIRMED: "amber",
+}
+
+
+def outbound_state_tone(state: OutboundState | str) -> str:
+    return _OUTBOUND_TONES.get(OutboundState(state), "neutral")
 
 
 TARGET_NAMES = {
@@ -259,6 +300,17 @@ class OutboundRequest:
     created_at: datetime
     # The remote record a Real request created (the Salesforce Case id), else None.
     external_id: str | None = None
+    state: OutboundState = OutboundState.RECORDED
+    attempts: int = 0
+    next_attempt_at: datetime | None = None  # a failed request that is retried then
+    last_error: str | None = None  # a short phrase ("HTTP 503"), never a response body
+
+    @property
+    def needs_a_person(self) -> bool:
+        """Unconfirmed, or failed with no attempt left: someone checks by hand."""
+        return self.state == OutboundState.UNCONFIRMED or (
+            self.state == OutboundState.FAILED and self.next_attempt_at is None
+        )
 
 
 # --- what the mails say (Hints) ----------------------------------------------------------

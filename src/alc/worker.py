@@ -102,8 +102,15 @@ class Worker:
                 return None
             if not await self._attachable(mail, conversation.id):
                 return None
-            await self._conversations.attach_mail(mail_id, conversation.id)
-            log.info("reply_attached", inbound_mail_id=str(mail_id))
+            if not await self._conversations.attach_mail(mail_id, conversation.id):
+                mail = await self._store.get(mail_id)
+                if mail.conversation_id is None:
+                    # The draft ended (e.g. Stalled by the timer pass) after the check
+                    # above: the mail is a new one that follows the Conversation.
+                    await self._attachable(mail, conversation.id)
+                    return None
+            else:
+                log.info("reply_attached", inbound_mail_id=str(mail_id))
             mail = await self._store.get(mail_id)
         if mail.conversation_id is None:
             fresh = mail.received_at > self._clock() - self._start_max_age

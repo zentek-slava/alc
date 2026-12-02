@@ -4,19 +4,32 @@ Case on day 7 (alc.domain.timers decides; this module acts).
 For every candidate Conversation the pass takes the per-Conversation advisory lock the
 worker takes too, re-reads the Order Draft and then acts at most once:
 
-- A reminder Agent Reply answers the Inbound Mail the waiting period belongs to (the
-  one the agent last answered). The unique (Inbound Mail, kind) index makes it one
-  reminder per waiting period; a new Sender answer starts a new period. Like every
-  Agent Reply it is checked first, sent through the mail adapter (whose allowlist guard
-  applies) and then recorded.
-- Stalling is a conditional update (still waiting, for long enough) with its audit row,
-  so two schedulers or a retry stall a draft once. No Agent Reply is sent.
-- The Case goes through the CaseCreator port, whose switch decides whether it is sent;
-  it is recorded once per Order Draft as an Outbound Request (stubbed with the payload
-  that would have been sent, or real with the Case id). A Stalled draft without a
-  recorded Case is retried on the next pass; a recorded one is never sent again.
+- The day-3 mail answers the Inbound Mail the waiting period belongs to (the one the
+  agent last answered); one per waiting period (unique Inbound Mail + kind), and a new
+  Sender answer starts a new period. It is sent like every Agent Reply: recorded as
+  `sending`, handed to the mail adapter (whose allowlist guard applies), then given its
+  outcome (alc.reply_sending). One found still `sending` (the scheduler stopped in
+  between) becomes `unconfirmed` and is never sent again; a failed one is not retried.
+  In Awaiting Confirmation it shows the summary and counts as one for the Sender's
+  confirmation. If the summary itself is not known to have left (failed, unconfirmed,
+  or no longer the draft's), the summary is sent again instead of a reminder.
+- Stalling is a conditional update (still waiting, for long enough, no Sender mail
+  pending) with its audit row, so two schedulers or a retry stall a draft once. No Agent
+  Reply is sent. Stalled is final: later mail with its thread token is classified like
+  any new mail and linked as "follows" (alc.worker).
+- The Case goes through the CaseCreator port, whose switch decides whether it is sent.
+  While it is off the payload is recorded as Stubbed. While it is on the request is
+  recorded as `sending` before the call and gets the Case id (`sent`) afterwards; one
+  found still `sending` becomes `unconfirmed` (no second Case: a person checks); one
+  that failed is tried again with backoff, CASE_MAX_ATTEMPTS times in all (about a day),
+  then left `failed` for a person.
+- Each reminder and each stall is written to the step log (agent_step, trigger
+  "timer"), so the Agent page shows them on the waiting step and as the transition
+  Wait for the Sender → Stalled.
 
-A Conversation with an unhandled Sender mail is skipped: the worker resumes it.
+A Conversation whose Sender mail is pending (attached but not handled yet, paused by the
+daily budget, or not yet attached by its thread token) is skipped: the wait is not the
+Sender's, and the worker resumes it.
 """
 
 from __future__ import annotations
@@ -24,31 +37,50 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from alc.adapters.sendgrid import OutgoingReply
+from alc.agent.graph import draft_snapshot
 from alc.domain.cases import stalled_case
 from alc.domain.orders import (
+    TIMER_REPLY_KINDS,
     DraftState,
     OrderDraft,
     OutboundMode,
+    OutboundRequest,
+    OutboundState,
     OutboundTarget,
     ReplyKind,
     ReplyState,
+    summary_fingerprint,
 )
-from alc.domain.replies import order_summary, reminder_reply
+from alc.domain.replies import ReplyDraft, order_summary, reminder_reply, summary_reply
 from alc.domain.timers import TimerAction, TimerPolicy, due_action, open_details
 from alc.logging import get_logger
+from alc.reply_sending import send_reply_once
 
 log = get_logger(__name__)
 
 ACTOR = "scheduler"
+TRIGGER = "timer"  # agent_step.trigger of the timer pass's rows
 BATCH = 200
 WAITING_FOR = {
     DraftState.RESOLVING_CUSTOMER: "clarification",
     DraftState.COLLECTING_DETAILS: "details",
     DraftState.AWAITING_CONFIRMATION: "confirmation",
 }
+# A Case that failed is tried again after these pauses: six attempts over about 22 hours,
+# then it stays `failed` for a person (Outbox, "Needs a person", Architecture page).
+CASE_BACKOFF = (
+    timedelta(minutes=10),
+    timedelta(hours=1),
+    timedelta(hours=3),
+    timedelta(hours=6),
+    timedelta(hours=12),
+)
+CASE_MAX_ATTEMPTS = len(CASE_BACKOFF) + 1
+# CaseResult.reason is already a short fixed phrase ("HTTP 503", "not a sandbox",
+# "ConnectError"), never a response body; stored at most this long.
+_REASON_MAX = 80
 
 
 @dataclass
@@ -99,7 +131,9 @@ class Timers:
         except Exception as exc:  # the status row is informational only
             log.warning("salesforce_switch_report_failed", error=type(exc).__name__)
         now = self._clock()
-        candidates = await self._store.timer_candidates(now - self._policy.reminder_after, BATCH)
+        candidates = await self._store.timer_candidates(
+            now - self._policy.reminder_after, now, BATCH
+        )
         for conversation_id in candidates:
             try:
                 await self.handle(conversation_id, report)
@@ -128,14 +162,16 @@ class Timers:
             if draft.state == DraftState.STALLED:
                 await self._case(conversation_id, draft, None, report)
                 return
-            if await self._store.has_unhandled_mail(conversation_id):
+            if await self._store.sender_mail_pending(conversation_id):
                 return
             now = self._clock()
             waited_on = await self._store.waited_on_mail(conversation_id)
-            reminded = waited_on is not None and await self._store.reply_exists(
-                waited_on, ReplyKind.REMINDER
-            )
-            action = due_action(draft, now, self._policy, reminded)
+            earlier = await self._timer_reply(waited_on)
+            if earlier is not None and earlier.state == ReplyState.SENDING:
+                # The scheduler stopped while handing it over: it may have left.
+                await self._store.mark_reply_unconfirmed(earlier.id, actor=ACTOR)
+                log.warning("timer_reply_unconfirmed", conversation_id=str(conversation_id))
+            action = due_action(draft, now, self._policy, earlier is not None)
             if action == TimerAction.STALL:
                 previous = await self._store.stall(
                     draft.id, now - self._policy.stall_after, actor=ACTOR
@@ -145,44 +181,86 @@ class Timers:
                 report.stalled += 1
                 log.info("draft_stalled", conversation_id=str(conversation_id))
                 stalled = await self._store.draft(conversation_id)
+                await self._step(conversation_id, stalled, "done", DraftState.STALLED.value)
                 await self._case(conversation_id, stalled, previous, report)
             elif action == TimerAction.REMIND and waited_on is not None:
                 if await self._remind(conversation_id, draft, waited_on):
                     report.reminded += 1
 
+    async def _timer_reply(self, waited_on: uuid.UUID | None):
+        if waited_on is None:
+            return None
+        for kind in TIMER_REPLY_KINDS:
+            found = await self._store.reply_for(waited_on, kind)
+            if found is not None:
+                return found
+        return None
+
+    async def _day_three_mail(
+        self, conversation_id: uuid.UUID, draft: OrderDraft, token: str
+    ) -> tuple[ReplyDraft, str | None]:
+        """The reminder, or in Awaiting Confirmation the summary again when the summary
+        is not known to have reached the Sender as the draft is now."""
+        waiting_for = WAITING_FOR[draft.state]
+        if waiting_for != "confirmation":
+            return reminder_reply(token, waiting_for, missing=open_details(draft)), None
+        summary = order_summary(
+            location=", ".join(p for p in (draft.location_name, draft.location_address) if p),
+            container=draft.container,
+            waste_type=draft.waste_type,
+            action=draft.action,
+            quantity=draft.quantity,
+            requested_date=draft.requested_date,
+        )
+        fingerprint = summary_fingerprint(draft)
+        if await self._store.summary_confirmable(conversation_id, fingerprint, self._clock()):
+            return reminder_reply(token, "confirmation", summary=summary), fingerprint
+        return summary_reply(token, summary, kind=ReplyKind.SUMMARY_RESENT.value), fingerprint
+
     async def _remind(
         self, conversation_id: uuid.UUID, draft: OrderDraft, waited_on: uuid.UUID
     ) -> bool:
         conversation = await self._store.get(conversation_id)
-        waiting_for = WAITING_FOR[draft.state]
-        summary = None
-        if waiting_for == "confirmation":
-            summary = order_summary(
-                location=", ".join(p for p in (draft.location_name, draft.location_address) if p),
-                container=draft.container,
-                waste_type=draft.waste_type,
-                action=draft.action,
-                quantity=draft.quantity,
-                requested_date=draft.requested_date,
+        reply, fingerprint = await self._day_three_mail(
+            conversation_id, draft, conversation.thread_token
+        )
+        outcome = "reminded" if reply.kind == ReplyKind.REMINDER.value else "summary_resent"
+        try:
+            state = await send_reply_once(
+                self._store,
+                self._sender,
+                conversation_id,
+                waited_on,
+                reply,
+                summary_hash=fingerprint,
+                retry_failed=False,
+                actor=ACTOR,
             )
-        reply = reminder_reply(
-            conversation.thread_token, waiting_for, missing=open_details(draft), summary=summary
-        )
-        intended = await self._store.sender_address(conversation_id)
-        result = await self._sender.send(OutgoingReply(intended, reply.subject, reply.body))
-        recorded = await self._store.record_reply(
-            conversation_id,
-            waited_on,
-            ReplyKind.REMINDER,
-            state=ReplyState(result.state),
-            intended_recipient=result.intended_recipient,
-            actual_recipient=result.actual_recipient,
-            subject=result.subject,
-            body_text=result.body_text,
-            provider_message_id=result.provider_message_id,
-        )
-        log.info("reminder", conversation_id=str(conversation_id), state=result.state)
-        return recorded is not None
+        finally:  # also when the send was cut off: the reply row exists either way
+            await self._step(conversation_id, draft, outcome, None)
+        log.info("reminder", conversation_id=str(conversation_id), kind=reply.kind, state=state)
+        return True
+
+    async def _step(
+        self, conversation_id: uuid.UUID, draft: OrderDraft, outcome: str, nxt: str | None
+    ) -> None:
+        """A step log row for the Agent page. Best effort, like the graph's own rows."""
+        at = datetime.now(UTC)
+        try:
+            await self._store.record_step(
+                conversation_id,
+                run_id=uuid.uuid4(),
+                node="wait",
+                outcome=outcome,
+                next=nxt,
+                trigger=TRIGGER,
+                started_at=at,
+                finished_at=at,
+                draft=draft_snapshot(draft),
+                step_key=None,
+            )
+        except Exception as exc:
+            log.warning("timer_step_not_recorded", error=type(exc).__name__)
 
     async def _case(
         self,
@@ -191,12 +269,94 @@ class Timers:
         stalled_in: DraftState | None,
         report: TimerReport,
     ) -> None:
-        if await self._store.outbound_exists(draft.id, OutboundTarget.SALESFORCE):
-            return  # recorded once; a recorded Case is never sent again
+        request: OutboundRequest | None = await self._store.outbound_for(
+            draft.id, OutboundTarget.SALESFORCE
+        )
+        now = self._clock()
+        if request is not None:
+            if request.state == OutboundState.SENDING:
+                # Found mid-call (the scheduler stopped): the Case may exist. No second one.
+                await self._store.settle_outbound(
+                    request.id, state=OutboundState.UNCONFIRMED, actor=ACTOR
+                )
+                report.cases["unconfirmed"] = report.cases.get("unconfirmed", 0) + 1
+                log.warning("salesforce_case_unconfirmed", conversation_id=str(conversation_id))
+                return
+            due = (
+                request.state == OutboundState.FAILED
+                and request.next_attempt_at is not None
+                and request.next_attempt_at <= now
+            )
+            if not due:
+                return  # recorded, sent, unconfirmed, or not yet time to try again
+        payload = await self._case_payload(conversation_id, draft, stalled_in)
+        if request is None and not self._cases.enabled:
+            result = await self._cases.create_case(payload)  # stubbed: nothing is sent
+            report.cases[result.state] = report.cases.get(result.state, 0) + 1
+            await self._store.record_outbound(
+                draft.id, OutboundTarget.SALESFORCE, OutboundMode.STUBBED, payload, actor=ACTOR
+            )
+            log.info(
+                "salesforce_case_recorded", conversation_id=str(conversation_id), mode="stubbed"
+            )
+            return
+        if request is None:
+            request = await self._store.begin_outbound(
+                draft.id, OutboundTarget.SALESFORCE, payload, actor=ACTOR
+            )
+        else:
+            request = await self._store.retry_outbound(request.id, payload, actor=ACTOR)
+        if request is None:
+            return  # recorded meanwhile by another pass
+        result = await self._cases.create_case(payload)  # an exception leaves it `sending`
+        report.cases[result.state] = report.cases.get(result.state, 0) + 1
+        if result.state == "created":
+            await self._store.settle_outbound(
+                request.id,
+                state=OutboundState.SENT,
+                external_id=result.case_id,
+                last_error=None,
+                actor=ACTOR,
+            )
+        elif result.state == "stubbed":  # the switch went off between two attempts
+            await self._store.settle_outbound(
+                request.id,
+                state=OutboundState.RECORDED,
+                mode=OutboundMode.STUBBED,
+                last_error=None,
+                actor=ACTOR,
+            )
+        else:
+            attempts = request.attempts
+            retry = CASE_BACKOFF[attempts - 1] if attempts < CASE_MAX_ATTEMPTS else None
+            await self._store.settle_outbound(
+                request.id,
+                state=OutboundState.FAILED,
+                last_error=(result.reason or result.state)[:_REASON_MAX],
+                next_attempt_at=now + retry if retry is not None else None,
+                actor=ACTOR,
+            )
+            log.warning(
+                "salesforce_case_not_created",
+                conversation_id=str(conversation_id),
+                state=result.state,
+                attempts=attempts,
+                given_up=retry is None,
+            )
+            return
+        log.info(
+            "salesforce_case_recorded",
+            conversation_id=str(conversation_id),
+            mode=OutboundMode.REAL.value if result.state == "created" else "stubbed",
+        )
+
+    async def _case_payload(
+        self, conversation_id: uuid.UUID, draft: OrderDraft, stalled_in: DraftState | None
+    ) -> dict:
         if stalled_in is None:
             stalled_in = await self._store.stalled_from(draft.id) or DraftState.STALLED
         conversation = await self._store.get(conversation_id)
-        payload = stalled_case(
+        return stalled_case(
             conversation_id=conversation_id,
             thread_token=conversation.thread_token,
             draft=draft,
@@ -207,22 +367,3 @@ class Timers:
             record_type_id=self._case_settings.record_type_id,
             owner_id=self._case_settings.owner_id,
         )
-        result = await self._cases.create_case(payload)
-        report.cases[result.state] = report.cases.get(result.state, 0) + 1
-        if not result.recorded:
-            log.warning(
-                "salesforce_case_not_recorded",
-                conversation_id=str(conversation_id),
-                state=result.state,
-            )
-            return  # retried on the next pass
-        mode = OutboundMode.REAL if result.state == "created" else OutboundMode.STUBBED
-        await self._store.record_outbound(
-            draft.id,
-            OutboundTarget.SALESFORCE,
-            mode,
-            payload,
-            external_id=result.case_id,
-            actor=ACTOR,
-        )
-        log.info("salesforce_case_recorded", conversation_id=str(conversation_id), mode=mode.value)

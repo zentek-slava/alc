@@ -7,7 +7,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from alc.domain.orders import DraftState, OutboundMode, OutboundTarget, ReplyKind, ReplyState
+from alc.domain.orders import (
+    DraftState,
+    OutboundMode,
+    OutboundTarget,
+    ReplyKind,
+    ReplyState,
+    summary_fingerprint,
+)
 from alc.domain.timers import TimerPolicy
 from alc.scheduler import Scheduler
 from alc.timers import Timers
@@ -32,7 +39,7 @@ async def waiting(env, **mail):
     conv, mail_id = await conversation(env, **mail)
     await env.conversations.mark_handled(mail_id)
     d = await env.conversations.draft(conv.id)
-    await env.conversations.update_draft(d.id, awaiting_since=datetime.now(UTC))
+    d = await env.conversations.update_draft(d.id, awaiting_since=datetime.now(UTC))
     await env.conversations.record_reply(
         conv.id,
         mail_id,
@@ -43,6 +50,7 @@ async def waiting(env, **mail):
         subject=f"[{conv.thread_token}] Bitte bestätigen Sie Ihren Auftrag",
         body_text="Guten Tag, ...",
         provider_message_id="m",
+        summary_hash=summary_fingerprint(d),
     )
     return conv
 

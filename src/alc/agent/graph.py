@@ -30,7 +30,6 @@ from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from alc.adapters.sendgrid import OutgoingReply
 from alc.directory_refresh import reason_of
 from alc.domain.directory import (
     Candidate,
@@ -71,6 +70,7 @@ from alc.domain.replies import (
 )
 from alc.llm_usage import attributed
 from alc.logging import get_logger
+from alc.reply_sending import send_reply_once
 from alc.status import components as c
 
 log = get_logger(__name__)
@@ -257,68 +257,17 @@ class OrderDraftSteps:
     async def _reply(
         self, state: AgentState, draft: ReplyDraft, summary_hash: str | None = None
     ) -> ReplyState:
-        """Send one Agent Reply answering the current mail, at most once per kind.
-
-        The reply is recorded as `sending` before it is handed to the provider and gets
-        its outcome afterwards. A retry that finds it still `sending` (the worker
-        stopped in between) cannot know whether it left, so it is never sent again: it
-        is marked unconfirmed and the loop carries on. A reply that `failed` or was
-        `refused` did not leave: a later run sends it again (same row). Returns the
-        reply's state afterwards.
-        """
+        """Send one Agent Reply answering the current mail, at most once per kind
+        (record before send; alc.reply_sending). Returns the reply's state afterwards."""
         conversation_id, mail_id = self._ids(state)
-        kind = ReplyKind(draft.kind)
-        existing = await self.d.store.reply_for(mail_id, kind)
-        row = None
-        if existing is not None:
-            if existing.state == ReplyState.SENDING:
-                await self.d.store.mark_reply_unconfirmed(existing.id)
-                log.warning(
-                    "agent_reply_unconfirmed", conversation_id=str(conversation_id), kind=kind.value
-                )
-                return ReplyState.UNCONFIRMED
-            if existing.state not in (ReplyState.FAILED, ReplyState.REFUSED):
-                log.info(
-                    "agent_reply_exists", conversation_id=str(conversation_id), kind=kind.value
-                )
-                return existing.state
-            row = await self.d.store.retry_reply(
-                existing.id, subject=draft.subject, body_text=draft.body, summary_hash=summary_hash
-            )
-            if row is None:  # settled meanwhile by another run
-                return (await self.d.store.reply_for(mail_id, kind)).state
-        intended = await self.d.store.sender_address(conversation_id)
-        if row is None:
-            row = await self.d.store.record_reply(
-                conversation_id,
-                mail_id,
-                kind,
-                state=ReplyState.SENDING,
-                intended_recipient=intended,
-                actual_recipient=None,
-                subject=draft.subject,
-                body_text=draft.body,
-                provider_message_id=None,
-                summary_hash=summary_hash,
-            )
-            if row is None:  # recorded meanwhile by another run
-                return (await self.d.store.reply_for(mail_id, kind)).state
-        result = await self.d.sender.send(OutgoingReply(intended, draft.subject, draft.body))
-        await self.d.store.finish_reply(
-            row.id,
-            state=ReplyState(result.state),
-            actual_recipient=result.actual_recipient,
-            subject=result.subject,
-            body_text=result.body_text,
-            provider_message_id=result.provider_message_id,
+        return await send_reply_once(
+            self.d.store,
+            self.d.sender,
+            conversation_id,
+            mail_id,
+            draft,
+            summary_hash=summary_hash,
         )
-        log.info(
-            "agent_reply",
-            conversation_id=str(conversation_id),
-            kind=kind.value,
-            state=result.state,
-        )
-        return ReplyState(result.state)
 
     async def _sender_text(self, state: AgentState, mail) -> str:
         """The mail's own text: a Sender reply loses its quoted part (S9)."""

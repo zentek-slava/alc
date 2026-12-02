@@ -37,6 +37,7 @@ OWN_MARKERS = (
     "Wir haben den Auftrag wie gewünscht nicht erteilt",
     "kümmert sich persönlich um Ihre Anfrage",
     "vielen Dank für Ihre Bestätigung. Wir haben Ihren Auftrag aufgenommen",
+    "wir möchten Sie freundlich an unsere letzte Nachricht erinnern",
 )
 
 
@@ -145,8 +146,14 @@ def confirmation_request_reply(
         quantity=quantity,
         requested_date=requested_date,
     )
+    return summary_reply(token, summary)
+
+
+def summary_reply(token: str, summary: str, kind: str = "confirmation_request") -> ReplyDraft:
+    """The summary and the request to confirm it. The timer pass sends the same text as
+    `summary_resent` when the first one is not known to have left (alc.timers)."""
     return ReplyDraft(
-        "confirmation_request",
+        kind,
         _subject(token, "Bitte bestätigen Sie Ihren Auftrag"),
         _body(
             "vielen Dank für Ihre Nachricht. Wir haben Ihren Auftrag wie folgt aufgenommen:",

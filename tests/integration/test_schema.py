@@ -89,3 +89,53 @@ async def test_check_constraints_are_declared_in_the_models(migrated):
     }
     assert in_database == in_models
     assert ("inbound_mail", "ck_inbound_mail_category") in in_models
+
+
+async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
+    """The cluster runs 0009 with real Conversations: 0010 keeps them, marks their
+    Stubbed Outbound Requests `recorded`, and round-trips."""
+    from alembic import command
+
+    from alc.migrate import alembic_config
+
+    url = await _fresh_database(postgres_url, "from_0009")
+    engine = make_engine(url)
+
+    def migrate(target: str, down: bool = False):
+        def run(sync_conn):
+            cfg = alembic_config()
+            cfg.attributes["connection"] = sync_conn
+            (command.downgrade if down else command.upgrade)(cfg, target)
+
+        return run
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0009"))
+            for statement in (
+                "INSERT INTO conversation (id, thread_token) VALUES "
+                "('00000000-0000-0000-0000-000000000001', 'ALC-TEST00000001')",
+                "INSERT INTO order_draft (id, conversation_id, state) VALUES "
+                "('00000000-0000-0000-0000-000000000002', "
+                "'00000000-0000-0000-0000-000000000001', 'Confirmed')",
+                "INSERT INTO outbound_request (id, order_draft_id, target, mode, payload) "
+                "VALUES ('00000000-0000-0000-0000-000000000003', "
+                "'00000000-0000-0000-0000-000000000002', 'mynature', 'stubbed', '{}')",
+            ):
+                await conn.execute(text(statement))
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("head"))
+            row = (
+                await conn.execute(
+                    text("SELECT state, attempts, external_id FROM outbound_request")
+                )
+            ).one()
+            assert tuple(row) == ("recorded", 0, None)
+            version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
+            assert version == "0010"
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0009", down=True))
+            await conn.run_sync(migrate("head"))
+            assert await conn.scalar(text("SELECT count(*) FROM outbound_request")) == 1
+    finally:
+        await engine.dispose()

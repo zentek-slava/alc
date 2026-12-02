@@ -32,12 +32,15 @@ from alc.domain import Category, InboundMail
 from alc.domain.orders import (
     FINAL_STATES,
     NEEDS_A_PERSON,
+    SUMMARY_REPLY_KINDS,
+    TIMER_REPLY_KINDS,
     AgentReply,
     Conversation,
     DraftState,
     OrderDraft,
     OutboundMode,
     OutboundRequest,
+    OutboundState,
     OutboundTarget,
     ReplyKind,
     ReplyState,
@@ -91,6 +94,10 @@ def _outbound(row: OutboundRequestRow, conversation_id, token) -> OutboundReques
         payload=row.payload,
         created_at=row.created_at,
         external_id=row.external_id,
+        state=OutboundState(row.state),
+        attempts=row.attempts,
+        next_attempt_at=row.next_attempt_at,
+        last_error=row.last_error,
     )
 
 
@@ -107,6 +114,22 @@ def _audit(actor: str, action: str, subject_type: str, subject_id, detail: dict)
 def _event(row: AuditLogRow) -> ConversationEvent:
     kind = "stalled" if row.action == "draft_state" else row.action
     return ConversationEvent(row.at, kind, dict(row.detail or {}))
+
+
+def _outbound_audit(actor: str, row: OutboundRequestRow, action: str = "outbound_request"):
+    return _audit(
+        actor,
+        action,
+        "outbound_request",
+        row.id,
+        {
+            "order_draft_id": str(row.order_draft_id),
+            "target": row.target,
+            "mode": row.mode,
+            "state": row.state,
+            "attempts": row.attempts,
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -171,8 +194,18 @@ class SqlConversationStore:
             return _conversation(row) if row else None
 
     async def attach_mail(self, mail_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
-        """Attach a reply to its Conversation (only an unattached, uncategorised mail)."""
+        """Attach a reply to its Conversation (only an unattached, uncategorised mail, and
+        only while the Order Draft is not final). The draft row is locked first, so an
+        attach and the timer pass's stall (which checks for pending mail under the same
+        lock) cannot both happen: a mail never lands on a draft that just ended."""
         async with self._sessions.begin() as s:
+            state = await s.scalar(
+                select(OrderDraftRow.state)
+                .where(OrderDraftRow.conversation_id == conversation_id)
+                .with_for_update()
+            )
+            if state is None or state in _FINAL_VALUES:
+                return False
             result = await s.execute(
                 update(InboundMailRow)
                 .where(
@@ -330,13 +363,15 @@ class SqlConversationStore:
     async def summary_confirmable(
         self, conversation_id: uuid.UUID, summary_hash: str, before
     ) -> bool:
-        """Whether a summary of exactly these fields left (`sent`) before `before`."""
+        """Whether a summary of exactly these fields left (`sent`) before `before`: the
+        confirmation request, or the timer pass's reminder or re-sent summary, which
+        show the same summary."""
         async with self._sessions() as s:
             found = await s.scalar(
                 select(AgentReplyRow.id)
                 .where(
                     AgentReplyRow.conversation_id == conversation_id,
-                    AgentReplyRow.kind == ReplyKind.CONFIRMATION_REQUEST.value,
+                    AgentReplyRow.kind.in_([k.value for k in SUMMARY_REPLY_KINDS]),
                     AgentReplyRow.state == ReplyState.SENT.value,
                     AgentReplyRow.summary_hash == summary_hash,
                     AgentReplyRow.created_at < before,
@@ -477,6 +512,7 @@ class SqlConversationStore:
         body_text: str,
         provider_message_id: str | None,
         summary_hash: str | None = None,
+        actor: str = "agent",
     ) -> AgentReply | None:
         try:
             async with self._sessions.begin() as s:
@@ -496,7 +532,7 @@ class SqlConversationStore:
                 s.add(row)
                 s.add(
                     _audit(
-                        "agent",
+                        actor,
                         "agent_reply",
                         "agent_reply",
                         row.id,
@@ -532,11 +568,13 @@ class SqlConversationStore:
         subject: str,
         body_text: str,
         provider_message_id: str | None,
+        actor: str = "agent",
     ) -> None:
         """Record the provider's outcome for a reply recorded as `sending`."""
         await self._settle_reply(
             reply_id,
             "agent_reply",
+            actor,
             state=state.value,
             actual_recipient=actual_recipient,
             subject=subject,
@@ -544,13 +582,15 @@ class SqlConversationStore:
             provider_message_id=provider_message_id,
         )
 
-    async def mark_reply_unconfirmed(self, reply_id: uuid.UUID) -> None:
+    async def mark_reply_unconfirmed(self, reply_id: uuid.UUID, actor: str = "agent") -> None:
         """A retry found the reply still `sending`: it may have left; it is not re-sent."""
         await self._settle_reply(
-            reply_id, "agent_reply_unconfirmed", state=ReplyState.UNCONFIRMED.value
+            reply_id, "agent_reply_unconfirmed", actor, state=ReplyState.UNCONFIRMED.value
         )
 
-    async def _settle_reply(self, reply_id: uuid.UUID, action: str, **values) -> None:
+    async def _settle_reply(
+        self, reply_id: uuid.UUID, action: str, actor: str = "agent", **values
+    ) -> None:
         async with self._sessions.begin() as s:
             row = await s.scalar(
                 select(AgentReplyRow)
@@ -566,7 +606,7 @@ class SqlConversationStore:
                 setattr(row, name, value)
             s.add(
                 _audit(
-                    "agent",
+                    actor,
                     action,
                     "agent_reply",
                     row.id,
@@ -891,25 +931,57 @@ class SqlConversationStore:
             return mail_id
 
     async def salesforce_counts(self) -> dict[str, int]:
-        """Salesforce Outbound Requests (Cases) by mode: stubbed and real."""
+        """Salesforce Outbound Requests (Cases): stubbed (recorded only), real (created),
+        and those that need a person or are still being tried: failed (no attempt
+        left), unconfirmed, retrying."""
         async with self._sessions() as s:
             rows = await s.execute(
-                select(OutboundRequestRow.mode, func.count())
+                select(
+                    OutboundRequestRow.mode,
+                    OutboundRequestRow.state,
+                    OutboundRequestRow.next_attempt_at.is_not(None),
+                    func.count(),
+                )
                 .where(OutboundRequestRow.target == OutboundTarget.SALESFORCE.value)
-                .group_by(OutboundRequestRow.mode)
+                .group_by(
+                    OutboundRequestRow.mode,
+                    OutboundRequestRow.state,
+                    OutboundRequestRow.next_attempt_at.is_not(None),
+                )
             )
             counts = {mode.value: 0 for mode in OutboundMode}
-            counts.update({mode: n for mode, n in rows})
+            counts.update(failed=0, unconfirmed=0, retrying=0)
+            for mode, state, retrying, n in rows:
+                if mode == OutboundMode.STUBBED.value:
+                    counts["stubbed"] += n
+                elif state == OutboundState.SENT.value:
+                    counts["real"] += n
+                elif state == OutboundState.UNCONFIRMED.value:
+                    counts["unconfirmed"] += n
+                elif state == OutboundState.FAILED.value:
+                    counts["retrying" if retrying else "failed"] += n
             return counts
 
     # --- timers (alc.timers) -------------------------------------------------------------
 
-    async def timer_candidates(self, waiting_before: datetime, limit: int = 200) -> list[uuid.UUID]:
+    async def timer_candidates(
+        self, waiting_before: datetime, now: datetime, limit: int = 200
+    ) -> list[uuid.UUID]:
         """Conversations the timer pass looks at: drafts waiting for the Sender since
-        before `waiting_before`, and Stalled drafts whose Case is not recorded yet."""
-        no_case = ~exists().where(
-            OutboundRequestRow.order_draft_id == OrderDraftRow.id,
-            OutboundRequestRow.target == OutboundTarget.SALESFORCE.value,
+        before `waiting_before`, and Stalled drafts whose Case is not recorded yet, is
+        due to be tried again, or was found mid-call."""
+        case = OutboundRequestRow
+        has_case = exists().where(
+            case.order_draft_id == OrderDraftRow.id,
+            case.target == OutboundTarget.SALESFORCE.value,
+        )
+        case_due = exists().where(
+            case.order_draft_id == OrderDraftRow.id,
+            case.target == OutboundTarget.SALESFORCE.value,
+            or_(
+                case.state == OutboundState.SENDING.value,
+                and_(case.state == OutboundState.FAILED.value, case.next_attempt_at <= now),
+            ),
         )
         stmt = (
             select(OrderDraftRow.conversation_id)
@@ -919,7 +991,10 @@ class SqlConversationStore:
                         OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
                         OrderDraftRow.awaiting_since <= waiting_before,
                     ),
-                    and_(OrderDraftRow.state == DraftState.STALLED.value, no_case),
+                    and_(
+                        OrderDraftRow.state == DraftState.STALLED.value,
+                        or_(~has_case, case_due),
+                    ),
                 )
             )
             .order_by(OrderDraftRow.awaiting_since.nulls_last(), OrderDraftRow.updated_at)
@@ -929,40 +1004,58 @@ class SqlConversationStore:
             return list(await s.scalars(stmt))
 
     async def waited_on_mail(self, conversation_id: uuid.UUID) -> uuid.UUID | None:
-        """The Inbound Mail the agent last answered (outside reminders): the waiting
-        period belongs to it, and so does its one reminder."""
+        """The Inbound Mail the agent last answered (outside the timer pass's own mails):
+        the waiting period belongs to it, and so does its one day-3 mail."""
         async with self._sessions() as s:
             return await s.scalar(
                 select(AgentReplyRow.inbound_mail_id)
                 .where(
                     AgentReplyRow.conversation_id == conversation_id,
                     AgentReplyRow.inbound_mail_id.is_not(None),
-                    AgentReplyRow.kind != ReplyKind.REMINDER.value,
+                    AgentReplyRow.kind.not_in([k.value for k in TIMER_REPLY_KINDS]),
                 )
                 .order_by(AgentReplyRow.created_at.desc())
                 .limit(1)
             )
 
-    async def has_unhandled_mail(self, conversation_id: uuid.UUID) -> bool:
-        """Whether a mail in the Conversation still waits for the agent (the Sender has
-        answered; the worker is about to resume the draft)."""
-        async with self._sessions() as s:
-            found = await s.scalar(
-                select(InboundMailRow.id)
-                .where(
+    @staticmethod
+    def _pending_mail(conversation_id):
+        """A Sender mail the worker has not got to yet: attached but not handled (queued,
+        being retried, paused by the daily budget), or not attached yet but carrying the
+        Conversation's thread token (not categorised, not linked as "follows")."""
+        token = (
+            select(ConversationRow.thread_token)
+            .where(ConversationRow.id == conversation_id)
+            .scalar_subquery()
+        )
+        return exists().where(
+            or_(
+                and_(
                     InboundMailRow.conversation_id == conversation_id,
                     InboundMailRow.agent_handled_at.is_(None),
-                )
-                .limit(1)
+                ),
+                and_(
+                    InboundMailRow.conversation_id.is_(None),
+                    InboundMailRow.category.is_(None),
+                    InboundMailRow.follows_conversation_id.is_(None),
+                    InboundMailRow.subject.ilike(func.concat("%[", token, "]%")),
+                ),
             )
-            return found is not None
+        )
+
+    async def sender_mail_pending(self, conversation_id: uuid.UUID) -> bool:
+        """Whether the wait is not the Sender's: their mail is in, the worker has not
+        handled it yet. The timer pass then leaves the Conversation alone."""
+        async with self._sessions() as s:
+            return bool(await s.scalar(select(self._pending_mail(conversation_id))))
 
     async def stall(
         self, draft_id: uuid.UUID, waiting_before: datetime, actor: str = "scheduler"
     ) -> DraftState | None:
         """Set a draft that has waited since before `waiting_before` to Stalled, with its
         audit row. Returns the Draft State it stalled in, or None if it no longer waits
-        that long (answered meanwhile, or already Stalled)."""
+        that long (answered meanwhile, a Sender mail pending, or already Stalled). The
+        draft row is locked first, as attach_mail does."""
         async with self._sessions.begin() as s:
             row = await s.scalar(
                 select(OrderDraftRow)
@@ -974,6 +1067,8 @@ class SqlConversationStore:
                 .with_for_update()
             )
             if row is None:
+                return None
+            if await s.scalar(select(self._pending_mail(row.conversation_id))):
                 return None
             previous = DraftState(row.state)
             row.state = DraftState.STALLED.value
@@ -1020,6 +1115,102 @@ class SqlConversationStore:
                 )
             )
             return found is not None
+
+    async def outbound_for(
+        self, draft_id: uuid.UUID, target: OutboundTarget
+    ) -> OutboundRequest | None:
+        async with self._sessions() as s:
+            row = (
+                await s.execute(
+                    select(OutboundRequestRow, OrderDraftRow.conversation_id, ConversationRow)
+                    .join(OrderDraftRow, OrderDraftRow.id == OutboundRequestRow.order_draft_id)
+                    .join(ConversationRow, ConversationRow.id == OrderDraftRow.conversation_id)
+                    .where(
+                        OutboundRequestRow.order_draft_id == draft_id,
+                        OutboundRequestRow.target == target.value,
+                    )
+                )
+            ).first()
+            if row is None:
+                return None
+            request, conversation_id, conversation = row
+            return _outbound(request, conversation_id, conversation.thread_token)
+
+    async def begin_outbound(
+        self, draft_id: uuid.UUID, target: OutboundTarget, payload: dict[str, Any], *, actor: str
+    ) -> OutboundRequest | None:
+        """Record a Real request as `sending` (attempt 1) before it is made. None if one
+        exists for this draft and target already."""
+        try:
+            async with self._sessions.begin() as s:
+                row = OutboundRequestRow(
+                    id=uuid.uuid4(),
+                    order_draft_id=draft_id,
+                    target=target.value,
+                    mode=OutboundMode.REAL.value,
+                    payload=payload,
+                    state=OutboundState.SENDING.value,
+                    attempts=1,
+                )
+                s.add(row)
+                s.add(_outbound_audit(actor, row))
+        except IntegrityError:
+            return None
+        return await self.outbound_for(draft_id, target)
+
+    async def retry_outbound(
+        self, request_id: uuid.UUID, payload: dict[str, Any], *, actor: str
+    ) -> OutboundRequest | None:
+        """A `failed` request goes back to `sending` for its next attempt. None when it is
+        in any other state (taken by another pass)."""
+        async with self._sessions.begin() as s:
+            row = await s.scalar(
+                select(OutboundRequestRow)
+                .where(
+                    OutboundRequestRow.id == request_id,
+                    OutboundRequestRow.state == OutboundState.FAILED.value,
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return None
+            row.state = OutboundState.SENDING.value
+            row.mode = OutboundMode.REAL.value
+            row.payload = payload
+            row.attempts = row.attempts + 1
+            row.next_attempt_at = None
+            s.add(_outbound_audit(actor, row, "outbound_request_retry"))
+            draft_id, target = row.order_draft_id, OutboundTarget(row.target)
+        return await self.outbound_for(draft_id, target)
+
+    async def settle_outbound(
+        self,
+        request_id: uuid.UUID,
+        *,
+        state: OutboundState,
+        actor: str,
+        mode: OutboundMode | None = None,
+        **values,
+    ) -> None:
+        """The outcome of a request recorded as `sending` (sent, failed, unconfirmed, or
+        recorded when the switch went off)."""
+        async with self._sessions.begin() as s:
+            row = await s.scalar(
+                select(OutboundRequestRow)
+                .where(
+                    OutboundRequestRow.id == request_id,
+                    OutboundRequestRow.state == OutboundState.SENDING.value,
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return
+            row.state = state.value
+            if mode is not None:
+                row.mode = mode.value
+            for name, value in values.items():
+                setattr(row, name, value)
+            s.add(_outbound_audit(actor, row))
 
     async def skip_time(self, conversation_id: uuid.UUID, days: int, actor: str) -> str:
         """Dev tool: move the Conversation's waiting clock `days` into the past (not the

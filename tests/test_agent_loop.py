@@ -323,9 +323,12 @@ async def test_a_mail_after_the_end_changes_nothing(h):
     await h.known(entry("900001"))
     conversation, _, _ = await h.request(CLEAR)
     await h.reply(conversation, intent="decline")
-    await h.reply(conversation, intent="confirm")
+    # A finished Conversation takes no mail in (alc.worker links it as "follows").
+    (late,) = await h.mails.insert_new([fetched_mail(98, minutes=98, sender_address=SENDER)])
+    assert not await h.store.attach_mail(late, conversation.id)
+    assert await h.agent.advance(late) == Ack()
     assert await h.state(conversation) == DraftState.DECLINED
-    assert h.store.outbound == []
+    assert h.store.outbound == [] and (await h.mails.get(late)).agent_handled_at is None
 
 
 async def test_a_busy_conversation_is_retried_later(h):

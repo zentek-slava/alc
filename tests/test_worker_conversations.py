@@ -218,3 +218,31 @@ async def test_a_new_request_in_a_finished_thread_starts_a_new_conversation():
     assert await h.state(await h.store.get(mail.conversation_id)) == (
         DraftState.AWAITING_CONFIRMATION
     )
+
+
+async def test_a_reply_racing_the_stall_is_classified_and_linked_not_attached():
+    """The timer pass stalls the draft between the worker's check and its attach: the
+    attach is refused (Stalled is final) and the mail is handled like any new mail."""
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    original = h.store.attach_mail
+
+    async def stalled_first(mail_id, conversation_id):
+        draft = await h.store.draft(conversation_id)
+        await h.store.update_draft(draft.id, state=DraftState.STALLED, awaiting_since=None)
+        return await original(mail_id, conversation_id)
+
+    h.store.attach_mail = stalled_first
+    classifier = FakeClassifier(Classification(Category.GENERAL_INQUIRY, 0.8, "A question."))
+    subject = f"AW: [{conversation.thread_token}] Ja"
+    (mail_id,) = await h.mails.insert_new(
+        [fetched_mail(90, minutes=90, subject=subject, sender_address=SENDER)]
+    )
+    sent = len(h.sender.sent)
+    assert await worker_for(h, classifier).handle(mail_id, 1) == Ack()
+    mail = await h.mails.get(mail_id)
+    assert mail.conversation_id is None and mail.category == Category.GENERAL_INQUIRY
+    assert mail.follows_conversation_id == conversation.id
+    assert mail.agent_handled_at is None  # not swallowed by the agent
+    assert len(h.sender.sent) == sent and await h.state(conversation) == DraftState.STALLED
