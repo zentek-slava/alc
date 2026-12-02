@@ -179,3 +179,67 @@ async def test_the_recorded_order_keeps_codes_that_still_match(h):
     (position,) = mynature["payload"]["Positions"]
     assert position["ContTypeNumber"] == "AM7"
     assert "170107" in str(mynature["payload"])
+
+
+# --- test gap: the daily budget is reached in the middle of a graph run -----------------
+
+
+async def test_a_budget_pause_at_the_answer_loses_nothing_and_resumes_with_one_reply(h):
+    from alc.llm_usage import BudgetExceeded
+
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    h.model.fail = BudgetExceeded("reply_interpretation")
+    mail_id, outcome = await h.reply(conversation, intent="confirm")
+    assert outcome == Ack()
+    for _ in range(5):  # more than max_attempts=3
+        h.store.agent_claimed[mail_id] = None
+        assert await h.agent.advance(mail_id) == Ack()
+    assert h.mails.rows[mail_id].agent_attempts == 0
+    assert h.mails.rows[mail_id].agent_handled_at is None
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.AWAITING_CONFIRMATION and draft.handed_over_reason is None
+    assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST] and h.store.outbound == []
+
+    h.model.fail = None  # midnight, or the limit was raised
+    h.store.agent_claimed[mail_id] = None
+    assert await h.agent.advance(mail_id) == Ack()
+    assert await h.state(conversation) == DraftState.CONFIRMED
+    assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST, ReplyKind.CONFIRMED]
+    assert len(h.sender.sent) == 2 and len(h.store.outbound) == 1
+    assert h.mails.rows[mail_id].agent_handled_at is not None
+
+
+async def test_a_budget_pause_after_extraction_resumes_with_exactly_one_summary(h):
+    """Extraction succeeded, the tie-break is refused: the run stops mid-graph and is
+    taken up again from its checkpoint, not from scratch, with one summary in all."""
+    from alc.llm_usage import BudgetExceeded
+
+    # Two Locations of the same Customer at the same address: a tie-break is needed.
+    await h.known(entry("900001"), entry("900002", location_id="502", location_number="S-502"))
+    real = h.model.choose_candidate
+    refuse = {"on": True}
+
+    async def choose(hints, candidates, knowledge=None):
+        if refuse["on"]:
+            raise BudgetExceeded("resolution_tiebreak")
+        return await real(hints, candidates, knowledge)
+
+    h.model.choose_candidate = choose
+    h.model.choice = 0
+    conversation, mail_id, outcome = await h.request(CLEAR)
+    assert outcome == Ack()
+    for _ in range(4):
+        h.store.agent_claimed[mail_id] = None
+        assert await h.agent.advance(mail_id) == Ack()
+    assert h.mails.rows[mail_id].agent_attempts == 0
+    assert h.kinds() == [] and (await h.store.draft(conversation.id)).customer_number is None
+
+    refuse["on"] = False
+    h.store.agent_claimed[mail_id] = None
+    assert await h.agent.advance(mail_id) == Ack()
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.AWAITING_CONFIRMATION
+    assert draft.location_id == "501"
+    assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST]
+    assert len(h.sender.sent) == 1
