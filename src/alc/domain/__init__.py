@@ -21,10 +21,10 @@ class Category(StrEnum):
 
 _CATEGORY_TONES: dict[Category, str] = {
     Category.NEW_ORDER_REQUEST: "green",
-    Category.ORDER_CHANGE_CANCELLATION: "blue",
-    Category.REKLAMATION: "amber",
-    Category.GENERAL_INQUIRY: "neutral",
-    Category.NOT_RELEVANT: "neutral",
+    Category.ORDER_CHANGE_CANCELLATION: "lilac",
+    Category.REKLAMATION: "peach",
+    Category.GENERAL_INQUIRY: "blue",
+    Category.NOT_RELEVANT: "neutral",  # sand
 }
 
 

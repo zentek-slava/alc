@@ -2,280 +2,274 @@
 
 The single source for how ALC looks and behaves. Every UI change follows this document; if a change needs something that is not here, extend this document in the same pull request.
 
-The look is **liquid glass**: translucent, softly lit panels floating over a calm green-to-blue backdrop. The feel is **quiet and obvious**: one primary action per screen, plain language, nothing to learn.
+The look is **paper and ink**: warm paper, one monospace typeface, ink outlines, hard offset shadows on the things you can act on, pastel fills derived from the Zentek colours. Three pages explain by **stepping through an isometric scene**. The feel is **quiet and obvious**: one primary action per screen, plain language, nothing to learn. Light theme only: there is no dark mode and no toggle. Why the look changed from "liquid glass" is recorded in `docs/adr/0006-interface-design-language.md`.
 
 ## Principles
 
 1. **One thing per screen.** Each page answers one question (What came in? What is this draft? What would have been sent? How did the agent handle it?). One primary button at most.
-2. **Glass is for surfaces, not for content.** Panels are translucent; text, tables and form fields sit on them at full legibility. Never put body text directly on the backdrop.
-3. **Status is always visible and never colour-only.** Every status has a dot, a word, and a colour.
-4. **Use glossary terms exactly.** Labels come from `GLOSSARY.md` (Inbound Mail, Order Draft, Sender, Customer, Outbound Request, Feedback Case). UI copy is English; mail content is shown in its original German.
-5. **Server renders, htmx updates.** Pages are complete HTML from the server. htmx swaps fragments for live parts (status, lists, forms). No client-side state, no build step.
-6. **Motion is brief and optional.** Transitions 150–250 ms, easing `cubic-bezier(.2,.8,.2,1)`. Everything is disabled under `prefers-reduced-motion`.
-7. **Calm until something needs attention.** Green leads, blue supports, and neither shouts. Amber and red appear only where a state is degraded, offline or low, so a healthy screen is quiet and a problem is the first thing the eye finds.
-8. **Use the width, keep the line.** Pages fill the screen. Wide screens get more columns and side-by-side panels, never longer lines: running text stops at `--measure`.
+2. **Paper and ink.** Surfaces are flat paper with a border; nothing is translucent, blurred or lit. Text is ink on paper at full legibility.
+3. **A hard shadow means "you can press this".** Buttons, chips, the current navigation item and dialogs carry an unblurred ink shadow; resting panels carry only a faint one. Quiet things have a quiet border (`--line`), things you can act on or that are current have an ink border.
+4. **Pastels carry category, never meaning on their own.** A colour family says what kind of thing something is (mail amber, agent steps blue, the language model lilac). It is always joined by words, a shape or a dash pattern.
+5. **Status is always visible and never colour-only.** Every status has a shape, a word, and a colour.
+6. **Use glossary terms exactly.** Labels come from `GLOSSARY.md` (Inbound Mail, Order Draft, Sender, Customer, Outbound Request, Feedback Case). UI copy is English; mail content is shown in its original German.
+7. **Server renders, htmx updates, one script draws.** Pages are complete HTML from the server. htmx swaps fragments for live parts (status, lists, forms). Scenes are drawn by `static/js/scene.js` from data the server renders into the page. No client-side state, no build step, no CDN.
+8. **The picture never carries the content alone.** A scene is one image with a one-sentence description; everything it shows is also in the step panel, the metric tiles or a list beside it.
 
 ## Tokens
 
-All values live in `src/alc/web/static/css/tokens.css` as CSS custom properties. Templates and component styles use tokens only — **no raw hex values, pixel radii or shadows outside `tokens.css`**. The tables below list every token with its exact value, in the file's order; `tests/test_ui_guidelines.py` fails when they drift apart.
-
-Green leads, blue supports, white carries. Amber and red appear only as status. Coloured text uses the dark shades (`--zt-green-800`, `--zt-red-700`, `--zt-amber-800`, `--zt-blue-700`), all at least 4.5:1 on white.
-
-**Glass.** Three things make a panel read as glossy glass rather than a grey box: the blur of what is behind it, the diagonal sheen, and the rim — a one-pixel gradient ring (`.glass::before`) that is white where light would catch the top-left edge and fades to a hint of blue and green at the bottom right. On the calm backdrop a white rim alone disappears, so the shadow starts with a faint blue hairline and a short contact shadow before the soft drop shadow. Where `backdrop-filter` is unsupported, panels fall back to `--glass-bg-strong`; when the person asks for less transparency or more contrast (`prefers-reduced-transparency`, `prefers-contrast: more`), panels are solid `--glass-bg-solid`.
-
-**Elevation.** Three levels, all lit by the same blue-tinted light. Nothing defines its own shadow.
-
-**Backdrop.** One fixed full-viewport backdrop for the whole app, and it is **calm**: a cool near-white base with two very large, heavily blurred, low-opacity colour fields (green-300 top-left, blue-400 bottom-right). It does not move. If the backdrop is the first thing you notice, it is too strong. Pages never define their own background.
+All values live in `src/alc/web/static/css/tokens.css`. `components.css` and the scripts read tokens; nothing else writes a raw colour, shadow or duration (the one exception is `static/img/favicon.svg`, an image file that cannot read tokens). The tables below list every token with the value `tokens.css` gives it; `tests/test_ui_guidelines.py` fails when they differ.
 
 #### Colour (Zentek brand)
 
-| Token | Value | Use |
-|---|---|---|
-| `--zt-green-700` | `#008239` | Primary actions, active navigation |
-| `--zt-green-500` | `#3da434` | Success, "online" |
-| `--zt-green-400` | `#53ab7a` | Confidence meter, mail edges |
-| `--zt-green-300` | `#78bf76` | Backdrop field, soft highlights |
-| `--zt-blue-700` | `#004e91` | Headings, links, secondary actions, the Agent page's taken path |
-| `--zt-blue-400` | `#3d8fd1` | Info, focus ring, read edges |
-| `--zt-amber-500` | `#eea85c` | Warning, "degraded", waiting for the Sender |
-| `--zt-red-500` | `#d64545` | Error, "offline", hand-over to a person |
-| `--zt-ink-900` | `#272626` | Body text |
-| `--zt-ink-600` | `#5b6470` | Secondary text |
-| `--zt-white` | `#ffffff` | Glass tint, text on dark |
-| `--zt-mist` | `#fafafa` | Fallback page background |
-
-#### Derived colours (tints and shades of the brand colours)
+The brand colours are **sources**: the pastel families are derived from them. They are never used for a large fill.
 
 | Token | Value | Use |
 |---|---|---|
-| `--zt-blue-50` | `#e8f1fa` | Avatar and icon discs, Agent Reply cards |
-| `--zt-green-800` | `#006a2f` | Text on green: active navigation, green chips, mail labels |
-| `--zt-red-700` | `#a83232` | Text on red: errors, "Offline", hand-over reason |
-| `--zt-amber-800` | `#8a4b08` | Text on amber: "Degraded", low confidence, waiting counts |
-| `--tint-green` | `rgba(61, 164, 52, 0.14)` | Green chip fill |
-| `--tint-blue` | `rgba(0, 78, 145, 0.1)` | Blue chip fill, step markers |
-| `--tint-amber` | `rgba(238, 168, 92, 0.24)` | Amber chip fill, wait markers |
-| `--tint-red` | `rgba(214, 69, 69, 0.13)` | Red chip fill |
-| `--tint-neutral` | `rgba(91, 100, 112, 0.11)` | Neutral chip fill |
-| `--tint-hover` | `rgba(0, 78, 145, 0.045)` | Hover on rows and quiet controls |
-| `--tint-active` | `rgba(0, 130, 57, 0.1)` | Current navigation item, selected row |
-| `--line-soft` | `rgba(0, 78, 145, 0.1)` | Row separators, card rims |
-| `--line-strong` | `rgba(0, 78, 145, 0.2)` | Table header rule, input and button rims |
-| `--line-arrow` | `rgba(0, 78, 145, 0.45)` | Dashed placeholder rims |
-| `--overlay-toast` | `rgba(255, 255, 255, 0.94)` | Toast background |
+| `--zt-green-800` | `#008239` | Zentek green, darkest; source of `--green-deep` |
+| `--zt-green-600` | `#3da434` | Zentek green |
+| `--zt-green-500` | `#53ab7a` | Zentek green; source of the green family |
+| `--zt-green-400` | `#78bf76` | Zentek green, light; source of the green family |
+| `--zt-blue-800` | `#004e91` | Zentek blue; `--blue-deep` and the focus ring |
+| `--zt-amber-500` | `#eea85c` | Zentek amber; source of the amber family, the amber dot |
+| `--zt-ink` | `#272626` | Zentek ink; `--ink` |
 
-#### Glass
+#### Paper and ink
 
 | Token | Value | Use |
 |---|---|---|
-| `--glass-bg` | `rgba(255, 255, 255, 0.56)` | Panels |
-| `--glass-bg-strong` | `rgba(255, 255, 255, 0.8)` | Panels with tables, forms, long text |
-| `--glass-bg-solid` | `#fbfcfd` | Panels under reduced transparency or more contrast |
-| `--glass-border` | `1px solid rgba(255, 255, 255, 0.9)` | Panel rim fallback |
-| `--glass-blur` | `blur(24px) saturate(165%)` | What is behind a panel |
-| `--glass-shadow` | `0 0 0 1px rgba(0, 78, 145, 0.06), 0 1px 2px rgba(0, 78, 145, 0.06), 0 10px 32px -6px rgba(0, 78, 145, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.95)` | Panel shadow (= `--elev-2`) |
-| `--glass-sheen` | `linear-gradient(135deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0.08) 38%, rgba(255, 255, 255, 0) 60%)` | The diagonal sheen |
-| `--glass-rim` | `linear-gradient(140deg, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.35) 34%, rgba(61, 143, 209, 0.16) 72%, rgba(83, 171, 122, 0.22) 100%)` | The one-pixel gradient rim |
+| `--paper` | `#f5eee2` | page background |
+| `--paper-raised` | `#fbf7ee` | panels, tiles, tags |
+| `--paper-sunk` | `#ede4d3` | wells, hover rows, payloads |
+| `--paper-stage` | `#f8f2e7` | the stage floor |
+| `--ink` | `#272626` | text, outlines, hard shadows |
+| `--ink-2` | `#4c4843` | secondary text (7.9:1 on paper) |
+| `--ink-3` | `#6b655c` | muted text (5.0:1 on paper, 4.6:1 on `--paper-sunk`) |
+| `--line` | `#cdc2ae` | quiet borders (decorative; never the only sign of a control) |
+| `--line-soft` | `#e1d8c7` | hairlines, the isometric grid |
+| `--white` | `#fffdf8` | inputs, hovered buttons |
+| `--scrim` | `rgba(39, 38, 38, 0.32)` | the veil behind the drawer and the search palette |
 
-#### Elevation
+#### Pastel families
 
-| Token | Value | Use |
-|---|---|---|
-| `--elev-1` | `0 0 0 1px rgba(0, 78, 145, 0.07), 0 1px 2px rgba(0, 78, 145, 0.07), 0 3px 10px -2px rgba(0, 78, 145, 0.1)` | Things that sit on a panel: graph tiles, cards, secondary buttons |
-| `--elev-2` | `var(--glass-shadow)` | Panels, the navigation rail |
-| `--elev-3` | `0 0 0 1px rgba(0, 78, 145, 0.08), 0 4px 10px -2px rgba(0, 78, 145, 0.1), 0 18px 44px -8px rgba(0, 78, 145, 0.24)` | Things that float: popovers, toasts, a hovered tile |
-| `--elev-inset` | `inset 0 1px 2px rgba(0, 78, 145, 0.07)` | Recessed things: inputs, the mail sheet, the graph canvas |
-
-#### Surfaces that sit on glass
+Seven families, four steps each: `100` wash, `200` fill, `300` strong fill, `deep` for text or marks on the wash. Ink on any `200`/`300` step is at least 7:1; each `deep` on its `100` is at least 6:1 (WCAG AA for text needs 4.5:1). Muted text (`--ink-3`) is never placed on a `200`/`300` fill.
 
 | Token | Value | Use |
 |---|---|---|
-| `--surface-sheet` | `rgba(255, 255, 255, 0.92)` | Inputs, the mail text, payloads, cards |
-| `--surface-sticky` | `rgba(250, 252, 253, 0.96)` | A sticky table header |
-| `--surface-sticky-blur` | `blur(10px)` | A sticky table header |
-| `--surface-well` | `rgba(0, 78, 145, 0.035)` | The graph canvas, meters |
+| `--green-100` | `#e4f1dc` | green: wash |
+| `--green-200` | `#cbe5c2` | green: fill |
+| `--green-300` | `#add6a5` | green: strong fill |
+| `--green-deep` | `#0a6630` | green: text or mark on the wash |
+| `--blue-100` | `#e0ebf6` | blue: wash |
+| `--blue-200` | `#c5d9ee` | blue: fill |
+| `--blue-300` | `#a3c2e3` | blue: strong fill |
+| `--blue-deep` | `#004e91` | blue: text or mark on the wash |
+| `--amber-100` | `#fbeed8` | amber: wash |
+| `--amber-200` | `#f6ddb4` | amber: fill |
+| `--amber-300` | `#f0c98c` | amber: strong fill |
+| `--amber-deep` | `#7d4405` | amber: text or mark on the wash |
+| `--peach-100` | `#fbe5d8` | peach: wash |
+| `--peach-200` | `#f5cdb6` | peach: fill |
+| `--peach-300` | `#edb292` | peach: strong fill |
+| `--peach-deep` | `#8a3c14` | peach: text or mark on the wash |
+| `--lilac-100` | `#ebe5f5` | lilac: wash |
+| `--lilac-200` | `#d8ceee` | lilac: fill |
+| `--lilac-300` | `#c1b2e3` | lilac: strong fill |
+| `--lilac-deep` | `#4b3592` | lilac: text or mark on the wash |
+| `--red-100` | `#f9e0db` | red: wash |
+| `--red-200` | `#f2c5bd` | red: fill |
+| `--red-300` | `#e7a398` | red: strong fill |
+| `--red-deep` | `#96281d` | red: text or mark on the wash |
+| `--sand-100` | `#efe7d7` | sand: wash |
+| `--sand-200` | `#e2d6bf` | sand: fill |
+| `--sand-300` | `#d0c0a1` | sand: strong fill |
+| `--sand-deep` | `#574c3a` | sand: text or mark on the wash |
 
-#### Buttons
+| Family | Derived from | Used for |
+|---|---|---|
+| green | Zentek greens `#78bf76` / `#53ab7a` lightened; deep from `#008239` darkened | primary button, current item, the focus ring in scenes, Confirmed, online, ALC's own components |
+| blue | Zentek blue `#004e91` lightened; deep is the brand blue itself | agent steps, in-progress Draft States, the database, read and write packets |
+| amber | Zentek amber `#eea85c` | Inbound Mail, waiting, Awaiting Confirmation, degraded, developer tools |
+| peach | added | Scheduler, KEDA, Stalled, Reklamation |
+| lilac | added | the language model, tokens and cost, Order Change/Cancellation |
+| red (soft) | added | Handed to Human, hand-over, offline, refused, danger |
+| sand | added | neutral, Stubbed, Declined, Not Relevant |
+
+A family is put on an element with a `tone-*` class (`tone-green` … `tone-sand`; `tone-neutral` is sand), which sets `--tone-100`, `--tone-200`, `--tone-300` and `--tone-deep` for the component inside. A chip takes it as `chip--*`.
+
+#### Roles
 
 | Token | Value | Use |
 |---|---|---|
-| `--button-primary-bg` | `linear-gradient(180deg, var(--zt-green-500) 0%, var(--zt-green-700) 100%)` | Primary button |
-| `--button-primary-bg-hover` | `linear-gradient(180deg, var(--zt-green-700) 0%, var(--zt-green-800) 100%)` | Primary button, hover |
-| `--button-primary-shadow` | `0 1px 2px rgba(0, 106, 47, 0.3), 0 6px 16px -4px rgba(0, 130, 57, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4)` | Primary button |
-| `--button-danger-bg` | `linear-gradient(180deg, var(--zt-red-500) 0%, var(--zt-red-700) 100%)` | Danger button |
-| `--brand-mark-bg` | `linear-gradient(150deg, var(--zt-green-500) 0%, var(--zt-green-700) 55%, var(--zt-blue-700) 140%)` | The brand mark |
-| `--brand-mark-shadow` | `0 1px 2px rgba(0, 106, 47, 0.3), 0 6px 14px -4px rgba(0, 130, 57, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.45)` | The brand mark |
+| `--accent` | `var(--green-200)` | primary button, current tree item, current step |
+| `--accent-strong` | `var(--green-300)` | primary button on hover, the current rail number |
+| `--focus` | `var(--zt-blue-800)` | focus ring (7.3:1 on paper) |
+| `--status-online` | `#2f9a3f` | Online (circle) |
+| `--status-degraded` | `#d98a1f` | Degraded (triangle) |
+| `--status-offline` | `#c8412f` | Offline (square) |
+| `--status-unknown` | `#8b8478` | Unknown (hollow ring) |
+| `--status-stubbed` | `var(--sand-deep)` | Stubbed (dashed ring): presentation only, see "Status vocabulary" |
 
-#### Backdrop
+#### Type
 
-| Token | Value | Use |
-|---|---|---|
-| `--backdrop-base-from` | `#f4f7f9` | Base gradient, top left |
-| `--backdrop-base-to` | `#e8eef2` | Base gradient, bottom right |
-| `--backdrop-base` | `linear-gradient(160deg, var(--backdrop-base-from) 0%, var(--backdrop-base-to) 100%)` | The base itself |
-| `--backdrop-field-blur` | `blur(120px)` | Both colour fields |
-| `--backdrop-field-a-opacity` | `0.16` | Green-300 field, top left |
-| `--backdrop-field-b-opacity` | `0.12` | Blue-400 field, bottom right |
-
-#### System graph
+One family: JetBrains Mono (self-hosted, weights 400/500/600/700/800), falling back to the system monospace stack. Ligatures are switched off.
 
 | Token | Value | Use |
 |---|---|---|
-| `--graph-edge` | `rgba(61, 143, 209, 0.5)` | Read edges; next-step edges on the Agent page |
-| `--graph-edge-mail` | `rgba(83, 171, 122, 0.7)` | Edges that carry mail forward; end-state edges on the Agent page |
-| `--graph-edge-later` | `rgba(91, 100, 112, 0.38)` | Heartbeat edges; offline, not connected yet or not built yet |
-| `--graph-edge-stubbed` | `rgba(238, 168, 92, 0.75)` | Stubbed edges (recorded, never sent) |
-| `--graph-arrow` | `rgba(61, 143, 209, 0.9)` | Arrowheads of read and next-step edges |
-| `--graph-arrow-mail` | `var(--zt-green-400)` | Arrowheads of mail and end-state edges |
-| `--graph-arrow-later` | `rgba(91, 100, 112, 0.6)` | Arrowheads of heartbeat and later edges |
-| `--graph-dot-mail` | `var(--zt-green-500)` | Traffic dots, mail moving forward |
-| `--graph-dot-read` | `var(--zt-blue-400)` | Traffic dots, reads; Agent page step dots |
-| `--graph-dot-r` | `3.5px` | Dot radius |
-| `--graph-dot-glow` | `drop-shadow(0 0 3px rgba(255, 255, 255, 0.95))` | A white halo so a dot stays visible where lines cross |
-| `--graph-edge-width` | `1.75px` | Edge stroke |
-| `--graph-dash` | `2 6` | Dotted edges |
-| `--graph-zone-fill` | `rgba(0, 78, 145, 0.028)` | Zone background |
-| `--graph-zone-stroke` | `rgba(0, 78, 145, 0.1)` | Zone rim |
-| `--graph-zone-radius` | `16px` | Zone corners |
-| `--graph-grid` | `radial-gradient(circle, rgba(0, 78, 145, 0.13) 1px, rgba(0, 78, 145, 0) 1.5px)` | The canvas's dot grid |
-| `--graph-node-bg` | `linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 251, 253, 0.94) 100%)` | Tiles |
-| `--graph-node-shadow` | `var(--elev-1)` | Tiles |
-| `--graph-node-shadow-hover` | `var(--elev-3)` | A hovered or focused tile |
-| `--graph-label-bg` | `rgba(255, 255, 255, 0.96)` | Edge labels, the legend |
-| `--graph-pop-shadow` | `var(--elev-3)` | Payload popover |
-| `--graph-pop-width` | `460px` | Popover maximum width |
-| `--graph-pop-bg` | `var(--zt-white)` | Payload popover |
+| `--font` | `"JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace` | the one typeface |
+| `--text-2xs` | `0.625rem` | 10px: tile captions, keyboard hints |
+| `--text-xs` | `0.6875rem` | 11px: caps labels (700, +0.08em), chips |
+| `--text-sm` | `0.75rem` | 12px: secondary text, table meta |
+| `--text-md` | `0.8125rem` | 13px: body (14px from 1700px width) |
+| `--text-lg` | `0.875rem` | 14px: navigation, buttons, card titles, h3 |
+| `--text-xl` | `1rem` | 16px: h2 |
+| `--text-2xl` | `1.25rem` | 20px: large figures |
+| `--text-3xl` | `1.75rem` | 28px: h1 (800) |
+| `--leading` | `1.55` | line height of text |
+| `--leading-tight` | `1.2` | line height of headings |
+| `--tracking-caps` | `0.08em` | letter spacing of caps labels |
+| `--measure` | `78ch` | longest comfortable line of running text |
 
-#### Agent page (the Order Draft loop)
+#### Space
 
 | Token | Value | Use |
 |---|---|---|
-| `--agent-edge-wait` | `rgba(238, 168, 92, 0.85)` | Transitions into the waiting step |
-| `--agent-edge-handover` | `rgba(214, 69, 69, 0.7)` | Transitions that hand over to a person |
-| `--agent-path` | `var(--zt-blue-700)` | The path one Conversation took, its current step |
-| `--agent-path-halo` | `rgba(0, 78, 145, 0.18)` | Ring around the current step |
-| `--agent-wait-bg` | `linear-gradient(180deg, rgba(255, 252, 246, 0.98) 0%, rgba(253, 246, 234, 0.94) 100%)` | The waiting step's tile |
+| `--s-1` | `0.25rem` | 4px |
+| `--s-2` | `0.5rem` | 8px |
+| `--s-3` | `0.75rem` | 12px |
+| `--s-4` | `1rem` | 16px |
+| `--s-5` | `1.25rem` | 20px |
+| `--s-6` | `1.5rem` | 24px |
+| `--s-8` | `2rem` | 32px |
+| `--s-10` | `2.5rem` | 40px |
+| `--s-12` | `3rem` | 48px |
 
 #### Shape
 
 | Token | Value | Use |
 |---|---|---|
-| `--radius-lg` | `20px` | Panels |
-| `--radius-md` | `12px` | Buttons, inputs, rows, tiles, cards |
-| `--radius-sm` | `8px` | Edge labels, small sheets |
-| `--radius-pill` | `999px` | Chips, status, avatars, filter links |
+| `--radius-sm` | `6px` | small marks, kbd, tags, payloads |
+| `--radius` | `9px` | buttons, inputs, tiles, cards |
+| `--radius-lg` | `14px` | panels, the stage, dialogs |
+| `--radius-pill` | `999px` | chips, filter pills |
+| `--border` | `1.5px` | every border |
+| `--border-quiet` | `var(--border) solid var(--line)` | resting things: panels, inputs at rest, tiles |
+| `--border-ink` | `var(--border) solid var(--ink)` | things you can act on, or that are current |
 
-#### Spacing
-
-| Token | Value | Use |
-|---|---|---|
-| `--space-1` | `4px` |  |
-| `--space-2` | `8px` |  |
-| `--space-3` | `12px` |  |
-| `--space-4` | `16px` | Gap between panels |
-| `--space-5` | `24px` | Panel padding |
-| `--space-6` | `32px` |  |
-| `--space-7` | `48px` |  |
-
-#### Type
+#### The offset shadow system
 
 | Token | Value | Use |
 |---|---|---|
-| `--font-heading` | `"Montserrat", "Segoe UI", "Helvetica Neue", Arial, sans-serif` | Headings (600) |
-| `--font-body` | `"Roboto", "Segoe UI", "Helvetica Neue", Arial, sans-serif` | Body (400/500) |
-| `--font-mono` | `ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace` | Payloads |
-| `--text-2xs` | `12px` | Table headers, graph labels, code |
-| `--text-xs` | `13px` | Secondary text |
-| `--text-sm` | `15px` | Body |
-| `--text-md` | `17px` | Tile names on wide screens |
-| `--text-lg` | `19px` | Panel titles |
-| `--text-xl` | `26px` | Page titles |
-| `--line-height` | `1.55` | Body |
-| `--line-height-tight` | `1.25` | Headings |
-| `--tracking-heading` | `-0.012em` | Headings |
-| `--measure` | `88ch` | Longest line of running text |
-
-#### Conversation timeline
-
-| Token | Value | Use |
-|---|---|---|
-| `--timeline-in-bg` | `var(--zt-white)` | Inbound Mail cards |
-| `--timeline-out-bg` | `var(--zt-blue-50)` | Agent Reply cards |
-| `--timeline-width` | `78%` | Timeline card width |
+| `--shadow-1` | `1.5px 2px 0 0 var(--ink)` | chips, kbd-like marks, the current rail step, a segmented option |
+| `--shadow-2` | `2px 3px 0 0 var(--ink)` | buttons, the current tree item |
+| `--shadow-3` | `4px 5px 0 0 var(--ink)` | dialogs: the search palette, the sign-in panel, a confirmation, toasts |
+| `--shadow-quiet` | `2px 3px 0 0 rgba(39, 38, 38, 0.1)` | resting panels |
+| `--shadow-pressed` | `0.5px 1px 0 0 var(--ink)` | while pressed |
+| `--shadow-inset` | `inset 1.5px 2px 0 0 rgba(39, 38, 38, 0.08)` | inputs |
+| `--press-shift` | `1.5px 2px` | how far a pressed element moves into its shadow |
 
 #### Layout
 
 | Token | Value | Use |
 |---|---|---|
-| `--rail-width` | `224px` | Navigation rail |
-| `--content-max` | `none` | Content column (no maximum) |
-| `--target-min` | `40px` | Smallest click target |
-| `--row-height` | `56px` | Table rows |
-| `--dot-size` | `8px` | Status dot |
-| `--icon-size` | `18px` | Icons |
-| `--mark-size` | `36px` | Brand mark |
-| `--focus-ring` | `2px solid var(--zt-blue-400)` | Focus ring |
-| `--focus-offset` | `2px` | Focus ring offset |
-| `--focus-halo` | `0 0 0 4px rgba(61, 143, 209, 0.22)` | Input focus halo |
+| `--topbar-h` | `3.5rem` | top bar height (52px on phones) |
+| `--nav-w` | `16.25rem` | navigation tree width (288px from 1700px) |
+| `--aside-w` | `20rem` | context panel width (384px from 1700px, 296px up to 1180px) |
+| `--gutter` | `var(--s-4)` | gap between panels (20px from 1700px, 12px on phones) |
+| `--target-min` | `2rem` | smallest target: 32px |
+| `--target-primary` | `2.375rem` | buttons: 38px |
+| `--icon-size` | `1.125rem` | icons: 18px |
+| `--dot-size` | `0.5rem` | a chip's dot, a tree item's dot |
+| `--focus-ring` | `2.5px solid var(--focus)` | the focus outline |
+| `--focus-offset` | `2px` | its offset |
 
 #### Motion
 
 | Token | Value | Use |
 |---|---|---|
-| `--pulse-rest` | `0 0 0 0 rgba(61, 164, 52, 0.35)` | Online dot pulse, rest |
-| `--pulse-peak` | `0 0 0 5px rgba(61, 164, 52, 0)` | Online dot pulse, peak |
-| `--ease` | `cubic-bezier(.2, .8, .2, 1)` | All transitions |
-| `--duration` | `200ms` | Transitions |
-| `--duration-fast` | `150ms` | Hover, popovers |
-| `--toast-life` | `4s` | Toast auto-dismiss |
-
-The favicon (`static/img/favicon.svg`, a white envelope on `--zt-green-700`) is an image file and cannot read CSS tokens; it is the one place outside `tokens.css` where a brand hex value is written out.
+| `--ease-out` | `cubic-bezier(0.22, 0.9, 0.3, 1)` | arrivals |
+| `--ease-pop` | `cubic-bezier(0.3, 1.45, 0.5, 1)` | objects landing, with a slight overshoot |
+| `--ease-inout` | `cubic-bezier(0.6, 0, 0.3, 1)` | packets, camera, line drawing |
+| `--dur-fast` | `150ms` | hover, press |
+| `--dur` | `240ms` | rail, palette, drawer |
+| `--dur-enter` | `360ms` | step panel items, tags, callouts |
+| `--dur-pop` | `450ms` | scene objects landing |
+| `--dur-draw` | `520ms` | a line being drawn |
+| `--dur-camera` | `620ms` | re-framing the stage |
+| `--dur-travel` | `1100ms` | nominal packet crossing (actual time follows line length, 0.7–2.2 s) |
+| `--stagger` | `40ms` | between siblings |
+| `--toast-life` | `4s` | how long a toast stays |
 
 ### Shape, space, type
 
-- Panel padding is `--space-5`; panels are `--space-4` apart.
-- Type: **Montserrat** for headings (600, tracking `--tracking-heading`), **Roboto** for body (400/500), both self-hosted. Page title 26, panel title 19, body 15, secondary 13, and 12 only for table headers, graph labels and code. Numbers in tables and times use tabular figures.
-- Line length: running text (the mail text, timeline bodies, page introductions, forms) stops at `--measure`.
-- Icons: self-drawn inline SVG from `components/icon.html`, 20 × 20 grid, 1.6 px round strokes in `currentColor`, shown at `--icon-size`. Always decorative; the control carries its own text. No icon font, no CDN. `knowledge` (an open book) marks Knowledge in the rail and Knowledge Entries used by a step; `coins` marks language-model cost; `plus`, `edit` and `archive` lead the matching buttons; `skip` (two forward triangles) marks Skip time; `alert` marks Stalled and things to check by hand; `feedback` (a flag) marks Feedback in the rail, "Mark as incorrect" and Feedback Cases.
-- Layout: left navigation rail (glass, `--rail-width`): Inbox, Outbox, Knowledge, Feedback, Agent, Architecture. The content column uses the full remaining width (no maximum). Below 860 px the rail becomes a top bar: brand and "Sign out" on the first row, the links on a second row that scrolls sideways if there are many.
+- **Type.** Body 13px (14px from 1700px width), line height 1.55; headings 1.2: h1 28px/800, h2 16px/700, h3 14px/700. Caps labels are 11px, 700, +0.08em, upper case (table headers, field labels, definition terms, tile captions). Sizes are in rem. Because the face is monospace, a table truncates long German subjects earlier than a proportional face would: tables use fixed layout with an ellipsis and the full value on the detail page.
+- **Space.** A 4px scale, `--s-1` (4px) to `--s-12` (48px). The gutter between panels is 16px (20px on wide screens, 12px on phones).
+- **Borders.** 1.5px everywhere. Quiet things (resting panels, tiles, cards, pills at rest) use `--line`; things you can act on or that are current (buttons, inputs, chips, the current item, dialogs) use `--ink`.
+- **Radii.** 6px (small marks, kbd, tags), 9px (buttons, inputs, tiles, cards), 14px (panels, the stage, dialogs), pill for chips and filter pills.
+- **The offset shadow.** A shadow here is a second, unblurred copy of the shape, shifted down-right, in ink. Rules: only one hard-shadow level per nesting depth (a button inside a panel has it, the panel does not); a pressed element moves into its shadow by `--press-shift` and keeps `--shadow-pressed`; a disabled element loses its shadow and its ink border; a busy button stays pressed and shows a small spinner. Scene objects use the same idea: a flat ink-tinted copy of the footprint, shifted 5px/6px.
+- **Icons.** `icon(name)` in `components/icon.html`: inline SVG drawn for ALC, a 20 × 20 box, 1.5px round strokes in `currentColor`, shown at 18px; always decorative (`aria-hidden`), so the control it sits in needs its own text. `folder_icon()` is the two-tone folder of the navigation tree (its fills follow the `tone-*` class around it); `brand_mark()` is the ALC mark, an isometric block. No icon font, no icon set, no CDN.
+
+## Layout
+
+Three columns:
+
+1. **Left: the navigation tree** (`--nav-w`). Folders for Inbox, Conversations, Outbox, Knowledge, Feedback, Agent and Architecture, each with a coloured folder icon and, where it has one, a count; their children carry counts per filter or Draft State. See "Navigation tree".
+2. **Centre: the content**, or on a step-through page the "lesson": a header, the stage and the step rail. The content column uses the full remaining width; running text stops at `--measure`.
+3. **Right: a context panel** (`--aside-w`) where a page has one: the step panel on step-through pages. A page gets it by filling the `aside` block of `base.html` (and names it with `aside_label`); a page that leaves the block empty has no third column. `content_class` adds modifiers to `<main>` (step-through pages: ` content--steps has-stepper`), and `scripts` loads a page's scripts.
+
+**Top bar** (`--topbar-h`, sticky): the menu button (only where the tree is a drawer), the brand, the search button, who is signed in, and "Sign out" (a form with the CSRF token).
+
+**Search palette** (the search button, or Ctrl K / ⌘K): a dialog with one field and a list of pages and recent Conversations (thread token and Draft State). ↑ ↓ move, Enter opens, Esc closes and returns the focus; the dialog keeps the focus while open. Its list comes from `GET /search.json` (signed-in only), fetched on first use. Nothing from a mail is searchable: no subject, no Sender, no text.
+
+**Breakpoints.** From 1700px the tree and the context panel are wider and the body is 14px. Up to 1180px the tree becomes a drawer behind the menu button (Esc or a click outside closes it), rail labels collapse to the current one and the Sender moves under the subject in a `table--stack` table. Up to 860px everything is one column, the context panel comes after the content, and Back/Next of a step-through become a fixed bar at the bottom. Up to 640px `table--stack` tables stack into small cards, the search button shows only its icon and buttons may wrap. No page scrolls sideways at 390px. Step-through pages fill the window height on desktop, so the stage takes whatever is left.
+
+### Navigation tree
+
+- **Structure.** A folder row has a chevron button that shows or hides its children (`aria-expanded`, `aria-controls`), a link to the folder's page, and a count. The server opens the folder of the page being shown and marks exactly one row with `aria-current="page"`: a child when the page is one, otherwise the folder (an Inbound Mail's page marks Inbox, a Conversation's page marks Conversations, one Conversation's run marks Agent). The current row is a green pill with a hard shadow.
+- **What it lists.** Inbox: All, Needs a person, Waiting for Sender, Confirmed (the Inbox views). Conversations: one child per Draft State; each opens the Inbox showing the Inbound Mails of Order Drafts in that state (`/inbox?view=state-…`), the folder itself the mails that belong to any Conversation. Outbox: Outbound Requests, Agent Replies. Knowledge: Knowledge Entries, Knowledge Proposals. Feedback: Feedback Cases, Benchmark. Agent: the Order Draft loop. Architecture: Live (and, with developer tools on, the scene kit demo). A child has a dot in its state's colour or a file icon.
+- **Counts.** Numbers of things, not of unread things: Inbound Mails per Inbox view, Conversations per Draft State, Outbound Requests, Agent Replies, active Knowledge Entries, open Knowledge Proposals, open Feedback Cases, Conversations in progress. They come from one small provider (`alc.db.nav.SqlNavCounts`, five aggregate queries) behind a cache of a few seconds (`alc.web.nav.CachedCounts`). A page never waits for them: it renders what the cache holds, and the tree asks `GET /nav/counts` once it has loaded and every 20 s. The answer carries numbers only, one out-of-band `<span>` per count; each count has a fixed minimum width and is right-aligned, so a refresh never moves the tree, closes a folder or takes the keyboard focus. A count that is not known is empty, never a wrong number.
+- **Adding a page.** Add it to `_groups()` in `src/alc/web/nav.py` (and to `PAGES` for the palette) and teach `_current()` which paths belong to it. The tree only links to pages the app serves.
 
 ## Components
 
-Defined once as Jinja macros in `src/alc/web/templates/components/` and styled in `components.css`. Pages compose these; they do not restyle them.
+Defined once as Jinja macros in `src/alc/web/templates/components/` and styled in `components.css`. Pages compose these; they do not restyle them. A macro keeps its name and its existing parameters when it is extended: new behaviour comes as an optional parameter.
 
 | Component | Macro | Notes |
 |---|---|---|
-| Panel | `panel(title, actions)` | The glass surface. `strong=True` for tables and forms. |
-| Page head | `<header class="glass panel page-head">` | A compact glass bar: the page title, one sentence saying what the page answers, and its actions (`panel__actions`, with icons) on the right: at most one secondary, plus "Back". |
-| Button | `button(label, kind, icon_name=None)` | `primary` (green gradient, glossy), `secondary` (white sheet, blue text), `quiet` (text only), `danger`. Min height 40 px. Optional leading icon. Busy (an htmx request is running, or a plain form was submitted) dims it and shows a small spinner. |
-| Icon | `icon(name)` | See "Shape, space, type". |
-| Status | `status(state, label)` | Dot + word. States: `online`, `degraded`, `offline`, `unknown`. Online dot pulses gently. |
-| Chip | `chip(label, tone, outline=False)` | Category and Draft State. Tones: `green`, `blue`, `amber`, `red`, `neutral`. `outline=True` (dashed rim, no fill) means nothing is decided yet: an Inbound Mail without a Category shows "Unclassified" this way, so it cannot be mistaken for a neutral Category. |
-| Meter | `meter(value)` | A confidence, shown quietly: a thin bar plus the percentage in secondary text. The bar is decorative, the number carries the value. Below 70 % bar and number turn amber. |
-| Table | `table(columns, extra_class="", sticky=False)` | Rows are 56 px, hover tint, whole row clickable. See "Tables". |
-| Field | `field(label, name, …)` | Label above, hint below, error below in red with an icon. Focus shows the ring and a soft halo. |
-| Textarea field | `textarea_field(label, name, value, hint, error, rows, maxlength)` | The multi-line field (in `field.html`): same label, hint and error layout as `field`; resizable vertically only. |
-| Filter row | `filter_row(options, current, href, param, label, extra)` | A row of pill links above a list (Inbox views, Outbox targets). `extra` keeps another filter on every link (e.g. `stage=details`), so two rows combine. Plain links (`?param=value`), so a filter survives a reload and works without JavaScript; the current one has `aria-current="true"` and the green tint. A list that is live-refreshed keeps its filter in the `hx-get` URL. |
-| Empty state | `empty(title, hint, icon_name, action_label, action_href)` | A sentence saying what will appear here and why it is empty, and optionally one link to where the person can find out more. |
-| Toast | `toast(message, tone)` | Top-right, auto-dismiss 4 s, for the result of an action. |
-| Timeline | `timeline(items)` | Conversation page: the Conversation's mails in time order. Inbound Mail on the left (white card; a synthetic one from the dev tool carries an amber "Simulated" chip), Agent Reply on the right (blue-50 card) with its intended and actual recipient and its delivery state chip (Sending blue, Sent green, Refused amber, Unconfirmed amber — the send may or may not have happened, it is never retried —, Failed red). A reminder carries a blue "Reminder" chip, the summary sent again by the timer pass a blue "Summary sent again" chip. Events sit centred between the cards on a dashed sheet, each with an icon, a chip and one sentence: Stalled (alert icon, red chip and rim: "No answer from the Sender for too long … A person follows up"), Skip time (skip icon, amber "Simulated" chip, how many days). Bodies are shown as escaped plain text, including the test-mode banner, and stop at `--measure`. Cards take 78 % of the width (`--timeline-width`), the full width below 860 px. |
-| State timeline | `state_timeline(steps, labels)` | Agent page: one Conversation's run, a vertical list of steps on a thin rail. Each step: its label, a "Started by" chip where a run begins (New Inbound Mail, Sender reply, Retry, Timer), its time to the second, how long it took or how long it waited for the Sender (an amber clock marker; "so far" and a ring while it is still waiting), the next step, and what changed as `field: old → new` (old struck through). Only structured values: Order Draft fields and resolution results. Text taken from a mail shows as "hidden (N characters)". A waiting step lists its markers (`RunEvent`) as small tinted rows with an icon and the time: the reminder or the summary sent again (mail icon; amber when it was not confirmed sent, red when it failed), Stalled (alert icon, amber), the Salesforce Case (cloud icon: "recorded (Stubbed, not sent)", "created: <Case id>" green, "failed after N attempts: check by hand" red, "handed over, not confirmed" amber) and Skip time (skip icon, amber "Simulated" chip). A wait that ended in Stalled gets the alert marker and "then Stalled". |
-| Card | `<li class="stack__item card">` | A raised item in a list (Outbound Requests): a head row with an icon and title, chips, secondary meta and an optional action on the right; details below. `card--amber` / `card--red` add a 3 px rim on the left for an item someone must check by hand. |
-| Outbound card | `outbound_card(o, open=False, conversation=False)` (in `outbound.html`) | One Outbound Request on the Outbox and the Conversation page: target, a Stubbed (neutral) or Real (amber) chip and, for a Real Salesforce Case, its state chip with one sentence: Sending (blue, "being created in Salesforce now"), Sent (green, "Case <id>"), Retrying (amber, "attempt N of 6 failed (reason); tried again from <time>"), Failed (red, "failed after N attempts (reason): create the Case by hand"), Unconfirmed (amber, "cut off while being created: check in Salesforce whether the Case exists; it is not created again"). Failed for good and Unconfirmed get the card's amber or red rim. The payload sits behind a disclosure; `conversation=True` links the Conversation. |
+| Panel | `panel(title=None, actions=None, strong=False, heading="h2", id=None, extra_class="")` | The paper surface: raised paper, a quiet border, the quiet offset shadow, 14px corners. `strong` is kept for callers and has no effect: there is one surface. |
+| Page head | `<header class="panel page-head">` | Sits directly on the paper, without a frame: the page title (h1), one sentence saying what the page answers, and its actions (`panel__actions`, with icons) on the right: at most one secondary, plus "Back". `crumbs` above the title where a page has a parent. |
+| Button | `button(label, kind="secondary", href=None, type="button", block=False, icon_name=None, small=False)` | Ink border, hard shadow, 9px corners, 38px high (`small=True`: 32px). `primary` is green, `secondary` paper, `danger` soft red, `quiet` has no border or shadow until hovered. Pressing moves it into its shadow. Busy (an htmx request is running, or a plain form was submitted) keeps it pressed and shows a small spinner. Disabled: grey text, quiet border, no shadow. |
+| Icon | `icon(name, extra_class="")`, `folder_icon()`, `brand_mark(extra_class="")` | See "Shape, space, type". |
+| Status | `status(state, label=None)` | Shape + word (+ optional label). States: `online` (circle), `degraded` (triangle), `offline` (square), `unknown` (hollow ring), and the presentation-only `stubbed` (dashed ring). See "Status vocabulary". Nothing pulses. |
+| Chip | `chip(label, tone="neutral", outline=False, tag=False)` | A state is a pill with a dot and the words, an ink border and a small hard shadow: Draft State, delivery state, Stubbed/Real. `tag=True` is a square tag without a dot or shadow, for a Category, so a Category is never mistaken for a Draft State of the same colour. Tones: `green`, `blue`, `amber`, `peach`, `lilac`, `red`, `sand` (`neutral` is sand). `outline=True` (dashed rim, no fill) means nothing is decided yet: an Inbound Mail without a Category shows "Unclassified" this way. |
+| Meter | `meter(value)` | A confidence, shown quietly: a thin bar with an ink outline plus the percentage. The bar is decorative, the number carries the value. Below 70 % the bar turns amber. A native `<progress>`, so no inline style. |
+| Table | `table(columns, caption=None, body_id=None, extra_class="", sticky=False)` | Caps header with an ink rule under it, hairlines between rows, whole row clickable. See "Tables". |
+| Field | `field(label, name, type="text", value="", hint=None, error=None, autocomplete=None, required=False, autofocus=False)` | Caps label above, an input with an ink border on white, hint below, error below in dark red with an icon (and a red wash in the input). Focus shows the focus ring. |
+| Textarea field | `textarea_field(label, name, value="", hint=None, error=None, rows=6, maxlength=None, required=False)` | The multi-line field (in `field.html`): same label, hint and error layout as `field`; resizable vertically only. |
+| Select field | `select_field(label, name, options, value="", hint=None, error=None)` | A native `<select>` (in `field.html`) with the same layout. `options` is a list of (value, label). |
+| Character count | `char_count(for_id, current, maximum)` | Under a textarea with a limit: "n / max characters", rendered by the server and updated while typing (`static/js/app.js`, `aria-live="polite"`); turns dark red and bold above the limit. |
+| Choice list | `choices(legend, name, options, value="", error=None, hint=None)` | Radio options in a `<fieldset>` with a legend (`choices.html`): each option is a whole-row target with an optional hint line; the checked one is green with an ink border and a small hard shadow. Error below, like `field`. |
+| Filter row | `filter_row(options, current, href, param, label, extra="", counts=None)` | A row of pill links above a list (Inbox views, Outbox targets). `extra` keeps another filter on every link (e.g. `stage=details`), so two rows combine. `counts` maps a value to a number shown after its label. Plain links (`?param=value`), so a filter survives a reload and works without JavaScript; the current one has `aria-current="true"`, the green fill, an ink border and a small hard shadow. A list that is live-refreshed keeps its filter in the `hx-get` URL. |
+| Segmented switch | `<div class="segmented">` with `segmented__option` buttons or links | A two-way choice inside a page (a run, or Walkthrough/Live); the chosen option has `aria-pressed="true"` (a button) or `aria-current="true"` (a link). |
+| Empty state | `empty(title, hint, icon_name=None, action_label=None, action_href=None)` | A dashed frame with a sentence saying what will appear here and why it is empty, and optionally one link to where the person can find out more. |
+| Toast | `toast(message, tone="green")` | Top centre under the top bar, an ink border and the dialog shadow, auto-dismiss 4 s, for the result of an action. |
+| Timeline | `timeline(items)` | Conversation page: the Conversation's mails in time order, in one column on a dashed line, each entry with a square marker. Inbound Mail: amber marker and rim (a synthetic one from the dev tool carries an amber "Simulated" chip). Agent Reply: green marker and rim, with its intended and actual recipient and its delivery state chip (Sending blue, Sent green, Refused amber, Unconfirmed amber — the send may or may not have happened, it is never retried —, Failed red). A reminder carries a blue "Reminder" chip, the summary sent again by the timer pass a blue "Summary sent again" chip. Events sit between the cards on a dashed sheet, each with an icon, a chip and one sentence: Stalled (alert icon, red chip and wash: "No answer from the Sender for too long … A person follows up"), Skip time (skip icon, amber "Simulated" chip, how many days). The kind is always written out ("Inbound Mail", "Agent Reply"). Bodies are shown as escaped plain text, including the test-mode banner, and stop at 82 characters per line. |
+| State timeline | `state_timeline(steps, labels)` | Agent page: one Conversation's run, a vertical list of steps on a thin rail. Each step: its label, a "Started by" chip where a run begins (New Inbound Mail, Sender reply, Retry, Timer), its time to the second, how long it took or how long it waited for the Sender (an amber clock marker; "so far" while it is still waiting), the next step, and what changed as `field: old → new` (old struck through). Only structured values: Order Draft fields and resolution results. Text taken from a mail shows as "hidden (N characters)". A waiting step lists its markers (`RunEvent`) as small tinted rows with an icon and the time: the reminder or the summary sent again (mail icon; amber when it was not confirmed sent, red when it failed), Stalled (alert icon, amber), the Salesforce Case ("recorded (Stubbed, not sent)", "created: <Case id>" green, "failed after N attempts: check by hand" red, "handed over, not confirmed" amber) and Skip time (skip icon, amber "Simulated" chip). A wait that ended in Stalled gets the alert marker and "then Stalled". It is replaced by the step rail and step panel when the Agent run becomes a step-through page (same fields). |
+| Card | `<li class="stack__item card">` | An item in a list (Outbound Requests): paper with a quiet border; a head row with an icon and title, chips, secondary meta and an optional action on the right; details below. `card--amber` / `card--red` add a 5px rim on the left for an item someone must check by hand. |
+| Outbound card | `outbound_card(o, open=False, conversation=False)` (in `outbound.html`) | One Outbound Request on the Outbox and the Conversation page: target, a Stubbed (sand) or Real (amber) chip and, for a Real Salesforce Case, its state chip with one sentence: Sending (blue, "being created in Salesforce now"), Sent (green, "Case <id>"), Retrying (amber, "attempt N of 6 failed (reason); tried again from <time>"), Failed (red, "failed after N attempts (reason): create the Case by hand"), Unconfirmed (amber, "cut off while being created: check in Salesforce whether the Case exists; it is not created again"). Failed for good and Unconfirmed get the card's amber or red rim. The payload sits behind a disclosure; `conversation=True` links the Conversation. |
 | Disclosure | `<details class="disclosure">` | Long secondary content (a payload) behind a "Payload" summary; the first item in a list may start open. |
-| Callout | `<div class="glass panel callout callout--amber">` | A one-paragraph message above a page's panels, with an icon (e.g. "This Conversation is no longer available"). |
-| Payload | `payload(text, mode=None)` | Monospace block, always escaped. `mode` `"Stubbed"` or `"Real"` adds the chip; in a card the chip sits in the card's head instead. In a card, long lines wrap (a Salesforce Case's Description is one long line), so a card never widens the page. `None` for a message shape (field names and types only). In a list it sits on a white inset with its own horizontal scroll, so a wide payload never widens the page. |
-| System graph | `graph_node(p)`, `graph_edge(e)`, `graph_edge_path(e)` | Architecture page. `p` is a placed node, `e` a placed edge (`src/alc/web/graph_layout.py`). See below. |
-| Agent graph | `_agent_nodes.html`, `_agent_edges.html`, `_agent_moves.html` | Agent page. The same canvas, tiles, labels and legend as the system graph, placed by `src/alc/web/agent_layout.py`. See "Agent graph". |
-| Select field | `select_field(label, name, options, value, hint, error)` | A native `<select>` (in `field.html`) with the same label, hint and error layout as `field`. `options` is a list of (value, label). |
-| Character count | `char_count(for_id, current, maximum)` | Under a textarea with a limit: "n / max characters", rendered by the server and updated while typing (`static/js/app.js`, `aria-live="polite"`); turns red above the limit. |
-| Confirmation dialog | `confirm_dialog(label, action, csrf_token, message, confirm_label, kind, id=None, open=False, fields={}, trigger_kind=None, icon_name=None)` | The one confirmation dialog, for destructive or outward actions, for settings that change how the system behaves (the daily language-model limit) and for developer tools (Skip time, Send a burst of test mail, Remove burst mail). A `<details>` element: its summary is the trigger button (styled `trigger_kind`, default `kind`, with an optional icon); opened, an opaque strong glass card states exactly what will happen and holds the form with the confirming button (`kind`) and Cancel. Hidden form fields come from `fields`; extra visible fields (e.g. an optional reason, the new limit) from `{% call %}`. `open=True` renders it open, used when the server rejected the input so the error shows next to the field. Works without JavaScript; Cancel and Escape close it. |
-| Budget meter | `budget_meter(spent, limit, share, reached, warning)` (in `cost.html`) | Today's language-model spend against the daily limit: a full-width 8 px bar on the recessed well (green; amber from 80 %; red once reached) and "≈ $x of $y today (n %)", the amount in the heading face. The bar is decorative, the words carry the value. A native `<progress>`, so no inline style. |
-| Bar list | `bar_list(days, label)` (in `cost.html`) | A small bar chart made of rows: the day, a bar relative to the highest day (blue-400; today green-400), the amount right-aligned in tabular figures, "–" for a day without calls. Oldest first. Native `<progress>` bars (strict CSP: no inline widths). |
-| Stat | `stat(label, value, sub=None)` (in `cost.html`) | One figure on a raised sheet (`--elev-1`) inside a `<dl>`: a 12 px label, the value in the heading face, a secondary line (tokens, a date). Used in a grid of 2–4. |
-| Diff | `diff_side(side, empty_label)` | One side of a word diff (`alc.domain.knowledge.word_diff`) inside a `.diff` grid of rows (label, Current, Proposed). Removed words: red tint and struck through on the Current side; added words: green tint and underlined on the Proposed side; each also carries a visually hidden "[removed: …]" / "[added: …]" marker, so the change is never colour-only. Below 860 px each row stacks, with Current and Proposed labels. Text is escaped. |
-| Scaling strip | `_scaling_strip.html` | Architecture page, under the summary: "Worker scaling". A status phrase (Scaling up: 3 of 4 replicas ready, At the floor of 2, Scaled to zero, …), five numbers as `stat`s in a `<dl>` (Running, Wanted, Floor, Ceiling, Waiting; "–" when unknown) and two sparklines for the last 10 minutes (Waiting in the queue in `--zt-blue-400`, Running Workers in `--zt-green-500`, each with its peak). Sparklines are SVG polylines in a 240 × 48 box on `--surface-well`; no chart library, no inline style. Refreshed out of band with the diagram. |
-| Choice list | `choices(legend, name, options, value, error, hint)` | Radio options in a `<fieldset>` with a legend (`choices.html`): each option is a whole-row target of at least 40 px with an optional hint line; the checked one has the green tint. For a short list of mutually exclusive answers (what was wrong, which candidate was right). Error below in red with an icon, like `field`. |
+| Note | `<div class="note tone-…">` with `note__icon`, `note__label`, a paragraph | A short message in a family's wash with a caps label: "Why a person", "Waiting point", an estimate. The older `<div class="callout callout--amber">` (a one-paragraph message above a page's panels, with an icon) has the same look. |
+| Payload | `payload(text, mode=None)` | Monospace block on sunk paper, always escaped. `mode` `"Stubbed"` or `"Real"` adds the chip; in a card the chip sits in the card's head instead. In a card, long lines wrap (a Salesforce Case's Description is one long line), so a card never widens the page. `None` for a message shape (field names and types only). Elsewhere it scrolls sideways inside its own block. |
+| Confirmation dialog | `confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None, open=False, fields={}, trigger_kind=None, icon_name=None)` | The one confirmation dialog, for destructive or outward actions, for settings that change how the system behaves (the daily language-model limit) and for developer tools (Skip time, Send a burst of test mail, Remove burst mail). A `<details>` element: its summary is the trigger button (styled `trigger_kind`, default `kind`, with an optional icon; pressed while open); opened, a panel with an ink border and the dialog shadow states exactly what will happen and holds the form with the confirming button (`kind`) and Cancel. Hidden form fields come from `fields`; extra visible fields (e.g. an optional reason, the new limit) from `{% call %}`. `open=True` renders it open, used when the server rejected the input so the error shows next to the field. Works without JavaScript; Escape and Cancel close it and return the focus to the trigger (`static/js/app.js`). |
+| Budget meter | `budget_meter(spent, limit, share, reached, warning)` (in `cost.html`) | Today's language-model spend against the daily limit: a full-width bar with an ink outline (green; amber from 80 %; red once reached) and "≈ $x of $y today (n %)", the amount large and heavy. The bar is decorative, the words carry the value. A native `<progress>`, so no inline style. |
+| Bar list | `bar_list(days, label)` (in `cost.html`) | A small bar chart made of rows: the day, a bar relative to the highest day (blue; today green), the amount right-aligned in tabular figures, "–" for a day without calls. Oldest first. Native `<progress>` bars (strict CSP: no inline widths). |
+| Stat | `stat(label, value, sub=None)` (in `cost.html`) | One figure as a metric tile inside a `<dl>`: a caps caption, the value in bold, a secondary line (tokens, a date). Used in a grid of 2–5. |
+| Metric tile | `<div class="tile tile--…">`, `ALC.Tiles` | A small figure with a caps caption and a family-coloured rim on the left; above a stage it ticks to a new value and flashes green once when it changes. |
+| Diff | `diff_side(side, empty_label="")` | One side of a word diff (`alc.domain.knowledge.word_diff`) inside a `.diff` grid of rows (label, Current, Proposed). Removed words: red fill and struck through on the Current side; added words: green fill and underlined on the Proposed side; each also carries a visually hidden "[removed: …]" / "[added: …]" marker, so the change is never colour-only. Below 860 px each row stacks, with Current and Proposed labels. Text is escaped. |
+| Scaling strip | `_scaling_strip.html` | Architecture page, under the summary: "Worker scaling". A status phrase (Scaling up: 3 of 4 replicas ready, At the floor of 2, Scaled to zero, …), five numbers as `stat`s in a `<dl>` (Running, Wanted, Floor, Ceiling, Waiting; "–" when unknown) and two sparklines for the last 10 minutes (Waiting in the queue in blue, Running Workers in green, each with its peak). Sparklines are SVG polylines in a 240 × 48 box on sunk paper; no chart library, no inline style. Refreshed out of band with the diagram. |
+| Sparkline | `<svg class="spark__chart">`, `ALC.sparkline(svg, points, opts)` | One series as a line over a wash, the last value labelled, a hover readout of the nearest point; optionally stepped, with a dashed guide. Its text alternative is the `aria-label` of the figure and the same numbers in tiles. |
+| Stage, step rail, step panel | `stage(description, legend=[])`, `step_rail(title="Steps")`, `step_panel(steps=[])`, `scene_data(document)`, `stage_scripts()` (in `stage.html`) | The parts of a step-through page. See "Stage, step rail, step panel". |
+| Component list | `<ul class="complist">` | Live view: one row per component with its name, a figure and its status (shape and word). |
+| Node graph | `graph_node(p)`, `graph_edge(e)`, `graph_edge_path(e)`; `_agent_nodes.html`, `_agent_edges.html`, `_agent_moves.html` | The picture of the Architecture and Agent pages until they are rebuilt on the scene kit. See "Node graph". |
 
 ### Tables
 
@@ -283,90 +277,173 @@ A table is for scanning, so it must hold still and line up.
 
 - **Fixed columns.** `extra_class="table--fixed"` gives each column a set width through a `col-…` class on its header; one column takes what is left. A refresh then never shifts the layout.
 - **Truncate, never wrap.** A long value ends in an ellipsis (`table__ellipsis`). The full value is the native tooltip on hover and appears below the row while the row has keyboard focus.
-- **Two lines at most per cell.** The main value, and under it one secondary line (`cell-sub`) in 13 px secondary text: the Sender's address under the name, the exact time under the relative one.
+- **Two lines at most per cell.** The main value in semi-bold, and under it one secondary line (`cell-sub`) in 12px muted text: the Sender's address under the name, the exact time under the relative one.
 - **Time is relative and exact.** "4 min ago" first, `02.12.2026 13:51` beneath it, both from the server (Europe/Berlin).
-- **Row states.** Hover and keyboard focus tint the row and turn its link blue; pressing darkens it; focus draws the ring around the whole row.
-- **Sticky header.** `sticky=True` keeps the header row in view while the page scrolls.
-- **Narrow screens.** In a `table--stack` table, columns marked `hide-narrow` drop out below 1180 px and their value moves under the main one (`show-narrow`); in any other table they drop out below 860 px. Below 600 px a `table--stack` table turns each row into a two-line card.
+- **Row states.** Hover and keyboard focus put the row on sunk paper and underline its link; focus draws the ring around the whole row; a selected row has the green wash.
+- **Sticky header.** `sticky=True` keeps the header row in view under the top bar while the page scrolls.
+- **Narrow screens.** In a `table--stack` table, columns marked `hide-narrow` drop out below 1180 px and their value moves under the main one (`show-narrow`); in any other table they drop out below 860 px. Below 640 px a `table--stack` table turns each row into a small card.
 - **Live lists keep their place.** A row link has an `id`, so htmx restores keyboard focus after the 10-second refresh.
 
-### System graph
+### Stage, step rail, step panel
 
-The Architecture page is a node-and-edge graph, not a grid of cards. It should read as a designed system diagram: a recessed canvas with a faint dot grid, tiles on it, and lines that are easy to follow.
+A step-through page explains one thing in numbered steps: an isometric scene in the middle, the steps on a rail under it, and the current step in words on the right.
 
-- **Nodes** (`graph_node(p)`) are compact tiles (name, a small icon for the kind of component, status, a detail line, and optional note lines) placed on a left-to-right flow: Mailbox → Poller → Queue → Workers → Database, with the UI and external systems attached to the nodes they talk to. A short bar inside the left rim carries the state colour; a degraded or offline tile also gets a rim in that colour, so a problem stands out and a healthy graph stays calm. Every running replica of a service is its own node (Worker 1, Worker 2, …), capped at the desired replica count when Kubernetes reports it (the newest healthy heartbeats win), so a pod that was just replaced does not show as an extra tile. A service at zero replicas shows one dashed node labelled "Scaled to zero".
-- **Zones** group tiles that belong together, as a quiet captioned region behind them: "External systems" across the top (Snowflake, Zentek Connect, MyNature, SendGrid and Salesforce, all live tiles; its head is tall enough for the caption and the Scheduler's two lanes), "Interface and background jobs" around the Web replicas, the Kubernetes API and the Scheduler.
-- **Details are short and human.** A detail line is a headline ("Last call failed"); the reason goes on its own note line as a short phrase ("Rate limit reached", "Not authorised (HTTP 401)"), never a raw error class name. Notes also carry counts that need attention, such as "2 mails could not be categorised" on OpenAI. Text wraps at word boundaries inside the narrow tile; a word is broken only when it cannot fit on a line at all.
-- **Edges** (`graph_edge_path(e)` draws the line and dots, `graph_edge(e)` the label) are thin SVG lines that end in an arrowhead at the rim of their target: green where mail moves forward, blue for reads, grey for heartbeats. **Every** edge has its own label naming what travels along it, including each copy of an edge repeated per replica (Queue → Worker 1, Queue → Worker 2, …), and each label is a focusable button whose `payload` popover shows the shape of that message (field names and types only, never real values). Labels never sit on top of each other or of a tile.
-- **Rails keep repeated edges tidy.** An edge that repeats per replica leaves (or reaches) its replica on a short stub that carries that copy's label, then joins a vertical rail shared with the other copies: one rail from the queue to the Workers, one from the Workers up to the language model, one from the Workers to the database, one from the Web replicas and the Scheduler to the database. The Scheduler reaches the external systems from its left side on three stubs, 30 units apart, each with its label beside the Scheduler: the directory refresh (top) rises on the innermost left-rim rail into Snowflake's left side; the reminder (middle, green, to SendGrid) and the Salesforce Case (bottom) rise on rails further out and run along their own lanes inside the External systems zone's head, above the tiles, down into their target's top. The paths nest, so they never cross each other or a tile. So a replica's labels always sit beside that replica, at any replica count.
-- **Traffic** is shown by small dots travelling along an edge in its direction: green for mail moving forward, blue for reads. Dots run only on edges whose both ends are online, at a gentle pace (about 3 s per edge, one or two dots), and faster only while the queue has mail waiting. Edges to components that are offline or not connected yet are dotted and still.
-- **Stubbed** edges (an Outbound Request that is recorded, never sent, e.g. Worker → MyNature) are dashed in amber (`--graph-edge-stubbed`), still, and labelled "recorded only". The target node itself is a normal tile with its live status ("N requests recorded, none sent"). **Switched writes:** the Scheduler → Salesforce "Case on Stalled" edge is Stubbed while the Case switch is off (or its state unknown) and a solid blue write edge without dots while it is on (ADR-0004). The Salesforce tile shows the switch and the Cases recorded or created; it turns degraded with a note ("Cases to check by hand: 1 failed, 2 unconfirmed", "N Cases to be tried again") whatever the switch says now. Components not connected yet would be dashed tiles with a grey dotted "later" edge; none are left.
-- **The legend** sits in the canvas's bottom-left corner, which the layout always leaves free.
-- **Tiles grow, labels keep clear.** The layout estimates each tile's height from its text (name, detail, notes) and gives a whole row the height of its tallest tile (`gh-N` classes set the minimum height); external tiles grow upwards from a shared bottom line, so a tile with a long status never runs into the label of the edge below it.
-- **It scales.** Positions are in graph units (1340 wide), so the diagram keeps its proportions at every width; tile text grows a little with the canvas (12–15 px, names 13–17 px) so wide screens do not look sparse. The canvas is never narrower than 1060 px: on a narrower panel it scrolls sideways inside its well rather than squeezing labels onto tiles.
-- Under `prefers-reduced-motion` there are no dots; direction is shown by arrowheads only.
-- Below 860 px the graph becomes a vertical flow in the same order, followed by the list of connections.
-- **Scaling is visible.** Replicas that Kubernetes wants but that have not reported yet are grey "Starting" tiles; a Worker that received SIGTERM is a grey "Stopping" tile until it exits, and one that exited cleanly disappears at once. New tiles fade in, removed tiles fade out where they stood, and tiles that stay glide to their new place (`static/js/app.js`; no motion under reduced motion). Mail edges run faster with mail waiting and faster still with a backlog of 20 or more (`RUSH`: four dots, 0.8 s per trip).
+- **Lesson frame** (`panel lesson`, `lesson__head`): crumbs and, where the page has two views, a segmented switch on the first row; the title; one muted line saying what the page shows.
+- **Stage** (`stage(description, legend)`): the framed scene. Metric tiles lie over its top left, the controls over its top right (Zoom, Replay, Pause; 32px buttons), the legend over its foot. The scene is one `role="img"` whose `aria-label` is `description`, one sentence. While paused a "Paused" chip shows. Without JavaScript the stage says that the picture is drawn by a script and that the steps are listed beside it.
+- **Step rail** (`step_rail(title)`): one numbered item per step, a button named "Step n: title" with `aria-current="step"` on the current one. Done steps are joined by an ink line; the current number is green with a hard shadow; a step may carry an amber (waiting) or red (hand-over) tone. Click to jump. Above 10 steps the rail is dense; up to 1180px only the current label shows.
+- **Step panel** (`step_panel(steps)`, in the `aside` block): "Step n / m" and a kind chip, the title, one or two sentences, facts (key and value), what changed (`+` added, `~` changed with the old value struck through, `−` removed), an optional note, then Back and Next ("Next: <the next step>", "Start again" on the last) and the key hints. It is an `aria-live="polite"` region, so each step is announced. Rendered by the server it lists every step's title and text, so the content is there without JavaScript.
+- **Keys.** ← → step, Home/End first/last, R replay, Space pause (when focus is not on a button, link or field, which keep their own Space), F zoom. Keys do nothing while the search palette is open.
+- **The data contract.** A page describes its scene and steps as one `SceneDocument` (`src/alc/web/scene.py`): objects, edges, metric tiles, legend, and steps whose `state` is complete (everything shown at that step). `scene_data(document)` renders it as `<script type="application/json">`, which the Content-Security-Policy does not treat as script; `json_island` escapes `<`, `>` and `&`, so no value can end the element. `static/js/stepthrough.js` reads it and writes every string with `textContent`. `SceneDocument.to_dict()` refuses a document that would not draw (unknown ids, kinds, palettes, an edge that leaves the grid axes, a callout longer than 28 characters), so a broken scene fails in a test. **Free text from a mail never goes into a document**: structured values and glossary terms only; where a changed field holds mail text it arrives as "hidden (N characters)".
+- **A page that uses it** extends `base.html`, puts `stage_scripts()` in the `scripts` block, sets `content_class` to ` content--steps has-stepper`, renders `stage(…)`, `step_rail(…)` and `scene_data(…)` in a `panel lesson`, and `step_panel(…)` in the `aside` block. `templates/dev_scene.html` (served at `/dev/scene` with developer tools on) is the worked example, drawn from synthetic data.
 
-### Agent graph
+## Illustration system
 
-The Agent page draws the agent's Order Draft loop in the system graph's language: the recessed canvas, white tiles with a coloured bar inside the left rim, thin lines with arrowheads and boxed labels. It is derived from the compiled LangGraph (`compiled.get_graph()`): every node and transition is on the page, and `tests/test_agent_page.py` fails when one is missing. Short labels and one-line descriptions live next to the graph definition (`STEPS`, `TRANSITIONS` in `src/alc/agent/graph.py`); positions and routes are drawn by hand in `agent_layout.py` (1400 units wide).
+All drawings are generated by `static/js/scene.js` from a scene document; there are no image files. Geometry, layout and timing are pure functions in `static/js/scene-core.js` with unit tests in `tests/js/` (`node --test tests/js`; `tests/test_js.py` runs them with the Python suite).
 
-- **Tiles.** A step tile shows its label and icon, small marks for what it does (language model, reads Order history or Zentek Connect, may send an Agent Reply, may hand over to a person), and how many Conversations are there now. The waiting step is amber with a clock ("N waiting"); the end states sit on the right: Confirmed (green, check), Declined (neutral), Handed to Human (red, person icon), Stalled (red, alert icon). The waiting step also carries a mail mark "Reminds the Sender after N days" (the configured reminder days).
-- **Lines.** Blue for the next step, amber into the waiting step, red where a step hands over to a person, green into an end state. **Timer transitions** are not in the compiled graph: the scheduler's timer pass makes them (`TIMER_TRANSITIONS` in `alc.agent.graph`). "Wait for the Sender → Stalled" is drawn dotted in red with a clock icon in its label, "no answer for N days" from the configured stall days, and a legend line "Timer: the scheduler, no mail needed". A dashed grey line and the legend's "Dashed: not built yet" appear only while a transition is planned but not built (none now). Labels on long runs may be wider (`alabel--wide`); labels never cover a tile or another label.
-- **Live.** Counts refresh every 5 s. Each refresh also sends a fresh dot layer with one dot per transition taken since the last refresh (from the step log); each dot runs once along its line and fades out. The line layer is only re-sent when it would change, so it never flickers. No dots under reduced motion.
-- **One Conversation** (`/agent?conversation=<id>`): the path it took is drawn in `--agent-path` at double width, the steps it visited keep their colour, the others fade; the current step gets a ring and a "Here now", "Waiting here" or "Ended here" badge. Its state timeline follows below the graph.
-- **Below 860 px** the canvas keeps its shape and scrolls sideways inside its well (the loop's shape is the point; a list would lose it).
+**Grid.** One grid unit is 44px along an axis. A point `(x, y)` on the ground maps to screen `((x − y) · 38.1, (x + y) · 22)`: x runs down-right, y down-left, true 30° isometric. Height is plain screen pixels upward. The faint floor grid is an SVG pattern of one-unit rhombi, so it pans and zooms with the camera.
 
-### Fixed tone mapping
+**Object kit** (`kind`):
 
-| Category | Tone | | Draft State | Tone |
+| Kind | Drawing | Used for |
+|---|---|---|
+| `box` | a block with three faces (top lightest, left mid, right strongest), softly rounded silhouette, an upright line icon on the top face | ALC's services and the agent's steps |
+| `external` | a smaller block on a low dashed platform | systems outside ALC; `dashed` also dashes the block: Stubbed |
+| `pad` | a flat tile | a waiting point (dashed), end states, the Worker's base plate |
+| `tile` | a small block, usually `lift`ed onto a pad | one Worker replica |
+| `cyl` | an upright cylinder with two bands | the database |
+| `queue` | a long low block with places that fill with small mail tiles | the queue; a state's `slots` shows its depth |
+| `person` | a pawn on a round mat | Sender, Zentek staff |
+| `screen` | a window standing on a base | the Web interface |
+
+**Around the objects.** A *tag* (nameplate) at the object's front corner: one or two centred lines (a label longer than 12 characters breaks once at the space nearest the middle), never wider than its text, sized from the character count (7.82px per character at 13px) instead of measured, with optional *marks* (small coloured dots with a tooltip: language model lilac, sends an Agent Reply green, may hand over red, waits amber, reads blue) and, in a Live view, a status shape. A *callout*: a small rectangular note above the object (or below its tag), one per step, a short phrase of at most 28 characters derived from a value (a count, a wait, a state), never free text. A *focus ring*: a green rhombus on the ground under the current object. *Edges*: lines along the two grid axes with rounded corners and an arrowhead, in three states: active (ink), past (dashed grey), possible (faint dots); an edge of kind `stub` is dashed. *Packets*: a small envelope for mail (Inbound Mail amber, Agent Reply green, Stubbed dashed sand, failed red), a dot for a lookup or a value moving on (read or write blue, language model lilac).
+
+**Palette per component type.** ALC's own services green; agent steps blue; waiting and Inbound Mail amber; the language model lilac; Scheduler and KEDA peach; the database blue; Stubbed sand with a dashed outline; hand-over red; `paper` for neutral carriers (the queue, the Web window, the Worker's base plate). Anything not yet reached in a run is a *ghost*: paper fills, grey outline.
+
+**Adding an object.** Add one object to the page's document, for example `SceneObject("ocr", "box", 7, 3, "lilac", "Text reader", "spark")`, and an edge `SceneEdge("worker>ocr", "worker", "ocr", via=((7, 0),))` (`via` lists the corners; every segment stays on one axis, which `problems()` checks). Then name it in a step's `show`. A new shape is one function in `KINDS` (`scene.js`) built from `prism()`, plus its default size in `DEFAULTS` (`scene-core.js`) and its name in `KINDS` (`scene.py`). A new icon is one path in `ICONS` (`scene.js`) drawn in an 18px box around the origin, plus its name in `ICONS` (`scene.py`); `tests/test_js.py` fails when the two lists differ.
+
+**Layout rules** that keep a scene clean: at least 3.6 units between neighbours; lay a flow out as a zigzag (alternate +x and −y hops) so it reads left to right; give parallel lines their own lane 1.8 units from any object; keep a scene under about 60 objects and split it rather than shrinking it.
+
+**Camera.** The viewBox is fitted to what is visible, leaving room for the tiles above and the legend below, capped at a maximum zoom. When the whole scene would be drawn below half size (a phone, or a large graph on a laptop) the camera follows the current step instead: it frames the focused objects and where the move came from, at no less than 72 %. The Zoom button (key F) switches between following and the whole map.
+
+## Motion
+
+Motion explains order: what arrived, then how it is connected, then what moves along the connection. Nothing moves for decoration.
+
+**Choreography of one step**, in order:
+
+1. 0 ms: the rail advances, the step panel's items enter top to bottom (`--dur-enter`, `--stagger` apart), changed tiles flash once and their numbers tick (700 ms).
+2. 120 ms: new objects drop in (fade, 18px fall, scale from 0.86, `--dur-pop`, `--ease-pop`), 70 ms apart; their tags follow 160 ms later. The camera starts re-framing (`--dur-camera`).
+3. 380 ms: the step's lines draw from source to target (`--dur-draw`); the arrowhead appears as the line arrives. Earlier lines turn dashed.
+4. 420 ms: the focus ring grows under the current object.
+5. 520 ms: the callout pops.
+6. 760 ms: packets start travelling and keep looping while the step is shown.
+
+**Replay** (R) snaps back to the previous step's state and plays the step again. **Pause** (Space) freezes everything: one clock (`ALC.Clock`) owns every Web Animations API animation and every frame-driven tween of a scene, so pausing it pauses all of them. Going back plays no entrance for things that were already there. Nothing flashes more than once per step.
+
+**Reduced motion** (`prefers-reduced-motion: reduce`, or `?motion=reduce` for testing): a step switches instantly to its final state, the camera jumps, numbers do not tick, tiles do not flash, and no packet is created at all. CSS transitions and animations are cut to 1 ms. The node graph shows no travelling dots; arrowheads show direction.
+
+**How it is implemented, and what the Content-Security-Policy allows.** The app sends `default-src 'self'; script-src 'self'; style-src 'self'; …`.
+
+- Blocked, and not used anywhere: `style="…"` attributes in markup or in strings turned into markup, `<style>` blocks, inline `<script>` (a `type="application/json"` data block is not script), inline event handlers, `eval`.
+- Allowed and used: stylesheets and scripts from the same origin; classes; SVG geometry and presentation attributes set with `setAttribute` (`transform`, `d`, `points`, `viewBox`, `display`, `opacity`, `clip-path="url(#…)"`, `fill="url(#…)"`); the Web Animations API (`element.animate`); CSS transitions and keyframes from the stylesheet.
+- So positions come from SVG attributes, colours from classes, movement from `element.animate` and from the `requestAnimationFrame` clock that writes attributes. The scripts never use `innerHTML` and never write a style (`tests/test_js.py` checks).
+
+**htmx and a running scene.** Swapping a fragment replaces DOM nodes, which would stop a running animation and restart the scene. Rule: htmx never swaps a scene's SVG or its stage. A live view delivers data only (a hidden element or a data block, or `hx-swap="none"` with an event) and the script renders the new state with `scene.render(state, { animate: true })`, which animates only what changed.
+
+## Status vocabulary
+
+A component's health has four states, decided by the domain (`alc.status.components.STATES`): **Online**, **Degraded**, **Offline**, **Unknown**. Each has its own shape (circle, triangle, square, hollow ring), a 1px ink outline, its colour, and its word next to it wherever there is room (in a scene tag the word is the shape's tooltip and is repeated in the list beside the stage).
+
+**Stubbed** is a fifth word the interface may show in the same place, and it is **not a health state**: it is what a Stubbed target (MyNature, Zentek Connect, a Salesforce Case while its switch is off) shows in a Live view where a health state would be, because nothing is sent to it and so there is nothing to be healthy or not: "Stubbed: recorded, not sent". Its shape is a dashed ring in sand. Rules:
+
+- It is derived at presentation time from the target being Stubbed (ADR-0004). The domain keeps computing the four states; nothing stores, counts or alerts on "stubbed", and a summary of health ("9 online, 1 degraded") never includes it.
+- It is only ever shown for a target whose mode is Stubbed. A Real target that cannot be reached is Offline or Unknown, never Stubbed.
+- `status("stubbed")`, the scene's `status` map and `STATUSES` in `src/alc/web/scene.py` accept it; `alc.status` does not.
+
+## Fixed tone mapping
+
+| Category (a square tag) | Tone | | Draft State (a pill with a dot) | Tone |
 |---|---|---|---|---|
 | New Order Request | green | | Resolving Customer, Collecting Details | blue |
-| Order Change/Cancellation | blue | | Awaiting Confirmation | amber |
-| Reklamation | amber | | Confirmed | green |
-| General Inquiry | neutral | | Declined | neutral |
-| Not Relevant | neutral | | Stalled, Handed to Human | red |
+| Order Change/Cancellation | lilac | | Awaiting Confirmation | amber |
+| Reklamation | peach | | Confirmed | green |
+| General Inquiry | blue | | Declined | sand |
+| Not Relevant | sand | | Stalled | peach |
+| | | | Handed to Human | red |
 
-An Inbound Mail without a Category shows the outlined neutral chip "Unclassified".
+An Inbound Mail without a Category shows the outlined chip "Unclassified"; a Sender's reply inside a Conversation shows the sand tag "Sender reply". Outbound Request mode: Stubbed sand, Real amber. Delivery state of an Agent Reply: Sending blue, Sent green, Refused and Unconfirmed amber, Failed red. The mappings live next to the domain (`category_tone`, `draft_state_tone`, `reply_state_tone`, `outbound_state_tone`), which name sand `neutral`.
+
+## Node graph
+
+The Architecture page and the Agent page still draw their picture as a node-and-edge graph placed by `src/alc/web/graph_layout.py` and `src/alc/web/agent_layout.py`. It is restyled to paper and ink and is replaced by isometric scenes when those pages are rebuilt on the scene kit; until then these rules hold.
+
+- **Canvas.** The stage floor (`--paper-stage`) with a quiet border. Positions are in graph units (1340 wide; the Agent graph 1400) set by `gx-N` / `gy-N` classes, never by a style attribute, so the diagram keeps its proportions at every width. It is never narrower than 1060 px: on a narrower panel it scrolls sideways inside its frame, and the scrolling region is focusable.
+- **Nodes** are compact tiles with an ink border and a small hard shadow: name, a small icon, status (shape and word), a detail line and optional note lines. A short bar inside the left rim carries the state colour; a degraded tile has the amber wash and an offline one the red wash, so a problem stands out and a healthy graph stays calm. Every running replica of a service is its own tile (Worker 1, Worker 2, …), capped at the desired replica count when Kubernetes reports it. A service at zero replicas shows one dashed tile labelled "Scaled to zero". Replicas that Kubernetes wants but that have not reported yet are "Starting" tiles; a Worker that received SIGTERM is a "Stopping" tile until it exits. New tiles fade in, removed tiles fade out where they stood, and tiles that stay glide to their new place.
+- **Zones** group tiles that belong together as a dashed, captioned region behind them ("External systems", "Interface and background jobs").
+- **Details are short and human.** A detail line is a headline ("Last call failed"); the reason goes on its own note line as a short phrase ("Rate limit reached", "Not authorised (HTTP 401)"), never a raw error class name.
+- **Edges** are thin ink lines that end in an arrowhead at the rim of their target: full ink where mail moves forward, softer ink for reads, grey for heartbeats, blue for a switched write. Every edge has its own label naming what travels along it, and each label is a focusable button whose `payload` popover shows the shape of that message (field names and types only, never real values). Labels never sit on top of each other or of a tile. Repeated edges share rails so paths nest and never cross a tile.
+- **Traffic** is shown by small outlined dots travelling along an edge in its direction: amber for mail moving forward, blue for reads. Dots run only on edges whose both ends are online, faster while the queue has mail waiting. Edges to components that are offline are dotted and still.
+- **Stubbed** edges (an Outbound Request that is recorded, never sent) are dashed in sand, still, and labelled "recorded only". The Scheduler → Salesforce "Case on Stalled" edge is Stubbed while the Case switch is off and a solid write edge while it is on (ADR-0004).
+- **The legend** sits in the canvas's bottom-left corner, which the layout always leaves free.
+- **Agent graph.** The agent's Order Draft loop in the same language, derived from the compiled LangGraph (`tests/test_agent_page.py` fails when a node or transition is missing). A step tile shows its label and icon, small marks for what it does, and how many Conversations are there now. The waiting step has the amber wash; the end states sit on the right. Lines: ink for the next step, amber into the waiting step, red where a step hands over to a person; timer transitions (the scheduler's, not in the compiled graph) are dotted with a clock in their label. For one Conversation (`/agent?conversation=<id>`) the path it took is drawn in blue at double width, the steps it visited have the blue wash, the others fade, and the current step is green with a hard shadow and a "Here now", "Waiting here" or "Ended here" badge. Below 860 px the Agent canvas keeps its shape and scrolls sideways; the system graph becomes a vertical flow in the same order, followed by the list of connections.
 
 ## Pages
 
-- **Sign in.** The brand mark above one centred glass panel; under it one line saying who the tool is for and that sign-ins are recorded. Nothing else.
+Every page renders in the shell and in this design language. The Agent run, the Architecture page and a Scaling demo become step-through pages on the scene kit, and Conversation gets the Order Draft in the context panel, when they are rebuilt; the content each page must show is fixed here.
+
+- **Sign in.** The brand mark above one centred panel with an ink border and the dialog shadow; under it one line saying who the tool is for and that sign-ins are recorded. Nothing else.
 - **Inbox** (What came in?). A filter row (All, Needs a person — Handed to Human or Stalled —, Waiting for Sender, Confirmed), a summary line (how many Inbound Mails, how many Unclassified, how many need a person), under "Needs a person" an amber callout when Salesforce Cases need checking by hand (failed for good or unconfirmed, with a link to the Outbox's Salesforce filter), and one table: Received, Sender, Subject, Category, Draft State, Confidence. A row opens its Conversation when it has one, otherwise the Inbound Mail.
-- **Inbound Mail.** The mail text on a white sheet on the left, capped at `--measure`; Classification and Details as side panels on the right that stay in view while the text scrolls. Below 1180 px the panels stack above the text. "Back to Inbox" is the page head's one action.
-- **Conversation** (What is this Order Draft?): the page head links back to the Inbox and to "See how the agent handled this" (the Agent page for this Conversation). The Order Draft's fields and Draft State — for a handed-over draft also "Why a person" in plain words — sit next to its Outbound Requests (cards, payload behind a disclosure), then the timeline. With developer tools switched on (`DEV_TOOLS_ENABLED`, off by default) a "Simulate Sender reply" panel at the bottom (amber rim, "Developer tool" chip, form capped at `--measure`) adds a synthetic Inbound Mail; it is marked Simulated everywhere. Below it, in the same developer-tool style, **Skip time**: the waiting time now (clock icon) and +1 day, +3 days, +7 days as secondary buttons (skip icon), each behind the confirmation dialog that says what the scheduler then does from the configured days ("waited 3 days: the scheduler sends the reminder once …", "waited 7 days: … marks the Order Draft Stalled and records a Salesforce Case …"). It moves the Conversation's waiting clock, not the system clock, and is audited as simulated; a skip answers with a toast. Outbound Requests are `outbound_card`s.
+- **Inbound Mail.** The mail text on a paper sheet with an amber rim on the left, capped at `--measure`; Classification and Details as side panels on the right that stay in view while the text scrolls. Below 1180 px the panels stack above the text. "Back to Inbox" is the page head's one action.
+- **Conversation** (What is this Order Draft?): the page head links back to the Inbox and to "See how the agent handled this" (the Agent page for this Conversation). The Order Draft's fields and Draft State — for a handed-over draft also "Why a person" in plain words — sit next to its Outbound Requests (cards, payload behind a disclosure), then the timeline. With developer tools switched on (`DEV_TOOLS_ENABLED`, off by default) a "Simulate Sender reply" panel at the bottom (amber rim on the left, "Developer tool" chip, form capped at `--measure`) adds a synthetic Inbound Mail; it is marked Simulated everywhere. Below it, in the same developer-tool style, **Skip time**: the waiting time now (clock icon) and +1 day, +3 days, +7 days as secondary buttons (skip icon), each behind the confirmation dialog that says what the scheduler then does from the configured days ("waited 3 days: the scheduler sends the reminder once …", "waited 7 days: … marks the Order Draft Stalled and records a Salesforce Case …"). It moves the Conversation's waiting clock, not the system clock, and is audited as simulated; a skip answers with a toast. Outbound Requests are `outbound_card`s.
 - **Outbox** (What would have been sent?): Outbound Requests newest first with a target filter and a summary line, each an `outbound_card` (target, Stubbed or Real, a Salesforce Case's state, time, a link to its Conversation and its payload); the summary line adds "N Cases to check by hand" in red with an alert icon when there are any; a second panel lists Agent Replies in a fixed-column table with a sticky header (time, Conversation, subject, intended and actual recipient, state chip) and counts the ones not confirmed as sent.
 - **Agent** (How does the agent work, and where is each Conversation?): a live summary line (in progress, waiting for the Sender, ended per end state), the agent graph, "Recent Conversations" (a table; a row opens that Conversation's run) and "What each step does". With `?conversation=<id>` the title names the Conversation, the graph shows its path and a "Step by step" panel shows its Draft State, where it is now, why it went to a person, and its state timeline. A Conversation that no longer exists (deleted after the retention period) shows an amber callout above the overview, with status 404; one without step history says so in an empty state. Mail text, notes and reply bodies are never shown here. In the state timeline, a step that called the language model shows its tokens and estimated cost (coins icon) and the Knowledge Entries given to it (book icon, "title v3"); the run's meta list shows the Conversation's total ("Language-model cost": ≈ $, tokens, calls, including its mails' categorisation).
   The overview ends with **Language-model cost** (issue #12): "Today" (a budget meter, tokens against the token cap, calls, a status line once 80 % is used or the budget is reached), four stats (last 7 days, last 30 days, total since recording began with its start date, average per Conversation), the last 14 days as a bar list, cost by purpose over 30 days (a compact table in plain words: Categorising mail, Reading the mail, Choosing the Customer, Reading the answer, Knowledge search, Benchmark runs, Pseudonymising Feedback Cases), the most expensive Conversation (a link to its run), the daily limit with its recent changes (when, who, from, to) and "Change daily limit" behind the confirmation dialog, and the price list with source and date. All amounts are marked as estimates; the invoice is authoritative. With nothing recorded yet, an empty state says what will appear. A changed limit answers with a toast.
-- **Knowledge** (What does the agent know?): a filter row switches between Entries and Proposals (with the open count). Entries: a search over title and text, then a table (title, kind chip, applies to, status chip with an amber "Not yet searchable" chip while the worker has not embedded the current version, last changed, "used N times" in the last 30 days). With no entry at all, the empty state explains what Knowledge Entries are for and offers "Create the first entry". An entry's page shows its text, details, Archive/Restore and the version history (every version, newest first, each expandable). The create/edit form has title, text (with a character count up to 2000), kind and applies-to; a save that races another edit answers "Someone changed this entry while you were editing" and keeps the text. Proposals: each open Knowledge Proposal shows source, rationale and a side-by-side diff (or "New entry — nothing yet" on the Current side), then Approve… and Reject… (optional reason), both behind the confirmation dialog; decided proposals stay listed below with decision, reason and who decided. Entry text is always escaped plain text. Below the entries, **Embedding model**: whether the embedding model is used now (online status, or degraded "Not used until <time>" with the reason and "Knowledge search uses titles only meanwhile"), the last check in plain words ("Available (HTTP 2xx)", "Refused by OpenAI (HTTP 4xx): this API project may not use the embedding model", "Failed (HTTP 5xx | timeout)", or a pending request) and "Check again now" (secondary, busy state while it waits up to 20 s for a worker's answer; CSRF, audited). Layout follows the rest of the app: a page head with "New Knowledge Entry" (plus icon) on the right, fixed-layout tables with a sticky header that stack into cards on phones, open proposals as raised cards (`stack--cards`, book icon in the title) with the diff on a recessed sheet, empty states with an icon and one action, and running text (entry text, rationale, the form) stopping at `--measure`.
+- **Knowledge** (What does the agent know?): a filter row switches between Entries and Proposals (with the open count). Entries: a search over title and text, then a table (title, kind chip, applies to, status chip with an amber "Not yet searchable" chip while the worker has not embedded the current version, last changed, "used N times" in the last 30 days). With no entry at all, the empty state explains what Knowledge Entries are for and offers "Create the first entry". An entry's page shows its text, details, Archive/Restore and the version history (every version, newest first, each expandable). The create/edit form has title, text (with a character count up to 2000), kind and applies-to; a save that races another edit answers "Someone changed this entry while you were editing" and keeps the text. Proposals: each open Knowledge Proposal shows source, rationale and a side-by-side diff (or "New entry — nothing yet" on the Current side), then Approve… and Reject… (optional reason), both behind the confirmation dialog; decided proposals stay listed below with decision, reason and who decided. Entry text is always escaped plain text. Below the entries, **Embedding model**: whether the embedding model is used now (online status, or degraded "Not used until <time>" with the reason and "Knowledge search uses titles only meanwhile"), the last check in plain words ("Available (HTTP 2xx)", "Refused by OpenAI (HTTP 4xx): this API project may not use the embedding model", "Failed (HTTP 5xx | timeout)", or a pending request) and "Check again now" (secondary, busy state while it waits up to 20 s for a worker's answer; CSRF, audited). Layout follows the rest of the app: a page head with "New Knowledge Entry" (plus icon) on the right, fixed-layout tables with a sticky header that stack into cards on phones, open proposals as cards (`stack--cards`, book icon in the title) with the diff on a framed sheet, empty states with an icon and one action, and running text (entry text, rationale, the form) stopping at `--measure`.
 - **Feedback** (What did the agent get wrong, and is it fixed?): a page head, then two filter rows stacked (status with counts; stage), then the Feedback Cases in a fixed-column table with a sticky header that stacks into cards on phones (case id with the flag icon, reported — relative and exact time —, stage, what was wrong, status chip with "Being pseudonymised" or a red "Blocked" chip, latest Benchmark result chip). Empty states carry an icon and one link (to the Inbox, or back to the open cases). "Mark as incorrect" (quiet, flag icon) sits in the page head of an Inbound Mail and of a Conversation, and in the run meta of the Agent page's Conversation view, which also lists that Conversation's Feedback Cases with their status chips (or "No Feedback Case yet"). It opens a two-step form: choose what was wrong (choice list; for a Conversation also which mail), then what would have been right for that stage (expected Category; the candidates the agent saw plus "None of these" and "It should have been unclear"; only the order details that were wrong; whether it should have asked; the reply's meaning) and an optional note (character count up to 500). A case page shows only pseudonymised text: what went in, knowledge and prompt versions, then "What the agent did" next to "What would have been right" using the diff (labels "What the agent did" / "What would have been right" when stacked below 860 px), the latest Benchmark result per field; its page head holds Mark addressed… (secondary, check icon) or Reopen…, Dismiss… (quiet, archive icon; reason required; a danger button inside) and Back, each behind the confirmation dialog; a status change shows as a callout. While a case is being pseudonymised the page refreshes itself every 3 s. The Benchmark panel has Run Benchmark… (the confirmation names the number of cases, the expected model calls and that they count against today's budget), a progress bar (the budget meter's bar) while a run is queued or running (refreshing every 3 s), and the history as a fixed-column table: score as "passed of scored · %", an amber "Stopped: daily budget" chip with "N of M scored, K not replayed" for a run the budget ended, change against the baseline run, regressions as a red chip with the case ids on a red-tinted row, the estimated cost ("not recorded" for a run replayed on a developer machine), and a "What-if" chip for runs with open proposals or working-copy prompts.
-- **Architecture.** A status summary line, the "Worker scaling" strip, the system graph, and "What each component does" as a multi-column list. The strip is a strong glass panel: the status phrase, the five numbers as `stat`s (the cost section's raised sheets) and the two sparklines in one row on wide screens, stacked below 1180 px. With developer tools switched on a "Send a burst of test mail" panel (amber rim, "Developer tool" chip) sits beside the strip from 1500 px (below it on narrower screens): three sizes (20, 50, 100 test mails; secondary, mail icon), each behind the confirmation dialog stating the count and that a stand-in, not the language model, categorises the mail and that it never starts a Conversation; while burst mail exists, its count and "Remove burst mail" (quiet trigger, archive icon; a danger button in its confirmation dialog). The result is a toast ("50 test mails queued. Watch the Workers scale.").
+- **Architecture.** A status summary line, the "Worker scaling" strip, the system graph, and "What each component does" as a multi-column list. The strip is a panel: the status phrase, the five numbers as `stat`s (the same tiles as in the cost section) and the two sparklines in one row on wide screens, stacked below 1180 px. With developer tools switched on a "Send a burst of test mail" panel (amber rim, "Developer tool" chip) sits beside the strip from 1500 px (below it on narrower screens): three sizes (20, 50, 100 test mails; secondary, mail icon), each behind the confirmation dialog stating the count and that a stand-in, not the language model, categorises the mail and that it never starts a Conversation; while burst mail exists, its count and "Remove burst mail" (quiet trigger, archive icon; a danger button in its confirmation dialog). The result is a toast ("50 test mails queued. Watch the Workers scale.").
 - **Errors.** One centred panel: an icon, what happened, what to do next, one button.
+- **Scene kit demo** (`/dev/scene`, only with `DEV_TOOLS_ENABLED`): a step-through page drawn from a synthetic scene document, with a "Developer tool" chip. It exists to show the kit running in the shell under the real Content-Security-Policy; every figure on it is invented.
 
 ## Behaviour
 
 - **Feedback within 100 ms.** Buttons show a busy state while an htmx request runs (`htmx-request` class, styled in `components.css`); never a blocking spinner over the page. htmx is configured with `includeIndicatorStyles: false` (the `htmx-config` meta tag in `base.html`) because it would otherwise inject a `<style>` element, which the Content Security Policy blocks. A plain form marked `data-busy-on-submit` shows the same busy state on its submit button until the next page arrives.
-- **Live parts** refresh with `hx-trigger="every Ns"`: status and the Agent page 5 s, lists 10 s. A refresh must not move anything that did not change: a graph's line layer sits outside the swapped fragment and is replaced out of band only when its layout key changes, so running dots and lines never stutter. A fragment that fails to refresh keeps its last content and shows an `unknown` status.
-- **Destructive or outward actions** (approve a Knowledge Proposal, skip time, anything that triggers a Real Outbound Request) ask for confirmation in an inline glass dialog that states exactly what will happen.
-- **Mail content is untrusted.** It is always rendered escaped as text, never as HTML, and never re-flowed in a way that changes it (no automatic hyphenation).
+- **Live parts** refresh with `hx-trigger="every Ns"`: status and the Agent page 5 s, lists 10 s, the tree's counts 20 s. A refresh must not move anything that did not change: a graph's line layer sits outside the swapped fragment and is replaced out of band only when its layout key changes; the tree's counts keep their width. A fragment that fails to refresh keeps its last content and shows an `unknown` status.
+- **A refresh never restarts a running animation.** htmx does not swap a scene; see "Motion".
+- **Destructive or outward actions** (approve a Knowledge Proposal, skip time, anything that triggers a Real Outbound Request) ask for confirmation in the inline confirmation dialog, which states exactly what will happen.
+- **Mail content is untrusted.** It is always rendered escaped as text, never as HTML, and never re-flowed in a way that changes it (no automatic hyphenation). It never reaches a scene document, the search palette or the navigation tree.
 - **Errors** say what happened and what to do next, in one sentence. No stack traces, no codes alone. Example: after five failed sign-ins in 15 minutes the login form answers "Too many failed sign-ins. Wait 15 minutes, then try again."
 
 ## Accessibility
 
-- Text contrast at least 4.5:1 against the *lightest* state of the glass behind it; use `--glass-bg-strong` wherever that is in doubt. Coloured text uses the dark shades (`--zt-green-800`, `--zt-red-700`, `--zt-amber-800`, `--zt-blue-700`), never the 400/500 brand colours.
-- Visible focus ring on every interactive element: `2px solid var(--zt-blue-400)`, offset 2 px. Inputs add `--focus-halo`.
-- Full keyboard operation; a "Skip to content" link is the first stop on every signed-in page; the navigation rail is a `<nav>` landmark and the page has one `<main>`; live regions use `aria-live="polite"`. A region that scrolls sideways (the graph on a narrow panel) is focusable so it can be scrolled by keyboard.
-- Targets at least 40 × 40 px.
-- Glass honours `prefers-reduced-transparency` and `prefers-contrast: more` (solid panels), and motion honours `prefers-reduced-motion`.
+- **Contrast.** All text pairs meet WCAG AA: `--ink` and `--ink-2` on any paper or pastel step; `--ink-3` (muted) only on paper, raised or sunk paper and the `100` washes, never on a `200`/`300` fill. Coloured text uses the `deep` step of its family on that family's wash.
+- **Never colour alone.** Draft States carry a dot and words; Categories are words in a tag; statuses have a shape and a word; scene lines differ by dash pattern as well as colour; a diff marks removed and added words with hidden text.
+- **Focus.** A 2.5px blue (`--focus`) outline with a 2px offset on every focusable element, 7.3:1 against paper.
+- **Keyboard.** Everything is reachable in order: the "Skip to content" link (the first stop on every signed-in page), the top bar, the tree, the content. The tree is a `<nav>` landmark and the page has one `<main>`. Step-through keys are listed under "Stage, step rail, step panel". The search palette keeps the focus while open and returns it on close. A region that scrolls sideways (the node graph on a narrow panel) is focusable so it can be scrolled by keyboard.
+- **Screen readers.** Live regions use `aria-live="polite"` (the step panel, summaries, character counts, toasts). A scene is one `role="img"` with a sentence describing it, because everything it shows is also in the step panel, the tiles and, in a Live view, the component list. SVG tooltips (`<title>`) on marks and status shapes are not reachable by keyboard, so the legend and the list beside the stage always explain them.
+- **Targets.** Buttons are at least 32px high, primary ones 38px; Back/Next on phones are a fixed 38px bar; below 1180px a tree folder's toggle is 32px wide.
+- **Motion.** Everything honours `prefers-reduced-motion` (see "Motion"). Nothing pulses or loops outside a scene.
+- **Zoom and reflow.** No horizontal page scroll at 390px; text sizes are in rem.
+
+## Third-party assets
+
+| Asset | Files | Source | Licence |
+|---|---|---|---|
+| JetBrains Mono 2.304 (Regular, Medium, SemiBold, Bold, ExtraBold) | `static/fonts/JetBrainsMono-*.woff2` | the JetBrains Mono project repository, tag `v2.304`, `fonts/webfonts/` | SIL Open Font License 1.1, text in `static/fonts/LICENSE-JetBrainsMono-OFL.txt` |
+| htmx | `static/js/htmx.min.js` | the htmx project | text in `static/js/LICENSE-htmx.txt` |
+
+Nothing else: no icon set, no image, no CDN. All icons, the brand mark, the favicon and every illustration are drawn for ALC.
 
 ## Checklist for every UI change
 
-- [ ] Uses existing component macros; any new component is added to this document.
-- [ ] No raw colours, radii or shadows outside `tokens.css`.
+- [ ] Uses existing component macros; any new component is added to this document. A macro that other pages use keeps its name and parameters.
+- [ ] No raw colour, shadow or duration outside `tokens.css`; the token tables here still equal `tokens.css`.
+- [ ] No inline style, no `<style>`, no inline script, no inline handler: the page works under the Content-Security-Policy (check the browser console).
+- [ ] A hard shadow only on things you can press, a dialog or the current item; one hard-shadow level per nesting depth.
 - [ ] Labels use glossary terms.
+- [ ] Nothing is shown by colour alone.
 - [ ] Empty, loading and error states exist.
-- [ ] Works by keyboard, with reduced motion, and at 860 px width.
+- [ ] Works by keyboard, with reduced motion (a step-through shows each step's final state at once), and at 1180, 860 and 390 px width without horizontal page scroll.
 - [ ] Wide screens (1920 px) are neither stretched nor empty; no line of running text is longer than `--measure`.
+- [ ] A scene document holds structured values and glossary terms only: no mail text, no free text from a Sender.
 - [ ] Verified in Chrome with a screenshot attached to the pull request.
 - [ ] Anything a page keeps after the retention purge holds no mail content or Sender data: language-model cost rows (`llm_usage`) are kept with their Conversation and Inbound Mail links set to null, so totals stay right while the mail is gone.

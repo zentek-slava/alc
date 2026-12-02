@@ -1,6 +1,10 @@
-{# status(state, label=None) — dot + word (+ optional label). Never colour-only.
-   state: online | degraded | offline | unknown #}
-{% set STATE_WORDS = {"online": "Online", "degraded": "Degraded", "offline": "Offline", "unknown": "Unknown"} %}
+{# status(state, label=None) — shape + word (+ optional label). Never colour-only: each
+   state has its own shape (circle, triangle, square, hollow ring, dashed ring).
+   state: online | degraded | offline | unknown, the four health states of a component,
+   plus the presentation-only `stubbed` ("recorded, not sent"): what a Stubbed target
+   shows where a health state would be. It is not a health state in the domain
+   (docs/ui-guidelines.md "Status vocabulary"). #}
+{% set STATE_WORDS = {"online": "Online", "degraded": "Degraded", "offline": "Offline", "unknown": "Unknown", "stubbed": "Stubbed"} %}
 {% macro status(state, label=None) -%}
 {%- set state = state if state in STATE_WORDS else "unknown" -%}
 <span class="status status--{{ state }}">

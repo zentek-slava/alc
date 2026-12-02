@@ -21,7 +21,7 @@
     {% call panel("Classification", strong=True, id="classification") %}
     <dl class="meta">
       <dt>Category</dt>
-      <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
+      <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category), tag=True) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
       {% if mail.category %}
       <dt>Confidence</dt>
       <dd>{% if mail.category_confidence is not none %}{{ meter(mail.category_confidence) }}{% endif %}</dd>

@@ -3,14 +3,14 @@
 {% from "components/field.html" import field %}
 {% from "components/button.html" import button %}
 {% from "components/toast.html" import toast %}
-{% from "components/icon.html" import icon %}
+{% from "components/icon.html" import brand_mark %}
 {% block title %}Sign in{% endblock %}
 {% block body %}
 {% if signed_out %}{{ toast("You are signed out.", "green") }}{% endif %}
 <main class="login" id="main">
   <div class="login__panel">
     <p class="login__brand">
-      <span class="brand-mark brand-mark--lg" aria-hidden="true">{{ icon("mail") }}</span>
+      {{ brand_mark("brand__mark--lg") }}
       <span class="login__brand-text">ALC<small>AL-Customer</small></span>
     </p>
     {% call panel("Sign in to ALC", strong=True, heading="h1", id="login") %}

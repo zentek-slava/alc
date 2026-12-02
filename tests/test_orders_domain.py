@@ -89,7 +89,7 @@ def test_draft_states_are_exactly_the_glossary_terms():
         ("Awaiting Confirmation", "amber"),
         ("Confirmed", "green"),
         ("Declined", "neutral"),
-        ("Stalled", "red"),
+        ("Stalled", "peach"),
         ("Handed to Human", "red"),
         (None, "neutral"),
     ],

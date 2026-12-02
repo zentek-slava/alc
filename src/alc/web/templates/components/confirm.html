@@ -3,7 +3,7 @@
    The one confirmation dialog (docs/ui-guidelines.md "Confirmation dialog") for
    destructive or outward actions, settings that change how the system behaves, and
    developer tools. A <details> element: the summary is the trigger button; the open
-   glass dialog states exactly what will happen (`message`) and holds the form that does
+   dialog states exactly what will happen (`message`) and holds the form that does
    it: the CSRF token, hidden `fields`, extra visible fields from the caller
    ({% call %}), the confirming button and Cancel. Works without JavaScript; Escape and
    "Cancel" close it (static/js/app.js). `kind` styles the confirming button,
@@ -13,7 +13,7 @@
 {% macro confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None, open=False, fields={}, trigger_kind=None, icon_name=None) -%}
 <details class="confirm"{% if id %} id="{{ id }}"{% endif %}{% if open %} open{% endif %}>
   <summary class="button button--{{ trigger_kind or kind }}">{% if icon_name %}{{ icon(icon_name) }}{% endif %}{{ label }}</summary>
-  <div class="confirm__dialog glass glass--strong" role="group" aria-label="{{ label }}">
+  <div class="confirm__dialog" role="group" aria-label="{{ label }}">
     <p class="confirm__message">{{ message }}</p>
     <form class="form" method="post" action="{{ action }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

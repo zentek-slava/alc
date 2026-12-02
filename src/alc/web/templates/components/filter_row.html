@@ -2,12 +2,13 @@
    options: list of (value, label); the current one is marked aria-current="true".
    href: the page path; each option links to href?<param>=<value>. Plain links, so the
    filter works without JavaScript and survives a reload. `extra` (optional) is a query
-   string kept on every link, e.g. "stage=details" to keep another filter. #}
-{% macro filter_row(options, current, href, param, label, extra="") -%}
+   string kept on every link, e.g. "stage=details" to keep another filter. `counts`
+   (optional) maps a value to a number shown after its label. #}
+{% macro filter_row(options, current, href, param, label, extra="", counts=None) -%}
 <nav class="filters" aria-label="{{ label }}">
   <ul class="filters__list">
     {%- for value, text in options %}
-    <li><a class="filters__link" href="{{ href }}?{% if extra %}{{ extra }}&amp;{% endif %}{{ param }}={{ value }}"{% if value == current %} aria-current="true"{% endif %}>{{ text }}</a></li>
+    <li><a class="filters__link" href="{{ href }}?{% if extra %}{{ extra }}&amp;{% endif %}{{ param }}={{ value }}"{% if value == current %} aria-current="true"{% endif %}>{{ text }}{% if counts and counts.get(value) is not none %} <span class="pill__count tabular">{{ counts.get(value) }}</span>{% endif %}</a></li>
     {%- endfor %}
   </ul>
 </nav>

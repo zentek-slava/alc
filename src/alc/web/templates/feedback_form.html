@@ -22,7 +22,7 @@
   <dt>Mail</dt>
   <dd>{{ mail.subject or "(no subject)" }} <span class="muted tabular">· {{ mail.received_at|local_time }}</span></dd>
   <dt>Category</dt>
-  <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
+  <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category), tag=True) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
   {% if view %}
   {% set d = view.draft %}
   <dt>Draft State</dt>

@@ -44,8 +44,8 @@ _DRAFT_TONES = {
     DraftState.COLLECTING_DETAILS: "blue",
     DraftState.AWAITING_CONFIRMATION: "amber",
     DraftState.CONFIRMED: "green",
-    DraftState.DECLINED: "neutral",
-    DraftState.STALLED: "red",
+    DraftState.DECLINED: "neutral",  # sand
+    DraftState.STALLED: "peach",
     DraftState.HANDED_TO_HUMAN: "red",
 }
 
