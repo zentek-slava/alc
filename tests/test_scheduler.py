@@ -164,3 +164,59 @@ async def test_a_failing_job_does_not_stop_the_others():
     publisher = FakePublisher()
     await make_scheduler(store, publisher, maintenance).run_due()
     assert len(publisher.published) == 1
+
+
+# --- directory refresh -----------------------------------------------------------
+
+
+class FakeRefresher:
+    def __init__(self, fail=False):
+        self.runs = 0
+        self.fail = fail
+        self.release = None
+
+    async def run_once(self):
+        self.runs += 1
+        if self.release is not None:
+            await self.release.wait()
+        if self.fail:
+            raise RuntimeError("bug")
+
+
+async def test_directory_refresh_runs_at_start_then_on_its_interval_in_the_background():
+    import asyncio
+
+    clock, refresher = Clock(), FakeRefresher()
+    refresher.release = asyncio.Event()
+    store, _ = await old_store(fetched_mail(1))
+    publisher = FakePublisher()
+    scheduler = make_scheduler(store, publisher, clock=clock)
+    scheduler.attach_directory_refresh(refresher, every_seconds=6 * 3600)
+
+    await scheduler.run_due()
+    await asyncio.sleep(0)
+    assert refresher.runs == 1
+    assert len(publisher.published) == 1  # the sweep was not held up by the refresh
+
+    clock.t += 3 * 3600
+    await scheduler.run_due()  # still running and not due: no second run
+    refresher.release.set()
+    await scheduler.wait_for_background()
+    assert refresher.runs == 1
+
+    clock.t += 3 * 3600 + 1
+    await scheduler.run_due()
+    await scheduler.wait_for_background()
+    assert refresher.runs == 2
+
+
+async def test_a_failing_directory_refresh_is_logged_and_retried_on_schedule():
+    clock, refresher = Clock(), FakeRefresher(fail=True)
+    scheduler = make_scheduler(clock=clock)
+    scheduler.attach_directory_refresh(refresher, every_seconds=100)
+    await scheduler.run_due()
+    await scheduler.wait_for_background()
+    clock.t += 101
+    await scheduler.run_due()
+    await scheduler.wait_for_background()
+    assert refresher.runs == 2

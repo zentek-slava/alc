@@ -6,6 +6,9 @@
 - Retention (on start, then daily; checklist A3): deletes Inbound Mails received more
   than RETENTION_DAYS ago, old audit rows, stale component status rows and old login
   attempts.
+- Directory refresh (on start, then every DIRECTORY_REFRESH_EVERY_HOURS; ADR-0005): fills
+  the Location directory from order history (alc.directory_refresh). It runs as a
+  background task, so a long refresh does not hold up the sweep or the purge.
 
 Run with `python -m alc.scheduler`.
 """
@@ -13,6 +16,7 @@ Run with `python -m alc.scheduler`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -55,6 +59,38 @@ class Scheduler:
         self._clock = clock
         self._next_sweep = 0.0
         self._next_purge = 0.0
+        self._refresher = None
+        self._refresh_every = 0.0
+        self._next_refresh = 0.0
+        self._refresh_task: asyncio.Task | None = None
+
+    def attach_directory_refresh(self, refresher, every_seconds: float) -> None:
+        self._refresher = refresher
+        self._refresh_every = every_seconds
+
+    async def _refresh(self) -> None:
+        try:
+            await self._refresher.run_once()
+        except Exception as exc:
+            log.error("directory_refresh_failed", error=type(exc).__name__)
+
+    def _start_refresh_if_due(self, now: float) -> None:
+        if self._refresher is None or now < self._next_refresh:
+            return
+        if self._refresh_task is not None and not self._refresh_task.done():
+            return  # still running; it is started again once due after it finished
+        self._next_refresh = now + self._refresh_every
+        self._refresh_task = asyncio.create_task(self._refresh())
+
+    async def wait_for_background(self) -> None:
+        if self._refresh_task is not None:
+            await self._refresh_task
+
+    async def stop_background(self) -> None:
+        if self._refresh_task is not None and not self._refresh_task.done():
+            self._refresh_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._refresh_task
 
     async def sweep(self) -> int:
         """Republish recoverable Unclassified mails. Returns how many were published."""
@@ -97,6 +133,7 @@ class Scheduler:
     async def run_due(self) -> None:
         """Run every job whose time has come. A failing job is logged and retried later."""
         now = self._clock()
+        self._start_refresh_if_due(now)
         if now >= self._next_purge:
             self._next_purge = now + PURGE_EVERY
             try:
@@ -114,9 +151,12 @@ class Scheduler:
 
 async def _run() -> None:
     from alc import liveness
+    from alc.adapters.order_history import HttpOrderHistory
     from alc.config import get_settings
+    from alc.db.directory import SqlLocationDirectory
     from alc.db.repositories import SqlMailStore, SqlMaintenance, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
+    from alc.directory_refresh import DirectoryRefresher
     from alc.runtime import instance_name, run_heartbeat, stop_event
     from alc.status.collect import LazyQueue
 
@@ -136,6 +176,21 @@ async def _run() -> None:
         max_attempts=settings.classify_max_attempts,
         retention_days=settings.retention_days,
     )
+    history = HttpOrderHistory(
+        url=settings.snowflake_api_url,
+        api_key=settings.snowflake_api_key.get_secret_value(),
+    )
+    scheduler.attach_directory_refresh(
+        DirectoryRefresher(
+            history=history,
+            directory=SqlLocationDirectory(sessions),
+            status=status,
+            max_calls=settings.directory_refresh_max_calls,
+            delay_seconds=settings.directory_refresh_delay_seconds,
+            retries=settings.directory_refresh_retries,
+        ),
+        every_seconds=settings.directory_refresh_every_hours * 3600,
+    )
     try:
         while not stop.is_set():
             liveness.touch(alive)
@@ -146,7 +201,9 @@ async def _run() -> None:
                 pass
     finally:
         stop.set()
+        await scheduler.stop_background()
         await heartbeat
+        await history.aclose()
         await queue.close()
         await engine.dispose()
         log.info("scheduler_stopped")

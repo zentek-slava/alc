@@ -61,7 +61,10 @@ async def _with_store(database_url, action):
         else:
             async with engine.begin() as conn:
                 await conn.execute(
-                    text("TRUNCATE inbound_mail, audit_log, component_status, login_attempt")
+                    text(
+                        "TRUNCATE inbound_mail, audit_log, component_status, login_attempt, "
+                        "conversation CASCADE"
+                    )
                 )
     finally:
         await engine.dispose()

@@ -15,7 +15,14 @@ from alc.migrate import run as run_migrations
 
 
 def _diff(sync_conn):
-    ctx = MigrationContext.configure(sync_conn, opts={"compare_type": True})
+    from alc.agent.checkpoint import CHECKPOINT_TABLES
+
+    def include_name(name, type_, parent_names):
+        return not (type_ == "table" and name in CHECKPOINT_TABLES)
+
+    ctx = MigrationContext.configure(
+        sync_conn, opts={"compare_type": True, "include_name": include_name}
+    )
     return compare_metadata(ctx, Base.metadata)
 
 

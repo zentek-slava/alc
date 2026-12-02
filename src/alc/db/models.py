@@ -7,17 +7,21 @@ Everything the migrations create (indexes, CHECK constraints) is declared here t
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
+    ForeignKey,
     Identity,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     func,
@@ -51,6 +55,7 @@ class InboundMailRow(Base):
             "received_at",
             postgresql_where=text("category IS NULL"),
         ),
+        Index("ix_inbound_mail_conversation", "conversation_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -75,6 +80,21 @@ class InboundMailRow(Base):
         Integer, nullable=False, default=0, server_default="0"
     )
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The Conversation this mail belongs to (a New Order Request starts one; a reply whose
+    # subject carries its thread token is attached). Deleted with the Conversation.
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="CASCADE")
+    )
+    # The Order Draft loop's bounded processing (alc.agent): attempts, claim, done.
+    agent_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    agent_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    agent_handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Created by the "Simulate Sender reply" dev tool, not read from the mailbox.
+    simulated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
 
 class AppUserRow(Base):
@@ -135,5 +155,210 @@ class LoginAttemptRow(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     key: Mapped[str] = mapped_column(String(80), nullable=False)
     at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+# --- Location directory (ADR-0005) ------------------------------------------------------
+
+TRGM_COLUMNS = (
+    "customer_name",
+    "customer_name_2",
+    "location_name",
+    "location_street",
+    "location_city",
+)
+
+
+class DirectoryEntryRow(Base):
+    """One service point (LEISTUNGSORT_NR) with its most recent order. No contact data:
+    contact persons, Disposer e-mail addresses, phones and addresses are dropped at import."""
+
+    __tablename__ = "directory_entry"
+    __table_args__ = (
+        *(
+            Index(
+                f"ix_directory_entry_{col}_trgm",
+                col,
+                postgresql_using="gin",
+                postgresql_ops={col: "gin_trgm_ops"},
+            )
+            for col in TRGM_COLUMNS
+        ),
+        Index("ix_directory_entry_postcode", "location_postcode"),
+        Index("ix_directory_entry_location", "customer_number", "location_id"),
+        Index("ix_directory_entry_last_seen_at", "last_seen_at"),
+    )
+
+    service_point: Mapped[str] = mapped_column(String(64), primary_key=True)
+    customer_number: Mapped[str | None] = mapped_column(String(64))
+    customer_name: Mapped[str | None] = mapped_column(Text)
+    customer_name_2: Mapped[str | None] = mapped_column(Text)
+    location_id: Mapped[str | None] = mapped_column(String(64))
+    location_number: Mapped[str | None] = mapped_column(String(64))
+    location_name: Mapped[str | None] = mapped_column(Text)
+    location_street: Mapped[str | None] = mapped_column(Text)
+    location_postcode: Mapped[str | None] = mapped_column(String(16))
+    location_city: Mapped[str | None] = mapped_column(Text)
+    location_country: Mapped[str | None] = mapped_column(Text)
+    container: Mapped[str | None] = mapped_column(Text)
+    container_number: Mapped[str | None] = mapped_column(String(64))
+    waste_type: Mapped[str | None] = mapped_column(Text)
+    waste_type_number: Mapped[str | None] = mapped_column(String(64))
+    avv_code: Mapped[str | None] = mapped_column(String(32))
+    avv_description: Mapped[str | None] = mapped_column(Text)
+    order_type: Mapped[str | None] = mapped_column(Text)
+    rhythm: Mapped[str | None] = mapped_column(Text)
+    commissioned_disposer_number: Mapped[str | None] = mapped_column(String(64))
+    commissioned_disposer_name: Mapped[str | None] = mapped_column(Text)
+    performing_disposer_number: Mapped[str | None] = mapped_column(String(64))
+    performing_disposer_name: Mapped[str | None] = mapped_column(Text)
+    last_order_number: Mapped[str | None] = mapped_column(String(16))
+    last_order_action: Mapped[str | None] = mapped_column(Text)
+    last_order_date: Mapped[date | None] = mapped_column(Date)
+    last_planned_quantity: Mapped[int | None] = mapped_column(Integer)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class DirectoryScanStateRow(Base):
+    """The directory refresh's persisted cursor (a single row, id 1)."""
+
+    __tablename__ = "directory_scan_state"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    cursor: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+# --- Conversations and Order Drafts ------------------------------------------------------
+
+DRAFT_STATE_CHECK = (
+    "state IN ('Resolving Customer', 'Collecting Details', 'Awaiting Confirmation', "
+    "'Confirmed', 'Declined', 'Stalled', 'Handed to Human')"
+)
+REPLY_KIND_CHECK = (
+    "kind IN ('clarification', 'details', 'confirmation_request', 'confirmed', "
+    "'declined', 'handed_over')"
+)
+
+
+class ConversationRow(Base):
+    __tablename__ = "conversation"
+    __table_args__ = (Index("ix_conversation_last_activity_at", "last_activity_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    thread_token: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class OrderDraftRow(Base):
+    __tablename__ = "order_draft"
+    __table_args__ = (
+        CheckConstraint(DRAFT_STATE_CHECK, name="ck_order_draft_state"),
+        Index("ix_order_draft_state", "state"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("conversation.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    customer_number: Mapped[str | None] = mapped_column(String(64))
+    customer_name: Mapped[str | None] = mapped_column(Text)
+    location_id: Mapped[str | None] = mapped_column(String(64))
+    location_name: Mapped[str | None] = mapped_column(Text)
+    location_address: Mapped[str | None] = mapped_column(Text)
+    service_point: Mapped[str | None] = mapped_column(String(64))
+    action: Mapped[str | None] = mapped_column(String(32))
+    container: Mapped[str | None] = mapped_column(Text)
+    waste_type: Mapped[str | None] = mapped_column(Text)
+    quantity: Mapped[int | None] = mapped_column(Integer)
+    requested_date: Mapped[date | None] = mapped_column(Date)
+    notes: Mapped[str | None] = mapped_column(Text)
+    clarification_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    details_rounds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    confirmation_rounds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    awaiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AgentReplyRow(Base):
+    __tablename__ = "agent_reply"
+    __table_args__ = (
+        CheckConstraint(REPLY_KIND_CHECK, name="ck_agent_reply_kind"),
+        CheckConstraint("state IN ('sent', 'refused', 'failed')", name="ck_agent_reply_state"),
+        Index("ix_agent_reply_conversation", "conversation_id", "created_at"),
+        Index("ix_agent_reply_created_at", "created_at"),
+        # One reply of a kind per Inbound Mail: a redelivered mail cannot send it twice.
+        Index(
+            "ux_agent_reply_mail_kind",
+            "inbound_mail_id",
+            "kind",
+            unique=True,
+            postgresql_where=text("inbound_mail_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False
+    )
+    # The Inbound Mail this reply answers.
+    inbound_mail_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("inbound_mail.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    intended_recipient: Mapped[str | None] = mapped_column(Text)
+    actual_recipient: Mapped[str | None] = mapped_column(Text)
+    subject: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    body_text: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    provider_message_id: Mapped[str | None] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class OutboundRequestRow(Base):
+    __tablename__ = "outbound_request"
+    __table_args__ = (
+        CheckConstraint(
+            "target IN ('mynature', 'zentek_connect')", name="ck_outbound_request_target"
+        ),
+        CheckConstraint("mode IN ('stubbed', 'real')", name="ck_outbound_request_mode"),
+        Index("ix_outbound_request_created_at", "created_at"),
+        Index("ux_outbound_request_draft_target", "order_draft_id", "target", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    order_draft_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("order_draft.id", ondelete="CASCADE"), nullable=False
+    )
+    target: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

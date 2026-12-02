@@ -5,9 +5,13 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from alc.domain import Classification, FetchedMail, InboundMail
+
+if TYPE_CHECKING:
+    from alc.adapters.sendgrid import OutgoingReply, SendResult
+    from alc.domain.directory import Candidate, DirectoryEntry, OrderRow, ScanCursor
 
 
 class MailSource(Protocol):
@@ -112,3 +116,58 @@ class AuditLog(Protocol):
         subject_id: str | None = None,
         detail: dict[str, Any] | None = None,
     ) -> None: ...
+
+
+# --- Order history and the Location directory (ADR-0005) -------------------------------
+
+
+class OrderHistory(Protocol):
+    """Read-only order history: order positions by order number or prefix."""
+
+    async def orders_matching(self, pattern: str) -> list[OrderRow]: ...
+
+
+class LocationDirectory(Protocol):
+    async def upsert(self, entries: Sequence[DirectoryEntry], seen_at: datetime) -> int: ...
+
+    async def search(
+        self,
+        company: str | None = None,
+        street: str | None = None,
+        postcode: str | None = None,
+        city: str | None = None,
+        free_text: str | None = None,
+    ) -> list[Candidate]: ...
+
+    async def location_entries(
+        self, customer_number: str | None, location_id: str | None
+    ) -> list[DirectoryEntry]: ...
+
+    async def purge_unseen(self, older_than: timedelta) -> int: ...
+
+    async def load_cursor(self) -> ScanCursor: ...
+
+    async def save_cursor(
+        self,
+        cursor: ScanCursor,
+        *,
+        success_at: datetime | None = None,
+        error: str | None = None,
+        run_at: datetime | None = None,
+    ) -> None: ...
+
+
+# --- Agent Replies and read-only lookups (ADR-0004) -------------------------------------
+
+
+class MailSender(Protocol):
+    """Sends Agent Replies. The allowlist guard lives inside the implementation."""
+
+    async def send(self, reply: OutgoingReply) -> SendResult: ...
+
+
+class ZentekConnect(Protocol):
+    @property
+    def configured(self) -> bool: ...
+
+    async def has_order(self, order_number: str) -> bool: ...

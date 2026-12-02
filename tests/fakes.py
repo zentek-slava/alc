@@ -284,3 +284,113 @@ class FakeLoginThrottle:
 
     async def clear(self, key: str) -> None:
         self.attempts = [(k, at) for k, at in self.attempts if k != key]
+
+
+# --- order history and the Location directory --------------------------------------
+
+
+class FakeOrderHistory:
+    """Answers patterns from a synthetic set of raw rows, capped like the real service."""
+
+    def __init__(self, raw_rows=None, cap: int = 400, fail: Exception | None = None):
+        self.raw_rows = list(raw_rows or [])
+        self.cap = cap
+        self.fail = fail
+        self.fail_times = 0
+        self.patterns: list[str] = []
+
+    async def orders_matching(self, pattern: str):
+        from alc.domain.directory import minimise_row
+
+        self.patterns.append(pattern)
+        if self.fail is not None and (
+            self.fail_times == 0 or len(self.patterns) <= self.fail_times
+        ):
+            raise self.fail
+        prefix = pattern.rstrip("%")
+        exact = not pattern.endswith("%")
+        hits = [
+            r
+            for r in self.raw_rows
+            if (r["AUFTRAG_NR"] == prefix if exact else r["AUFTRAG_NR"].startswith(prefix))
+        ]
+        return [minimise_row(r) for r in hits[: self.cap]]
+
+
+class FakeDirectory:
+    """Mirrors SqlLocationDirectory with plain substring scoring."""
+
+    def __init__(self) -> None:
+        from alc.domain.directory import ScanCursor
+
+        self.entries: dict[str, Any] = {}
+        self.cursor = ScanCursor()
+        self.cursor_saves = 0
+        self.last_success_at = None
+        self.last_error = None
+        self.searches: list[dict] = []
+
+    async def upsert(self, entries, seen_at):
+        from dataclasses import replace as _replace
+        from datetime import date as _date
+
+        for e in entries:
+            old = self.entries.get(e.service_point)
+            key = lambda x: (x.last_order_date or _date.min, x.last_order_number or "")  # noqa: E731
+            if old is None or key(e) >= key(old):
+                self.entries[e.service_point] = _replace(e, last_seen_at=seen_at)
+            else:
+                self.entries[e.service_point] = _replace(old, last_seen_at=seen_at)
+        return len(entries)
+
+    async def search(self, company=None, street=None, postcode=None, city=None, free_text=None):
+        from alc.domain.directory import ScoredEntry, rank_candidates
+
+        self.searches.append(
+            {"company": company, "street": street, "postcode": postcode, "city": city}
+        )
+
+        def sim(needle, *hay):
+            if needle is None:
+                return None
+            n = needle.lower()
+            return 1.0 if any(h and (n in h.lower() or h.lower() in n) for h in hay) else 0.0
+
+        scored = []
+        for e in self.entries.values():
+            s = ScoredEntry(
+                entry=e,
+                company=sim(
+                    company or free_text, e.customer_name, e.customer_name_2, e.location_name
+                ),
+                street=sim(street, e.location_street),
+                postcode=None if postcode is None else float(e.location_postcode == postcode),
+                city=sim(city, e.location_city),
+            )
+            if s.score > 0:
+                scored.append(s)
+        return rank_candidates(scored)
+
+    async def location_entries(self, customer_number, location_id):
+        return sorted(
+            (
+                e
+                for e in self.entries.values()
+                if e.customer_number == customer_number and e.location_id == location_id
+            ),
+            key=lambda e: e.service_point,
+        )
+
+    async def purge_unseen(self, older_than):
+        return 0
+
+    async def load_cursor(self):
+        return self.cursor
+
+    async def save_cursor(self, cursor, *, success_at=None, error=None, run_at=None):
+        self.cursor = cursor
+        self.cursor_saves += 1
+        if success_at is not None:
+            self.last_success_at = success_at
+        if error is not None:
+            self.last_error = error

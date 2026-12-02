@@ -36,6 +36,32 @@ class Settings(BaseSettings):
     # Inbound Mails older than this are deleted by the scheduler (checklist A3).
     retention_days: int = 90
 
+    # Order history ("Snowflake" component) and the Location directory (ADR-0005).
+    snowflake_api_url: str = ""
+    snowflake_api_key: SecretStr = SecretStr("")
+    directory_refresh_max_calls: int = 300
+    directory_refresh_delay_seconds: float = 0.5
+    directory_refresh_every_hours: float = 6.0
+    directory_refresh_retries: int = 2
+
+    # Zentek Connect, read-only lookups (ADR-0004).
+    zentek_connect_api_url: str = ""
+    zentek_connect_api_username: str = ""
+    zentek_connect_api_password: SecretStr = SecretStr("")
+
+    # Agent Replies through SendGrid, redirected to the allowlist (ADR-0004).
+    sendgrid_api_key: SecretStr = SecretStr("")
+    mail_from: str = ""
+    mail_allowlist: str = ""
+
+    # The Order Draft loop: processing attempts per Inbound Mail, and how old a New
+    # Order Request may be for the scheduler to still start its Conversation.
+    agent_max_attempts: int = 5
+    conversation_start_max_age_days: int = 7
+
+    # Developer tools in the UI (simulate a Sender reply). Off unless set.
+    dev_tools_enabled: bool = False
+
     session_secret: SecretStr = SecretStr("")
     session_cookie_secure: bool = False
     admin_username: str = ""
@@ -59,6 +85,10 @@ class Settings(BaseSettings):
     @property
     def openai_configured(self) -> bool:
         return bool(self.openai_api_key.get_secret_value())
+
+    @property
+    def order_history_configured(self) -> bool:
+        return bool(self.snowflake_api_url and self.snowflake_api_key.get_secret_value())
 
 
 @lru_cache(maxsize=1)
