@@ -1,20 +1,25 @@
-"""LLM adapter: assigns a Category to an Inbound Mail via the OpenAI API.
+"""LLM adapter (OpenAI API): assigns a Category to an Inbound Mail, and serves the Order
+Draft loop (extraction, Customer Resolution tie-break, reply classification).
 
-Only the subject and the plain-text body are sent (checklist A5); never the Sender's
-address or name.
+Only the subject and the plain-text body of a mail are sent (checklist A5); never the
+Sender's address or name.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
 from functools import lru_cache
 from importlib import resources
 from typing import Literal
 
 import openai
 from openai import AsyncOpenAI
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
+from alc.domain.directory import ORDER_NUMBER, Candidate
+from alc.domain.orders import BERLIN, Hints, parse_iso_date, resolve_german_date
 
 MAX_BODY_CHARS = 12_000
 # Worst-case time of one classify call is LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES);
@@ -129,3 +134,160 @@ class OpenAIClassifier:
             confidence=min(1.0, max(0.0, float(out.confidence))),
             reason=sanitize_reason(out.reason),
         )
+
+
+# --- the Order Draft loop's calls ----------------------------------------------------
+
+ActionName = Literal["stellen", "tauschen", "leeren", "holen", "Sack abholen"]
+ReplyIntent = Literal["confirm", "decline", "change", "unclear"]
+REQUEST_OPEN = "<<<REQUEST"
+REQUEST_CLOSE = "REQUEST>>>"
+MAX_FIELD = 200
+
+
+class _ExtractionOutput(BaseModel):
+    company: str | None
+    street: str | None
+    postcode: str | None
+    city: str | None
+    site_name: str | None
+    order_numbers: list[str]
+    action: ActionName | None
+    container: str | None
+    waste_type: str | None
+    quantity: int | None
+    requested_date_text: str | None
+    requested_date: str | None
+    notes: str | None
+
+
+class _IntentOutput(BaseModel):
+    intent: ReplyIntent
+
+
+@lru_cache(maxsize=8)
+def load_named_prompt(name: str) -> str:
+    return resources.files("alc.prompts").joinpath(f"{name}.md").read_text(encoding="utf-8")
+
+
+def _field(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = " ".join(str(value).split())[:MAX_FIELD]
+    return text or None
+
+
+def _defang_request(text: str) -> str:
+    return _defang(text).replace(REQUEST_OPEN, "<<< REQUEST").replace(REQUEST_CLOSE, "REQUEST >>>")
+
+
+class OpenAIAgentModel:
+    """Extraction, the Customer Resolution tie-break and reply classification.
+
+    What is sent: the mail's subject and body (as for classification), and for the
+    tie-break the extracted company and Location hints plus the candidates' Customer
+    names and Location addresses from the Location directory (checklist A5). Never the
+    Sender's address or name.
+    """
+
+    def __init__(self, *, client: AsyncOpenAI | None, model: str) -> None:
+        self._client = client
+        self._model = model
+
+    @classmethod
+    def from_settings(cls, settings) -> OpenAIAgentModel:
+        classifier = OpenAIClassifier.from_settings(settings)
+        return cls(client=classifier._client, model=settings.openai_model)
+
+    @property
+    def configured(self) -> bool:
+        return self._client is not None
+
+    async def _parse(self, system: str, user: str, response_format):
+        if self._client is None:
+            raise LLMUnavailable("not configured")
+        try:
+            completion = await self._client.chat.completions.parse(
+                model=self._model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                response_format=response_format,
+            )
+        except _PER_MAIL_ERRORS as exc:
+            raise LLMUnusableAnswer(type(exc).__name__) from None
+        except openai.OpenAIError as exc:
+            raise LLMUnavailable(type(exc).__name__) from None
+        message = completion.choices[0].message
+        if message.refusal:
+            raise LLMUnusableAnswer("refusal")
+        if message.parsed is None:
+            raise LLMUnusableAnswer("no structured output")
+        return message.parsed
+
+    async def extract(self, subject: str, body_text: str, received_at: datetime) -> Hints:
+        local = received_at.astimezone(BERLIN)
+        user = f"Received (Europe/Berlin): {local:%A, %Y-%m-%d %H:%M}\n\n" + render_mail(
+            subject, body_text
+        )
+        out: _ExtractionOutput = await self._parse(
+            load_named_prompt("extract"), user, _ExtractionOutput
+        )
+        requested = resolve_german_date(out.requested_date_text, received_at) or parse_iso_date(
+            out.requested_date
+        )
+        quantity = (
+            out.quantity if isinstance(out.quantity, int) and 0 < out.quantity < 100 else None
+        )
+        return Hints(
+            company=_field(out.company),
+            street=_field(out.street),
+            postcode=_field(out.postcode),
+            city=_field(out.city),
+            site_name=_field(out.site_name),
+            order_numbers=[
+                n for n in (_field(x) or "" for x in out.order_numbers) if ORDER_NUMBER.match(n)
+            ][:5],
+            action=out.action,
+            container=_field(out.container),
+            waste_type=_field(out.waste_type),
+            quantity=quantity,
+            requested_date=requested.isoformat() if requested else None,
+            notes=sanitize_reason(out.notes) if out.notes else None,
+        )
+
+    async def choose_candidate(self, hints: Hints, candidates: Sequence[Candidate]) -> int | None:
+        """Index of the chosen candidate, or None for "unclear". Only listed ids count."""
+        if not candidates:
+            return None
+        ids = [f"C{i + 1}" for i in range(len(candidates))]
+        request = "\n".join(
+            f"{label}: {value}"
+            for label, value in (
+                ("Company", hints.company),
+                ("Site name", hints.site_name),
+                ("Street", hints.street),
+                ("Postcode", hints.postcode),
+                ("City", hints.city),
+            )
+            if value
+        )
+        listing = "\n".join(
+            f"{cid}: {c.customer_name or ''}"
+            + (f" / {c.customer_name_2}" if c.customer_name_2 else "")
+            + f" | Location: {c.location_name or ''}, {c.address}"
+            for cid, c in zip(ids, candidates, strict=True)
+        )
+        user = (
+            f"{REQUEST_OPEN}\n{_defang_request(request)}\n{REQUEST_CLOSE}\n\nCandidates:\n{listing}"
+        )
+        choice_model = create_model("_Choice", choice=(Literal[tuple([*ids, "unclear"])], ...))
+        out = await self._parse(load_named_prompt("resolve"), user, choice_model)
+        return ids.index(out.choice) if out.choice in ids else None
+
+    async def classify_reply(self, subject: str, body_text: str) -> str:
+        out: _IntentOutput = await self._parse(
+            load_named_prompt("reply"), render_mail(subject, body_text), _IntentOutput
+        )
+        return out.intent

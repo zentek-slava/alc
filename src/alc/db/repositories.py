@@ -41,6 +41,10 @@ def _to_domain(row: InboundMailRow) -> InboundMail:
         classified_at=row.classified_at,
         created_at=row.created_at,
         classify_attempts=row.classify_attempts,
+        conversation_id=row.conversation_id,
+        agent_attempts=row.agent_attempts,
+        agent_handled_at=row.agent_handled_at,
+        simulated=row.simulated,
     )
 
 
@@ -106,6 +110,8 @@ class SqlMailStore:
     def _claimable(max_attempts: int, stale_after: timedelta):
         return (
             InboundMailRow.category.is_(None),
+            # A reply attached to a Conversation is not categorised (alc.agent).
+            InboundMailRow.conversation_id.is_(None),
             InboundMailRow.classify_attempts < max_attempts,
             or_(
                 InboundMailRow.claimed_at.is_(None),
@@ -163,6 +169,7 @@ class SqlMailStore:
                     .select_from(InboundMailRow)
                     .where(
                         InboundMailRow.category.is_(None),
+                        InboundMailRow.conversation_id.is_(None),
                         InboundMailRow.classify_attempts >= max_attempts,
                     )
                 )

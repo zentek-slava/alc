@@ -1,0 +1,155 @@
+"""Agent Reply texts: polite, concise business German ("Sie"), plain text, signed by the
+service team, with the Conversation's thread token in the subject. Pure: no I/O.
+
+The texts are fixed templates. Nothing from a mail is copied into them; the summary
+shows only values from the Location directory and the Order Draft's own fields.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+
+SIGNATURE = "Ihr Zentek Service-Team"
+GREETING = "Guten Tag,"
+CLOSING = f"Mit freundlichen Grüßen\n{SIGNATURE}"
+# The first line of every Agent Reply while replies are redirected (ADR-0004).
+BANNER_PREFIX = "[TEST MODE — this reply was redirected."
+
+ACTION_LABELS = {
+    "stellen": "Behälter stellen",
+    "tauschen": "Behälter tauschen",
+    "leeren": "Behälter leeren",
+    "holen": "Behälter abholen",
+    "Sack abholen": "Sack abholen",
+}
+_WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
+
+
+def banner(intended_recipient: str) -> str:
+    return f"{BANNER_PREFIX} Intended recipient: {intended_recipient}]"
+
+
+@dataclass(frozen=True, slots=True)
+class ReplyDraft:
+    kind: str
+    subject: str
+    body: str
+
+
+def german_date(value: date) -> str:
+    return f"{_WEEKDAYS[value.weekday()]}, {value:%d.%m.%Y}"
+
+
+def _subject(token: str, text: str) -> str:
+    return f"[{token}] {text}"
+
+
+def _body(*paragraphs: str) -> str:
+    return "\n\n".join([GREETING, *paragraphs, CLOSING]) + "\n"
+
+
+def clarification_reply(token: str) -> ReplyDraft:
+    return ReplyDraft(
+        "clarification",
+        _subject(token, "Rückfrage zu Ihrer Anfrage"),
+        _body(
+            "vielen Dank für Ihre Nachricht. Damit wir Ihre Anfrage dem richtigen Standort "
+            "zuordnen können, benötigen wir noch eine Angabe von Ihnen. Bitte nennen Sie uns "
+            "eines der folgenden Merkmale:",
+            "- die Nummer oder das Datum eines früheren Auftrags,\n"
+            "- die Adresse des Standorts (Straße, Postleitzahl und Ort) oder\n"
+            "- weitere eindeutige Angaben, zum Beispiel den Firmennamen und die "
+            "Bezeichnung des Standorts.",
+            "Antworten Sie dazu bitte einfach auf diese E-Mail.",
+        ),
+    )
+
+
+_MISSING_TEXT = {
+    "service_point": "um welchen Behälter und welche Abfallart es sich handelt",
+    "action": ("welche Leistung Sie wünschen (Behälter stellen, tauschen, leeren oder abholen)"),
+    "requested_date": "zu welchem Datum die Leistung erfolgen soll",
+}
+
+
+def _service_point_line(e) -> str:
+    parts = [p for p in (e.container, e.waste_type) if p]
+    return "- " + (", ".join(parts) if parts else "Behälter")
+
+
+def details_reply(token: str, missing: Sequence[str], service_points: Sequence) -> ReplyDraft:
+    asks = "\n".join(f"- {_MISSING_TEXT[m]}" for m in missing if m in _MISSING_TEXT)
+    paragraphs = [
+        "vielen Dank für Ihre Nachricht. Für Ihren Auftrag benötigen wir noch folgende Angaben:",
+        asks,
+    ]
+    if "service_point" in missing and service_points:
+        lines = "\n".join(dict.fromkeys(_service_point_line(e) for e in service_points[:10]))
+        paragraphs.append(f"An Ihrem Standort sind uns diese Behälter bekannt:\n{lines}")
+    paragraphs.append("Antworten Sie dazu bitte einfach auf diese E-Mail.")
+    return ReplyDraft("details", _subject(token, "Rückfrage zu Ihrem Auftrag"), _body(*paragraphs))
+
+
+def confirmation_request_reply(
+    token: str,
+    *,
+    location: str,
+    container: str | None,
+    waste_type: str | None,
+    action: str,
+    quantity: int | None,
+    requested_date: date,
+) -> ReplyDraft:
+    summary = "\n".join(
+        [
+            f"Standort: {location}",
+            f"Behälter: {container or 'keine Angabe'}",
+            f"Abfallart: {waste_type or 'keine Angabe'}",
+            f"Leistung: {ACTION_LABELS.get(action, action)}",
+            f"Menge: {quantity or 1}",
+            f"Datum: {german_date(requested_date)}",
+        ]
+    )
+    return ReplyDraft(
+        "confirmation_request",
+        _subject(token, "Bitte bestätigen Sie Ihren Auftrag"),
+        _body(
+            "vielen Dank für Ihre Nachricht. Wir haben Ihren Auftrag wie folgt aufgenommen:",
+            summary,
+            "Bitte bestätigen Sie uns den Auftrag mit einer kurzen Antwort auf diese E-Mail, "
+            "zum Beispiel „Ja, bitte so ausführen“. Wenn etwas nicht stimmt, nennen Sie uns "
+            "bitte die gewünschte Änderung.",
+        ),
+    )
+
+
+def confirmed_reply(token: str) -> ReplyDraft:
+    return ReplyDraft(
+        "confirmed",
+        _subject(token, "Ihr Auftrag ist bestätigt"),
+        _body("vielen Dank für Ihre Bestätigung. Wir haben Ihren Auftrag aufgenommen."),
+    )
+
+
+def declined_reply(token: str) -> ReplyDraft:
+    return ReplyDraft(
+        "declined",
+        _subject(token, "Ihr Auftrag wurde nicht erteilt"),
+        _body(
+            "vielen Dank für Ihre Rückmeldung. Wir haben den Auftrag wie gewünscht nicht "
+            "erteilt. Bei Bedarf können Sie uns jederzeit eine neue Anfrage senden."
+        ),
+    )
+
+
+def handed_over_reply(token: str) -> ReplyDraft:
+    return ReplyDraft(
+        "handed_over",
+        _subject(token, "Ihre Anfrage wird persönlich bearbeitet"),
+        _body(
+            "vielen Dank für Ihre Angaben. Eine Kollegin oder ein Kollege aus unserem "
+            "Service-Team kümmert sich persönlich um Ihre Anfrage und meldet sich bei Ihnen."
+        ),
+    )

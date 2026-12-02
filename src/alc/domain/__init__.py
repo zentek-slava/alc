@@ -73,6 +73,10 @@ class InboundMail:
     classified_at: datetime | None
     created_at: datetime
     classify_attempts: int = 0  # LLM calls spent on this mail (bounded, see alc.worker)
+    conversation_id: uuid.UUID | None = None  # set once the mail belongs to a Conversation
+    agent_attempts: int = 0  # Order Draft loop attempts (bounded, see alc.agent)
+    agent_handled_at: datetime | None = None
+    simulated: bool = False  # created by the "Simulate Sender reply" dev tool
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
