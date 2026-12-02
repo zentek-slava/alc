@@ -22,7 +22,9 @@ from alc.domain.directory import (
 )
 
 UPSERT_CHUNK = 500
-SEARCH_ROWS = 200
+# Locations (not rows) a search takes from PostgreSQL before they are scored and ranked
+# here; every matching service point of each comes along.
+SEARCH_LOCATIONS = 40
 SCAN_STATE_ID = 1
 _ENTRY_FIELDS = [f.name for f in fields(DirectoryEntry)]
 
@@ -97,7 +99,7 @@ class SqlLocationDirectory:
             "postcode": _clean(postcode),
             "city": _clean(city),
             "free": _clean(free_text),
-            "limit": SEARCH_ROWS,
+            "limit": SEARCH_LOCATIONS,
         }
         if not any(params[k] for k in ("company", "street", "postcode", "city", "free")):
             return []
@@ -121,7 +123,9 @@ class SqlLocationDirectory:
                 CASE WHEN q.postcode IS NULL THEN NULL
                   WHEN d.location_postcode = q.postcode THEN 1.0 ELSE 0.0 END AS s_postcode,
                 CASE WHEN q.city IS NULL THEN NULL
-                  ELSE similarity(q.city, coalesce(d.location_city, '')) END AS s_city
+                  ELSE similarity(q.city, coalesce(d.location_city, '')) END AS s_city,
+                coalesce(d.customer_number, '') AS k_customer,
+                coalesce(d.location_id, '') AS k_location
               FROM directory_entry d CROSS JOIN q
               WHERE q.company <% d.customer_name
                  OR q.company <% d.customer_name_2
@@ -130,11 +134,18 @@ class SqlLocationDirectory:
                  OR q.street <% d.location_street
                  OR d.location_postcode = q.postcode
                  OR q.city % d.location_city
+            ), locations AS (
+              -- grouped into Locations before the limit: a Location with many service
+              -- points must not crowd out another one
+              SELECT k_customer, k_location,
+                max(0.5 * coalesce(s_company, 0) + 0.25 * coalesce(s_street, 0)
+                    + 0.15 * coalesce(s_postcode, 0) + 0.1 * coalesce(s_city, 0)) AS best
+              FROM scored GROUP BY k_customer, k_location
+              ORDER BY best DESC, k_customer, k_location
+              LIMIT :limit
             )
-            SELECT * FROM scored
-            ORDER BY 0.5 * coalesce(s_company, 0) + 0.25 * coalesce(s_street, 0)
-                   + 0.15 * coalesce(s_postcode, 0) + 0.1 * coalesce(s_city, 0) DESC
-            LIMIT :limit
+            SELECT scored.* FROM scored
+            JOIN locations USING (k_customer, k_location)
             """
         )
         async with self._sessions() as s:

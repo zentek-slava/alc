@@ -205,3 +205,24 @@ async def test_cursor_and_stats_round_trip(sessions):
     await directory.upsert(entries(), SEEN)
     stats = await directory.stats()
     assert stats.entries == 1 and stats.last_success_at == SEEN
+
+
+async def test_a_location_with_many_service_points_does_not_hide_a_second_one(sessions):
+    """Rows are grouped into Locations before the search's limit, so one Location with
+    more service points than the limit cannot crowd out another matching Location."""
+    async with sessions.begin() as s:
+        await s.execute(text("DELETE FROM directory_entry"))
+    directory = SqlLocationDirectory(sessions)
+    rows = [
+        place(f"93{i:04d}", "3000001", 931, "Kranich Bau GmbH", "Feldweg 2", "30001", "Hochdorf")
+        for i in range(250)
+    ]
+    rows.append(
+        place("939999", "3000002", 932, "Kranich Bau GmbH", "Seeweg 8", "30002", "Tiefdorf")
+    )
+    await directory.upsert(entries_from_rows([minimise_row(r) for r in rows]), SEEN)
+
+    candidates = await directory.search(company="Kranich Bau", street="Feldweg 2")
+    assert {c.customer_number for c in candidates} == {"3000001", "3000002"}
+    first = next(c for c in candidates if c.customer_number == "3000001")
+    assert len(first.service_points) == 250
