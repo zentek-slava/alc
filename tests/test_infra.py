@@ -99,6 +99,7 @@ EXPECTED_SECRETS = {
         "GRAPH_TENANT_ID": True,
         "GRAPH_CLIENT_ID": True,
         "GRAPH_CLIENT_SECRET": True,
+        "MAIL_FROM": True,
     },
     "worker": {
         "POSTGRES_PASSWORD": False,
@@ -107,8 +108,21 @@ EXPECTED_SECRETS = {
         "OPENAI_PROJECT": True,
         "OPENAI_MODEL": True,
         "OPENAI_BASE_URL": True,
+        "SENDGRID_API_KEY": True,
+        "MAIL_FROM": True,
+        "MAIL_ALLOWLIST": True,
+        "GRAPH_MAILBOX": True,
+        "SNOWFLAKE_API_URL": True,
+        "SNOWFLAKE_API_KEY": True,
+        "ZENTEK_CONNECT_API_URL": True,
+        "ZENTEK_CONNECT_API_USERNAME": True,
+        "ZENTEK_CONNECT_API_PASSWORD": True,
     },
-    "scheduler": {"POSTGRES_PASSWORD": False},
+    "scheduler": {
+        "POSTGRES_PASSWORD": False,
+        "SNOWFLAKE_API_URL": True,
+        "SNOWFLAKE_API_KEY": True,
+    },
     "migrate": {"POSTGRES_PASSWORD": False, "ADMIN_USERNAME": False, "ADMIN_PASSWORD": False},
 }
 
@@ -183,13 +197,13 @@ def _allows_port(rule: dict, port: int) -> bool:
 
 
 @needs_helm
-@pytest.mark.parametrize("component", ["web", "scheduler", "migrate"])
-def test_only_poller_and_worker_reach_external_https(manifests, component):
+@pytest.mark.parametrize("component", ["web", "migrate"])
+def test_only_poller_worker_and_scheduler_reach_external_https(manifests, component):
     assert not [r for r in _egress(manifests, component) if _allows_port(r, 443)]
 
 
 @needs_helm
-@pytest.mark.parametrize("component", ["poller", "worker"])
+@pytest.mark.parametrize("component", ["poller", "worker", "scheduler"])
 def test_external_https_excludes_the_cluster_networks(manifests, component):
     values = _values()["networkPolicy"]
     (rule,) = [r for r in _egress(manifests, component) if _allows_port(r, 443)]
@@ -243,3 +257,28 @@ def test_web_code_only_reads_named_deployments():
     source = (ROOT / "src/alc/status/k8s.py").read_text()
     assert re.findall(r"client\.(\w+)\(", source) == ["get"]
     assert '/deployments/{deployment}"' in source
+
+
+@needs_helm
+def test_local_values_switch_dev_tools_on_and_name_the_new_settings(manifests):
+    env = {e["name"]: e.get("value") for e in _container(manifests, "web")["env"]}
+    assert env["DEV_TOOLS_ENABLED"] == "true"
+    scheduler = {e["name"]: e.get("value") for e in _container(manifests, "scheduler")["env"]}
+    assert scheduler["DIRECTORY_REFRESH_MAX_CALLS"] == "300"
+
+
+def test_secret_key_names_are_required_by_terraform_and_listed_in_the_example():
+    example = (ROOT / "infra" / "local.env.example").read_text()
+    terraform = (ROOT / "infra" / "terraform" / "platform" / "secrets.tf").read_text()
+    for key in (
+        "SNOWFLAKE_API_URL",
+        "SNOWFLAKE_API_KEY",
+        "ZENTEK_CONNECT_API_URL",
+        "ZENTEK_CONNECT_API_USERNAME",
+        "ZENTEK_CONNECT_API_PASSWORD",
+        "SENDGRID_API_KEY",
+        "MAIL_FROM",
+        "MAIL_ALLOWLIST",
+    ):
+        assert re.search(rf"^{key}=$", example, re.M), key
+        assert f'"{key}"' in terraform, key

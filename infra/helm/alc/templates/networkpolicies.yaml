@@ -63,8 +63,10 @@ spec:
       ports:
         - { protocol: TCP, port: {{ .Values.nats.clientPort }} }
 ---
-# Only the poller (Microsoft Graph) and the worker (OpenAI) call external APIs, and
-# only over TLS on 443 to addresses outside the cluster's pod and service networks.
+# Only the poller (Microsoft Graph), the worker (OpenAI, SendGrid, order history,
+# Zentek Connect) and the scheduler (order history for the Location directory) call
+# external APIs, and only over TLS on 443 to addresses outside the cluster's pod and
+# service networks.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -76,7 +78,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        values: ["poller", "worker"]
+        values: ["poller", "worker", "scheduler"]
   policyTypes: ["Egress"]
   egress:
     - to:

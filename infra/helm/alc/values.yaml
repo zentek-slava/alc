@@ -31,13 +31,31 @@ secretKeys:
     - { name: GRAPH_TENANT_ID, optional: true }
     - { name: GRAPH_CLIENT_ID, optional: true }
     - { name: GRAPH_CLIENT_SECRET, optional: true }
+    # Loop prevention: mail from this address (ALC's own Agent Replies) is ignored.
+    - { name: MAIL_FROM, optional: true }
   worker:
     - { name: OPENAI_API_KEY, optional: true }
     - { name: OPENAI_ORG, optional: true }
     - { name: OPENAI_PROJECT, optional: true }
     - { name: OPENAI_MODEL, optional: true }
     - { name: OPENAI_BASE_URL, optional: true }
-  scheduler: []
+    # Agent Replies (SendGrid; the allowlist guard lives in the adapter). GRAPH_MAILBOX
+    # is the Reply-To, so Sender replies come back to the shared mailbox.
+    - { name: SENDGRID_API_KEY, optional: true }
+    - { name: MAIL_FROM, optional: true }
+    - { name: MAIL_ALLOWLIST, optional: true }
+    - { name: GRAPH_MAILBOX, optional: true }
+    # Order history lookups of cited orders (read-only).
+    - { name: SNOWFLAKE_API_URL, optional: true }
+    - { name: SNOWFLAKE_API_KEY, optional: true }
+    # Zentek Connect order lookups (GET only).
+    - { name: ZENTEK_CONNECT_API_URL, optional: true }
+    - { name: ZENTEK_CONNECT_API_USERNAME, optional: true }
+    - { name: ZENTEK_CONNECT_API_PASSWORD, optional: true }
+  scheduler:
+    # The Location directory refresh (read-only order history).
+    - { name: SNOWFLAKE_API_URL, optional: true }
+    - { name: SNOWFLAKE_API_KEY, optional: true }
   migrate:
     - { name: ADMIN_USERNAME }
     - { name: ADMIN_PASSWORD }
@@ -58,6 +76,19 @@ config:
   classifyMaxAttempts: 5
   # Inbound Mails received longer ago are deleted daily by the scheduler (checklist A3).
   retentionDays: 90
+  # Order Draft loop attempts per Inbound Mail before the Order Draft is Handed to Human.
+  agentMaxAttempts: 5
+  # New Order Requests received within this many days get a Conversation (scheduler sweep).
+  conversationStartMaxAgeDays: 7
+  # Location directory refresh (ADR-0005): order-history calls per run, pause between
+  # calls, retries per call and hours between runs.
+  directoryRefreshMaxCalls: 300
+  directoryRefreshDelaySeconds: 0.5
+  directoryRefreshRetries: 2
+  directoryRefreshEveryHours: 6
+  # The "Simulate Sender reply" dev tool on the Conversation page. These are the local
+  # cluster's values; the application default is off.
+  devToolsEnabled: true
 
 # Exec liveness probe of poller, worker and scheduler: the main loop touches
 # livenessFile every turn; a file older than maxAgeSeconds restarts the container.
@@ -129,7 +160,8 @@ postgres:
 
 networkPolicy:
   enabled: true
-  # Cluster networks, excluded from the poller's and worker's external HTTPS egress.
+  # Cluster networks, excluded from the poller's, worker's and scheduler's external
+  # HTTPS egress.
   # k3s defaults (k3d does not change them): --cluster-cidr and --service-cidr.
   podCIDR: 10.42.0.0/16
   serviceCIDR: 10.43.0.0/16

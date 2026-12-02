@@ -88,6 +88,20 @@ capabilities:
   value: {{ .Values.config.classifyMaxAttempts | quote }}
 - name: RETENTION_DAYS
   value: {{ .Values.config.retentionDays | quote }}
+- name: AGENT_MAX_ATTEMPTS
+  value: {{ .Values.config.agentMaxAttempts | quote }}
+- name: CONVERSATION_START_MAX_AGE_DAYS
+  value: {{ .Values.config.conversationStartMaxAgeDays | quote }}
+- name: DIRECTORY_REFRESH_MAX_CALLS
+  value: {{ .Values.config.directoryRefreshMaxCalls | quote }}
+- name: DIRECTORY_REFRESH_DELAY_SECONDS
+  value: {{ .Values.config.directoryRefreshDelaySeconds | quote }}
+- name: DIRECTORY_REFRESH_RETRIES
+  value: {{ .Values.config.directoryRefreshRetries | quote }}
+- name: DIRECTORY_REFRESH_EVERY_HOURS
+  value: {{ .Values.config.directoryRefreshEveryHours | quote }}
+- name: DEV_TOOLS_ENABLED
+  value: {{ .Values.config.devToolsEnabled | quote }}
 - name: LIVENESS_FILE
   value: {{ .Values.liveness.file | quote }}
 - name: HOME

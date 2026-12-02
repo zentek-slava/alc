@@ -22,6 +22,10 @@ _Avoid_: Entsorger, supplier, provider
 A Customer's place of service where containers stand and are collected.
 _Avoid_: Site, Standort, Leistungsort, address
 
+**Service point**:
+One container position at a Location, with its container and waste type; an order is placed for a service point.
+_Avoid_: Container, position, slot
+
 ### Mail
 
 **Inbound Mail**:
@@ -43,6 +47,10 @@ _Avoid_: Response, answer, notification
 **Conversation**:
 The thread of Inbound Mails and Agent Replies around one Order Draft.
 _Avoid_: Thread, case, ticket
+
+**Thread token**:
+The reference in every Agent Reply's subject (for example `[ALC-7F3K9Q]`) that attaches the Sender's reply to its Conversation. A reference, not a secret: an unknown token makes a mail an ordinary new Inbound Mail.
+_Avoid_: Ticket number, case id
 
 ### Orders
 
