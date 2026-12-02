@@ -347,3 +347,65 @@ async def test_openai_embedder_asks_for_the_pinned_width_with_the_configured_mod
     assert seen[0]["model"] == "text-embedding-3-small"
     assert seen[0]["dimensions"] == 1536
     assert seen[0]["input"] == ["Titel\n\nText", "Anfrage"]
+
+
+# --- an embedding model the API project may not use (403) ------------------------------
+
+TITLE_ONLY = "Knowledge search by title only — embedding model not available for this API project"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+async def test_a_forbidden_embedding_model_is_not_called_again_for_an_hour():
+    b = knowledge_entry("B")
+    store, status, clock = FakeStore(titles=[b]), FakeStatusStore(), Clock()
+    embedder = FakeEmbedder(fail=LLMUnavailable("PermissionDeniedError"))
+    kb = KnowledgeBase(store=store, embedder=embedder, status=status, clock=clock)
+    assert await kb.retrieve("text", AppliesTo.EXTRACTION) == [b]
+    assert len(embedder.calls) == 1
+    report = status.last("openai")
+    assert report["instance"] == "embeddings" and report["state"] == "online"
+    assert report["detail"] == TITLE_ONLY
+
+    for _ in range(3):
+        assert await kb.retrieve("text", AppliesTo.EXTRACTION) == [b]
+    assert len(embedder.calls) == 1  # no call while unavailable
+    assert await kb.embed_pending() == 0 and len(embedder.calls) == 1
+
+    clock.t += 3601
+    await kb.retrieve("text", AppliesTo.EXTRACTION)
+    assert len(embedder.calls) == 2
+
+
+async def test_retrieval_stays_within_its_time_budget_with_a_slow_embedder():
+    import asyncio
+    import time
+
+    b = knowledge_entry("B")
+
+    class Slow(FakeEmbedder):
+        async def embed(self, texts):
+            await asyncio.sleep(5)
+            return [self.vector(t) for t in texts]
+
+    kb = KnowledgeBase(store=FakeStore(titles=[b]), embedder=Slow(), status=FakeStatusStore())
+    started = time.monotonic()
+    assert await kb.retrieve("text", AppliesTo.EXTRACTION) == [b]
+    assert time.monotonic() - started <= 2.0
+
+
+def test_title_only_search_is_a_note_on_openai_not_a_degraded_state():
+    from alc.status.derive import derive
+    from tests.test_status import by_key, inputs, row
+
+    ok = row("openai", detail="Last call succeeded", instance="-")
+    note = row("openai", detail=TITLE_ONLY, instance="embeddings", state="online", age_s=0)
+    view = by_key(derive(inputs([ok, note])))["openai"]
+    assert view.state == "online" and view.label == "Last call succeeded"
+    assert TITLE_ONLY in view.notes

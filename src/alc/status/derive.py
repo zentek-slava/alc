@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from alc.queue import QueueDepth
@@ -324,6 +324,41 @@ def _last_call(
     )
 
 
+# Status rows of OpenAI that are not a model call of their own: knowledge retrieval and
+# embedding (alc.knowledge). They add a note; only a degraded one also changes the state.
+EMBEDDINGS_INSTANCE = "embeddings"
+EMBEDDINGS_FRESH = timedelta(minutes=15)
+
+
+def _openai(inp: StatusInputs) -> ComponentView:
+    calls = [
+        r for r in inp.rows if not (r.component == c.OPENAI and r.instance == EMBEDDINGS_INSTANCE)
+    ]
+    view = _last_call(
+        c.OPENAI,
+        replace(inp, rows=calls),
+        None,
+        _unclassifiable(inp.unclassifiable),
+    )
+    if inp.now is None:
+        return view
+    knowledge = [
+        r
+        for r in inp.rows
+        if r.component == c.OPENAI
+        and r.instance == EMBEDDINGS_INSTANCE
+        and inp.now - r.updated_at <= EMBEDDINGS_FRESH
+    ]
+    if not knowledge:
+        return view
+    latest = max(knowledge, key=lambda r: r.updated_at)
+    notes = (*view.notes, latest.detail)
+    state = view.state
+    if latest.state == "degraded" and state in ("online", "unknown"):
+        state = "degraded"
+    return replace(view, state=state, notes=notes)
+
+
 def _unclassifiable(n: int | None) -> tuple[str, ...]:
     if not n:
         return ()
@@ -390,7 +425,7 @@ def derive(inp: StatusInputs) -> list[ComponentView]:
     views[c.GRAPH] = _last_call(c.GRAPH, inp, graph_stale)
     # A mail that used up its attempts is counted here, without changing OpenAI's state:
     # one refused mail says nothing about the provider.
-    views[c.OPENAI] = _last_call(c.OPENAI, inp, None, _unclassifiable(inp.unclassifiable))
+    views[c.OPENAI] = _openai(inp)
     views[c.SNOWFLAKE] = _snowflake(inp)
     views[c.SENDGRID] = _last_call(c.SENDGRID, inp, None)
     views[c.MYNATURE] = _stubbed(c.MYNATURE, inp)
