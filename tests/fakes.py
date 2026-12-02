@@ -619,3 +619,124 @@ class FakeAgentModel:
         if self.fail:
             raise self.fail
         return self.intents.pop(0) if self.intents else "unclear"
+
+
+def _fake_web_reads():
+    """The web's read methods of FakeConversationStore (mirrors SqlConversationStore)."""
+    from alc.db.conversations import ConversationView, InboxRow, SentReplyRow
+    from alc.domain.orders import (
+        FINAL_STATES,
+        NEEDS_A_PERSON,
+        DraftState,
+        OutboundMode,
+        OutboundRequest,
+        OutboundTarget,
+    )
+
+    def _outbound(self, o):
+        draft_id = o["draft_id"]
+        cid = next(k for k, d in self.drafts.items() if d.id == draft_id)
+        return OutboundRequest(
+            id=o.setdefault("id", uuid.uuid4()),
+            order_draft_id=draft_id,
+            conversation_id=cid,
+            thread_token=self.conversations[cid].thread_token,
+            target=OutboundTarget(o["target"]),
+            mode=OutboundMode(o["mode"]),
+            payload=o["payload"],
+            created_at=o.setdefault("created_at", datetime.now(UTC)),
+        )
+
+    async def inbox(self, view="all", limit=200):
+        rows = []
+        for m in sorted(self.mails.rows.values(), key=lambda m: m.received_at, reverse=True):
+            draft = self.drafts.get(m.conversation_id) if m.conversation_id else None
+            state = draft.state if draft else None
+            if view == "needs-person" and state not in NEEDS_A_PERSON:
+                continue
+            if view == "waiting" and (
+                draft is None
+                or draft.awaiting_since is None
+                or state in (*FINAL_STATES, DraftState.STALLED)
+            ):
+                continue
+            if view == "confirmed" and state != DraftState.CONFIRMED:
+                continue
+            token = self.conversations[m.conversation_id].thread_token if draft else None
+            rows.append(InboxRow(m, state, token))
+        return rows[:limit]
+
+    async def view(self, conversation_id):
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None:
+            return None
+        draft = self.drafts[conversation_id]
+        return ConversationView(
+            conversation=conversation,
+            draft=draft,
+            mails=sorted(
+                (m for m in self.mails.rows.values() if m.conversation_id == conversation_id),
+                key=lambda m: m.received_at,
+            ),
+            replies=[r for r in self.replies if r.conversation_id == conversation_id],
+            outbound=[_outbound(self, o) for o in self.outbound if o["draft_id"] == draft.id],
+        )
+
+    async def outbound_requests(self, target=None, limit=200):
+        out = [_outbound(self, o) for o in self.outbound]
+        if target is not None:
+            out = [o for o in out if o.target == target]
+        return list(reversed(out))[:limit]
+
+    async def agent_replies(self, limit=200):
+        return [
+            SentReplyRow(r, self.conversations[r.conversation_id].thread_token)
+            for r in reversed(self.replies)
+        ][:limit]
+
+    async def outbound_counts(self):
+        counts: dict[str, int] = {}
+        for o in self.outbound:
+            counts[o["target"].value] = counts.get(o["target"].value, 0) + 1
+        return counts
+
+    async def add_simulated_reply(self, conversation_id, body_text, actor):
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None:
+            return None
+        sender = await self.sender_address(conversation_id)
+        mail_id = uuid.uuid4()
+        self.mails.rows[mail_id] = InboundMail(
+            id=mail_id,
+            graph_id=f"simulated-{mail_id}",
+            internet_message_id=f"<simulated-{mail_id}@alc.invalid>",
+            graph_conversation_id=None,
+            sender_address=sender,
+            sender_name=None,
+            subject=f"Re: [{conversation.thread_token}] Simulated Sender reply",
+            body_text=body_text,
+            received_at=datetime.now(UTC),
+            category=None,
+            category_confidence=None,
+            category_reason=None,
+            classified_at=None,
+            created_at=datetime.now(UTC),
+            conversation_id=conversation_id,
+            simulated=True,
+        )
+        self.mails.claimed_at[mail_id] = None
+        self.audit.append(
+            {
+                "actor": actor,
+                "action": "simulated_sender_reply",
+                "subject_id": str(conversation_id),
+                "detail": {"inbound_mail_id": str(mail_id), "simulated": True},
+            }
+        )
+        return mail_id
+
+    for f in (inbox, view, outbound_requests, agent_replies, outbound_counts, add_simulated_reply):
+        setattr(FakeConversationStore, f.__name__, f)
+
+
+_fake_web_reads()

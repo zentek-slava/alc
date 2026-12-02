@@ -232,6 +232,47 @@ a { color: var(--zt-blue-700); }
   font: var(--text-sm) / var(--line-height) var(--font-body);
 }
 
+/* ---- Filter row ---------------------------------------------------------- */
+
+.filters__list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.filters__link {
+  display: inline-flex; align-items: center; min-height: var(--target-min); padding: 0 var(--space-4);
+  border-radius: var(--radius-pill); border: 1px solid var(--line-soft); background: var(--zt-white);
+  color: var(--zt-ink-900); text-decoration: none; font-weight: 500;
+  transition: background var(--duration) var(--ease);
+}
+.filters__link:hover { background: var(--tint-hover); }
+.filters__link[aria-current="true"] { background: var(--tint-green); color: var(--zt-green-800); border-color: transparent; }
+
+/* ---- Conversation ---------------------------------------------------------- */
+
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--space-5); align-items: start; }
+.stack { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.stack__item { display: grid; gap: var(--space-2); min-width: 0; }
+.stack__title { margin: 0; font-weight: 500; }
+.stack .payload { padding: var(--space-3); border-radius: var(--radius-md); background: var(--zt-white); border: 1px solid var(--line-soft); overflow-x: auto; max-width: 100%; }
+.form { display: grid; gap: var(--space-4); }
+.field__input--area { padding: var(--space-2) var(--space-3); resize: vertical; line-height: var(--line-height); }
+
+.timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.timeline__item { display: flex; }
+.timeline__item--out { justify-content: flex-end; }
+.timeline__card {
+  width: min(100%, var(--timeline-width)); display: grid; gap: var(--space-2); padding: var(--space-4);
+  border-radius: var(--radius-md); border: 1px solid var(--line-soft); background: var(--timeline-in-bg); min-width: 0;
+}
+.timeline__item--out .timeline__card { background: var(--timeline-out-bg); }
+.timeline__head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.timeline__kind { font-weight: 500; color: var(--zt-blue-700); }
+.timeline__time { margin-left: auto; font-size: var(--text-xs); color: var(--zt-ink-600); }
+.timeline__meta, .timeline__subject { margin: 0; overflow-wrap: anywhere; }
+.timeline__meta { font-size: var(--text-xs); color: var(--zt-ink-600); }
+.timeline__subject { font-weight: 500; }
+.timeline__recipients { display: grid; grid-template-columns: max-content 1fr; gap: 0 var(--space-3); margin: 0; font-size: var(--text-xs); }
+.timeline__recipients dt { color: var(--zt-ink-600); }
+.timeline__recipients dd { margin: 0; overflow-wrap: anywhere; }
+.timeline__body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-sm) / var(--line-height) var(--font-body); }
+
 /* ---- Architecture: system graph ------------------------------------------ */
 
 .diagram { display: grid; gap: var(--space-5); }
@@ -259,6 +300,7 @@ a { color: var(--zt-blue-700); }
 .gedge { fill: none; stroke: var(--graph-edge); stroke-width: var(--graph-edge-width); stroke-linecap: round; }
 .gedge--off, .gedge--later { stroke-dasharray: var(--graph-dash); }
 .gedge--later { stroke: var(--graph-edge-later); }
+.gedge--stubbed { stroke: var(--graph-edge-stubbed); stroke-dasharray: var(--graph-dash); }
 .garrow { fill: var(--graph-arrow); }
 .gdot { r: var(--graph-dot-r); }
 .gdot--mail { fill: var(--graph-dot-mail); }
@@ -306,6 +348,7 @@ a { color: var(--zt-blue-700); }
   font-size: var(--text-xs); line-height: 1.3; text-align: center; color: var(--zt-blue-700);
 }
 .glabel--later .glabel__text { color: var(--zt-ink-600); border-style: dashed; }
+.glabel--stubbed .glabel__text { border-style: dashed; border-color: var(--zt-amber-500); }
 .glabel__route {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
@@ -384,6 +427,7 @@ a { color: var(--zt-blue-700); }
   .gpop, .glabel--end .gpop, .glabel--up .gpop { left: 0; right: auto; top: 100%; bottom: auto; transform: none; max-width: 100%; z-index: 3; }
   .payload__body { white-space: pre-wrap; }
   .table .hide-narrow { display: none; }
+  .timeline__card { width: 100%; }
 }
 
 /* ---- Reduced motion ---------------------------------------------------- */

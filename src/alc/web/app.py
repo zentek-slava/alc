@@ -6,10 +6,12 @@ Run with `uvicorn alc.web.app:app --host 0.0.0.0 --port 8000`.
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -24,7 +26,9 @@ from starlette.middleware.sessions import SessionMiddleware
 from alc import auth
 from alc.config import Settings, get_settings
 from alc.domain import category_tone
+from alc.domain.orders import TARGET_NAMES, DraftState, OutboundTarget, draft_state_tone
 from alc.logging import get_logger
+from alc.queue import dedup_id
 from alc.status import components as c
 from alc.status.derive import DESCRIPTIONS, NAMES, ORDER, ComponentView
 from alc.status.graph import build_graph
@@ -72,6 +76,43 @@ def _percent(value: float | None) -> str:
 
 ROLES = [(NAMES[key], DESCRIPTIONS[key]) for key in ORDER]
 
+INBOX_VIEWS = (
+    ("all", "All"),
+    ("needs-person", "Needs a person"),
+    ("waiting", "Waiting for Sender"),
+    ("confirmed", "Confirmed"),
+)
+OUTBOX_TARGETS = (("all", "All targets"), *((t.value, TARGET_NAMES[t]) for t in OutboundTarget))
+SIMULATED_REPLY_MAX = 5000
+ACTION_NAMES = {
+    "stellen": "Place a container",
+    "tauschen": "Exchange the container",
+    "leeren": "Empty the container",
+    "holen": "Collect the container",
+    "Sack abholen": "Collect the bag",
+}
+
+
+@dataclass(frozen=True)
+class TimelineItem:
+    """One entry of a Conversation's timeline: an Inbound Mail (left) or an Agent Reply
+    (right)."""
+
+    side: str  # "in" | "out"
+    at: datetime
+    mail: object = None
+    reply: object = None
+
+
+def _timeline(view) -> list[TimelineItem]:
+    items = [TimelineItem("in", m.received_at, mail=m) for m in view.mails]
+    items += [TimelineItem("out", r.created_at, reply=r) for r in view.replies]
+    return sorted(items, key=lambda i: i.at)
+
+
+def _pretty_json(value) -> str:
+    return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=False, default=str)
+
 
 def _graph(components: list[ComponentView] | None) -> GraphLayout | None:
     return layout_graph(build_graph(components)) if components else None
@@ -86,12 +127,25 @@ def _replica_summary(components: list[ComponentView] | None) -> str:
     return f"Replicas: {', '.join(parts)}." if parts else ""
 
 
+@dataclass(frozen=True)
+class _PlainRow:
+    """An Inbox row without Conversation data (no conversation store wired)."""
+
+    mail: object
+    draft_state: DraftState | None = None
+    thread_token: str | None = None
+
+
 def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     env = templates.env
     env.filters["local_time"] = _local_time
     env.filters["percent"] = _percent
+    env.filters["pretty_json"] = _pretty_json
     env.globals["category_tone"] = category_tone
+    env.globals["draft_state_tone"] = draft_state_tone
+    env.globals["target_names"] = {t.value: n for t, n in TARGET_NAMES.items()}
+    env.globals["action_names"] = ACTION_NAMES
     return templates
 
 
@@ -254,15 +308,124 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     async def root(user: str = Depends(require_user)) -> Response:
         return RedirectResponse("/inbox", status_code=303)
 
+    def _view_name(view: str) -> str:
+        return view if view in dict(INBOX_VIEWS) else "all"
+
+    async def _inbox_rows(request: Request, view: str):
+        services = svc(request)
+        if services.conversations is None:
+            mails = await services.mails.list_recent(INBOX_LIMIT)
+            return [_PlainRow(m) for m in mails] if view == "all" else []
+        return await services.conversations.inbox(view, INBOX_LIMIT)
+
     @app.get("/inbox", response_class=HTMLResponse)
-    async def inbox(request: Request, user: str = Depends(require_user)) -> Response:
-        mails = await svc(request).mails.list_recent(INBOX_LIMIT)
-        return render(request, "inbox.html", mails=mails)
+    async def inbox(
+        request: Request, view: str = "all", user: str = Depends(require_user)
+    ) -> Response:
+        view = _view_name(view)
+        rows = await _inbox_rows(request, view)
+        return render(request, "inbox.html", rows=rows, view=view, views=INBOX_VIEWS)
 
     @app.get("/inbox/rows", response_class=HTMLResponse)
-    async def inbox_rows(request: Request, user: str = Depends(require_user)) -> Response:
-        mails = await svc(request).mails.list_recent(INBOX_LIMIT)
-        return render(request, "_inbox_rows.html", mails=mails)
+    async def inbox_rows(
+        request: Request, view: str = "all", user: str = Depends(require_user)
+    ) -> Response:
+        view = _view_name(view)
+        rows = await _inbox_rows(request, view)
+        return render(request, "_inbox_rows.html", rows=rows, view=view, views=INBOX_VIEWS)
+
+    def _not_found(request: Request, title: str, message: str) -> HTMLResponse:
+        return render(request, "error.html", status_code=404, title=title, message=message)
+
+    async def _conversation_page(request: Request, conversation_id: uuid.UUID, **extra):
+        services = svc(request)
+        view = None
+        if services.conversations is not None:
+            view = await services.conversations.view(conversation_id)
+        if view is None:
+            return _not_found(
+                request,
+                "Conversation not found",
+                "This Conversation does not exist. Go back to the Inbox and pick another.",
+            )
+        return render(
+            request,
+            "conversation.html",
+            status_code=extra.pop("status_code", 200),
+            view=view,
+            draft=view.draft,
+            items=_timeline(view),
+            dev_tools=settings.dev_tools_enabled,
+            final=view.draft.state
+            in (DraftState.CONFIRMED, DraftState.DECLINED, DraftState.HANDED_TO_HUMAN),
+            **extra,
+        )
+
+    @app.get("/conversations/{conversation_id}", response_class=HTMLResponse)
+    async def conversation(
+        request: Request, conversation_id: uuid.UUID, user: str = Depends(require_user)
+    ) -> Response:
+        return await _conversation_page(request, conversation_id)
+
+    @app.post("/conversations/{conversation_id}/simulate-reply", response_class=HTMLResponse)
+    async def simulate_reply(
+        request: Request, conversation_id: uuid.UUID, user: str = Depends(require_user)
+    ) -> Response:
+        """Dev tool: a synthetic Sender reply, marked simulated, queued like real mail."""
+        form = await request.form()
+        check_csrf(request, form)
+        if not settings.dev_tools_enabled:
+            return _not_found(
+                request, "Not available", "Developer tools are switched off in this environment."
+            )
+        services = svc(request)
+        body = str(form.get("body") or "").strip()
+        if not body or len(body) > SIMULATED_REPLY_MAX:
+            return await _conversation_page(
+                request,
+                conversation_id,
+                status_code=400,
+                simulate_error=(
+                    f"Write the Sender's reply (at most {SIMULATED_REPLY_MAX} characters)."
+                ),
+                simulate_body=body[:SIMULATED_REPLY_MAX],
+            )
+        if services.conversations is None:
+            return _not_found(request, "Not available", "Conversations are not available.")
+        mail_id = await services.conversations.add_simulated_reply(conversation_id, body, user)
+        if mail_id is None:
+            return _not_found(
+                request,
+                "Conversation not found",
+                "This Conversation does not exist. Go back to the Inbox and pick another.",
+            )
+        log.info("simulated_sender_reply", conversation_id=str(conversation_id))
+        publisher = await services.publisher()
+        if publisher is not None:
+            try:
+                await publisher.publish_mail(mail_id, dedup_id=dedup_id(mail_id, 0))
+            except Exception as exc:  # the scheduler's sweep queues it later
+                log.warning("simulated_reply_publish_failed", error=type(exc).__name__)
+        return RedirectResponse(f"/conversations/{conversation_id}?simulated=1", status_code=303)
+
+    @app.get("/outbox", response_class=HTMLResponse)
+    async def outbox(
+        request: Request, target: str = "all", user: str = Depends(require_user)
+    ) -> Response:
+        services = svc(request)
+        chosen = OutboundTarget(target) if target in {t.value for t in OutboundTarget} else None
+        requests, replies = [], []
+        if services.conversations is not None:
+            requests = await services.conversations.outbound_requests(chosen, INBOX_LIMIT)
+            replies = await services.conversations.agent_replies(INBOX_LIMIT)
+        return render(
+            request,
+            "outbox.html",
+            requests=requests,
+            replies=replies,
+            target=chosen.value if chosen else "all",
+            targets=OUTBOX_TARGETS,
+        )
 
     @app.get("/inbound-mail/{mail_id}", response_class=HTMLResponse)
     async def mail_detail(

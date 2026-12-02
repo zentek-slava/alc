@@ -9,7 +9,10 @@
     <h1>Inbound Mail</h1>
     <p class="muted">What this Inbound Mail says and which Category it was given.</p>
   </div>
-  {{ button("Back to Inbox", "quiet", href="/inbox") }}
+  <div class="panel__actions">
+    {%- if mail.conversation_id %}{{ button("Open Conversation", "secondary", href="/conversations/" ~ mail.conversation_id) }}{% endif %}
+    {{ button("Back to Inbox", "quiet", href="/inbox") }}
+  </div>
 </header>
 {% call panel("Classification", strong=True, id="classification") %}
 <dl class="meta">

@@ -78,6 +78,7 @@
   /* System graph */
   --graph-edge: rgba(61, 143, 209, 0.35); /* blue-400 at 35 % */
   --graph-edge-later: rgba(91, 100, 112, 0.35);
+  --graph-edge-stubbed: rgba(238, 168, 92, 0.7); /* amber-500: recorded, never sent */
   --graph-arrow: rgba(61, 143, 209, 0.6);
   --graph-dot-mail: var(--zt-green-500);
   --graph-dot-read: var(--zt-blue-400);
@@ -114,6 +115,11 @@
   --text-lg: 22px;
   --text-xl: 30px;
   --line-height: 1.55;
+
+  /* Conversation timeline */
+  --timeline-in-bg: var(--zt-white);
+  --timeline-out-bg: var(--zt-blue-50);
+  --timeline-width: 78%;
 
   /* Layout */
   --rail-width: 232px;

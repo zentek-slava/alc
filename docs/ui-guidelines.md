@@ -68,6 +68,7 @@ One fixed full-viewport backdrop for the whole app, and it is **calm**: a cool n
 |---|---|---|
 | `--graph-edge` | `rgba(61,143,209,.35)` | Edge lines (blue-400 at 35 %) |
 | `--graph-edge-later` | `rgba(91,100,112,.35)` | Edges to components not connected yet |
+| `--graph-edge-stubbed` | `rgba(238,168,92,.7)` | Stubbed edges (amber-500 at 70 %: recorded, never sent) |
 | `--graph-edge-width` | `1.5px` | Edge stroke |
 | `--graph-dash` | `5 5` | Dashed edges (offline, later) |
 | `--graph-arrow` | `rgba(61,143,209,.6)` | Arrowheads |
@@ -101,10 +102,12 @@ Defined once as Jinja macros in `src/alc/web/templates/components/` and styled i
 | Chip | `chip(label, tone)` | Category and Draft State. Tones: `green`, `blue`, `amber`, `red`, `neutral`. |
 | Table | `table(columns)` | Rows are 52 px, hover tint, whole row clickable. |
 | Field | `field(label, name, …)` | Label above, hint below, error below in red with an icon. |
+| Textarea field | `textarea_field(label, name, value, hint, error, rows, maxlength)` | The multi-line field (in `field.html`): same label, hint and error layout as `field`; resizable vertically only. |
+| Filter row | `filter_row(options, current, href, param, label)` | A row of pill links above a list (Inbox views, Outbox targets). Plain links (`?param=value`), so a filter survives a reload and works without JavaScript; the current one has `aria-current="true"` and the green tint. A list that is live-refreshed keeps its filter in the `hx-get` URL. |
 | Empty state | `empty(title, hint)` | A sentence saying what will appear here and why it is empty. |
 | Toast | `toast(message, tone)` | Top-right, auto-dismiss 4 s, for the result of an action. |
-| Timeline | `timeline(items)` | Conversation view: Inbound Mail left, Agent Reply right. |
-| Payload | `payload(text, mode=None)` | Monospace block, always escaped. `mode` `"Stubbed"` or `"Real"` adds the chip (Outbound Requests); `None` for a message shape (field names and types only). |
+| Timeline | `timeline(items)` | Conversation page: the Conversation's mails in time order. Inbound Mail on the left (white card; a synthetic one from the dev tool carries an amber "Simulated" chip), Agent Reply on the right (blue-50 card) with its intended and actual recipient and its delivery state chip (Sent green, Refused amber, Failed red). Bodies are shown as escaped plain text, including the test-mode banner. Cards take 78 % of the width (`--timeline-width`), the full width below 860 px. |
+| Payload | `payload(text, mode=None)` | Monospace block, always escaped. `mode` `"Stubbed"` or `"Real"` adds the chip (Outbound Requests); `None` for a message shape (field names and types only). In a list (Conversation page, Outbox) it sits on a white inset with its own horizontal scroll, so a wide payload never widens the page. |
 | System graph | `graph_node(p)`, `graph_edge(e)`, `graph_edge_path(e)` | Architecture page only. `p` is a placed node, `e` a placed edge (`src/alc/web/graph_layout.py`). See below. |
 
 ### System graph
@@ -115,6 +118,7 @@ The Architecture page is a node-and-edge graph, not a grid of cards.
 - **Details are short and human.** A detail line is a headline ("Last call failed"); the reason goes on its own note line as a short phrase ("Rate limit reached", "Not authorised (HTTP 401)"), never a raw error class name. Notes also carry counts that need attention, such as "2 mails could not be categorised" on OpenAI. Text wraps at word boundaries inside the narrow tile; a word is broken only when it cannot fit on a line at all.
 - **Edges** (`graph_edge_path(e)` draws the line and dots, `graph_edge(e)` the label) are thin curved SVG lines in `--graph-edge`. **Every** edge has its own label naming what travels along it, including each copy of an edge repeated per replica (Queue → Worker 1, Queue → Worker 2, …), and each label is a focusable button whose `payload` popover shows the shape of that message (field names and types only, never real values). Labels sit on their own line and never on top of each other or of a tile.
 - **Traffic** is shown by small dots travelling along an edge in its direction: green for mail moving forward, blue for reads. Dots run only on edges whose both ends are online, at a gentle pace (about 3 s per edge, one or two dots), and faster only while the queue has mail waiting. Edges to components that are offline or not connected yet are dashed and still.
+- **Stubbed** edges (an Outbound Request that is recorded, never sent, e.g. Worker → MyNature) are dashed in amber (`--graph-edge-stubbed`), still, and labelled "recorded only". The target node itself is a normal tile with its live status ("N requests recorded, none sent"). Only components not connected yet (Salesforce) are dashed tiles with a grey dashed "later" edge.
 - Under `prefers-reduced-motion` there are no dots; direction is shown by arrowheads only.
 - Below 860 px the graph becomes a vertical flow in the same order.
 
@@ -127,6 +131,12 @@ The Architecture page is a node-and-edge graph, not a grid of cards.
 | Reklamation | amber | | Confirmed | green |
 | General Inquiry | neutral | | Declined | neutral |
 | Not Relevant | neutral | | Stalled, Handed to Human | red |
+
+### Pages
+
+- **Inbox** (What came in?): every Inbound Mail with its Category chip and, once it belongs to a Conversation, the Draft State chip. Filter row: All, Needs a person (Handed to Human, Stalled), Waiting for Sender, Confirmed. A row opens its Conversation when it has one, otherwise the Inbound Mail.
+- **Conversation** (What is this Order Draft?): the Order Draft's fields and Draft State next to its Outbound Requests, then the timeline. With developer tools switched on (`DEV_TOOLS_ENABLED`, off by default) a "Simulate Sender reply" form at the bottom adds a synthetic Inbound Mail; it is marked Simulated everywhere.
+- **Outbox** (What would have been sent?): Outbound Requests newest first with a target filter, each marked "would have been sent" with its Stubbed payload; a second panel lists Agent Replies with their state.
 
 ## Behaviour
 

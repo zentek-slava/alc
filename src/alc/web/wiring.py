@@ -7,6 +7,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from alc.config import Settings
+from alc.db.conversations import SqlConversationStore
+from alc.db.directory import SqlLocationDirectory
 from alc.db.repositories import (
     SqlAuditLog,
     SqlLoginThrottle,
@@ -31,12 +33,15 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
     queue = LazyQueue(settings.nats_url)
     replicas = KubernetesReplicas(namespace=settings.k8s_namespace)
     mails = SqlMailStore(sessions)
+    conversations = SqlConversationStore(sessions)
     collector = StatusCollector(
         status=status,
         queue=queue,
         replicas=replicas,
         poll_interval_seconds=settings.poll_interval_seconds,
         unclassifiable=lambda: mails.count_exhausted(settings.classify_max_attempts),
+        directory_stats=SqlLocationDirectory(sessions).stats,
+        outbound_counts=conversations.outbound_counts,
     )
 
     async def readiness() -> dict[str, bool]:
@@ -58,6 +63,8 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
             throttle=SqlLoginThrottle(sessions),
             components=collector.collect,
             readiness=readiness,
+            conversations=conversations,
+            publisher=queue.get,
         )
     finally:
         stop.set()

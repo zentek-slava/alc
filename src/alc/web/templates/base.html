@@ -21,7 +21,8 @@
     <nav class="glass rail" aria-label="Main">
       <span class="rail__brand">ALC<small>AL-Customer</small></span>
       <ul class="rail__links">
-        <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") %} aria-current="page"{% endif %}>Inbox</a></li>
+        <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") or path.startswith("/conversations") %} aria-current="page"{% endif %}>Inbox</a></li>
+        <li><a class="rail__link" href="/outbox"{% if path.startswith("/outbox") %} aria-current="page"{% endif %}>Outbox</a></li>
         <li><a class="rail__link" href="/architecture"{% if path.startswith("/architecture") %} aria-current="page"{% endif %}>Architecture</a></li>
       </ul>
       {% if user %}

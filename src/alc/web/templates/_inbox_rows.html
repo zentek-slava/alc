@@ -3,18 +3,22 @@
 {% from "components/empty.html" import empty %}
 {% from "components/status.html" import status %}
 <div class="stale-note">{{ status("unknown", "Could not refresh. Showing the last list; it will retry automatically.") }}</div>
-{% if mails %}
-{% call table([("Received", "nowrap"), ("Sender", "hide-narrow"), ("Subject", ""), ("Category", ""), ("Confidence", "num")], caption="Inbound Mails") %}
-  {% for mail in mails %}
+{% if rows %}
+{% call table([("Received", "nowrap"), ("Sender", "hide-narrow"), ("Subject", ""), ("Category", ""), ("Draft State", ""), ("Confidence", "num hide-narrow")], caption="Inbound Mails") %}
+  {% for row in rows %}
+  {% set mail = row.mail %}
   <tr>
     <td class="nowrap tabular">{{ mail.received_at|local_time }}</td>
     <td class="hide-narrow"><span class="table__ellipsis">{{ mail.sender_name or mail.sender_address or "Unknown Sender" }}</span></td>
-    <td><a class="row-link table__ellipsis" href="/inbound-mail/{{ mail.id }}">{{ mail.subject or "(no subject)" }}</a></td>
-    <td>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral") }}{% endif %}</td>
-    <td class="num">{% if mail.category_confidence is not none %}{{ mail.category_confidence|percent }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
+    <td><a class="row-link table__ellipsis" href="{% if mail.conversation_id %}/conversations/{{ mail.conversation_id }}{% else %}/inbound-mail/{{ mail.id }}{% endif %}">{{ mail.subject or "(no subject)" }}</a></td>
+    <td>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% elif mail.conversation_id %}{{ chip("Sender reply", "neutral") }}{% else %}{{ chip("Unclassified", "neutral") }}{% endif %}</td>
+    <td>{% if row.draft_state %}{{ chip(row.draft_state.value, draft_state_tone(row.draft_state)) }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
+    <td class="num hide-narrow">{% if mail.category_confidence is not none %}{{ mail.category_confidence|percent }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
   </tr>
   {% endfor %}
 {% endcall %}
+{% elif view and view != "all" %}
+{{ empty("Nothing in this view", "No Inbound Mail belongs to an Order Draft in this state right now. Choose All to see every Inbound Mail.") }}
 {% else %}
 {{ empty("No Inbound Mail yet", "Inbound Mails appear here within about a minute of arriving in the shared mailbox, once the Poller has read them.") }}
 {% endif %}

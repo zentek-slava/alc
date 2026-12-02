@@ -1,17 +1,18 @@
 {% extends "base.html" %}
 {% from "components/panel.html" import panel %}
-{% from "components/table.html" import table %}
+{% from "components/filter_row.html" import filter_row %}
 {% block title %}Inbox{% endblock %}
 {% block content %}
 <header class="glass panel page-head">
   <div>
     <h1>Inbox</h1>
-    <p class="muted">What came in: every Inbound Mail read from the shared mailbox, newest first, with its Category.</p>
+    <p class="muted">What came in: every Inbound Mail read from the shared mailbox, newest first, with its Category and, once the agent works on it, the Draft State of its Order Draft.</p>
   </div>
 </header>
 {% call panel("Inbound Mails", strong=True, id="inbox") %}
+{{ filter_row(views, view, "/inbox", "view", "Filter Inbound Mails") }}
 <div id="inbox-live" data-live
-     hx-get="/inbox/rows" hx-trigger="every 10s" hx-swap="innerHTML" hx-target="#inbox-live">
+     hx-get="/inbox/rows?view={{ view }}" hx-trigger="every 10s" hx-swap="innerHTML" hx-target="#inbox-live">
   {% include "_inbox_rows.html" %}
 </div>
 {% endcall %}

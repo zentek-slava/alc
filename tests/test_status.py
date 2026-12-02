@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from alc.db.repositories import StatusRow
@@ -194,11 +195,60 @@ def test_stale_graph_result_is_unknown():
     assert v.state == "unknown"
 
 
-def test_not_yet_built_integrations_are_unknown_not_connected():
+def test_salesforce_is_still_not_connected():
     views = by_key(derive(inputs()))
-    for key in ("snowflake", "sendgrid", "salesforce", "mynature", "zentek_connect"):
-        assert views[key].state == "unknown"
-        assert views[key].label == "Not connected yet"
+    assert views["salesforce"].state == "unknown"
+    assert views["salesforce"].label == "Not connected yet"
+
+
+def test_snowflake_shows_the_location_directory():
+    refreshed = NOW - timedelta(minutes=12)
+    rows = [row("snowflake", instance="directory", detail="Last refresh succeeded")]
+    inp = replace(inputs(rows), directory_entries=1234, directory_refreshed_at=refreshed)
+    v = by_key(derive(inp))["snowflake"]
+    assert v.state == "online"
+    assert v.label == "Location directory: 1234 entries, refreshed 12 min ago"
+    assert v.notes == ()
+
+
+def test_snowflake_failure_is_shown_with_its_reason():
+    rows = [
+        row(
+            "snowflake",
+            instance="directory",
+            state="offline",
+            detail="Last refresh failed (HTTP 401)",
+        ),
+    ]
+    inp = replace(inputs(rows), directory_entries=0)
+    v = by_key(derive(inp))["snowflake"]
+    assert v.state == "offline"
+    assert v.label == "Location directory: 0 entries, not refreshed yet"
+    assert v.notes == ("Last refresh failed", "Not authorised (HTTP 401)")
+
+
+def test_sendgrid_shows_its_last_reply():
+    rows = [row("sendgrid", state="degraded", detail="Reply refused (Allowlist empty)")]
+    v = by_key(derive(inputs(rows)))["sendgrid"]
+    assert v.state == "degraded" and v.label == "Reply refused"
+    assert v.notes == ("Allowlist empty",)
+    assert by_key(derive(inputs()))["sendgrid"].label == "No call yet"
+
+
+def test_stubbed_targets_count_recorded_requests():
+    inp = replace(inputs(), outbound_counts={"mynature": 3, "zentek_connect": 1})
+    views = by_key(derive(inp))
+    assert views["mynature"].label == "3 requests recorded, none sent"
+    assert views["zentek_connect"].label == "1 request recorded, none sent"
+    assert views["mynature"].state == "online"
+    failed = [
+        row(
+            "zentek_connect", instance="lookup", state="degraded", detail="Lookup failed (HTTP 503)"
+        )
+    ]
+    v = by_key(derive(replace(inputs(failed), outbound_counts={})))["zentek_connect"]
+    assert v.state == "degraded" and v.label == "0 requests recorded, none sent"
+    assert v.notes == ("Lookup failed", "Service error (HTTP 503)")
 
 
 def test_error_class_names_become_short_human_phrases():

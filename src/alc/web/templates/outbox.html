@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/empty.html" import empty %}
+{% from "components/payload.html" import payload %}
+{% from "components/table.html" import table %}
+{% from "components/filter_row.html" import filter_row %}
+{% block title %}Outbox{% endblock %}
+{% block content %}
+<header class="glass panel page-head">
+  <div>
+    <h1>Outbox</h1>
+    <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent.</p>
+  </div>
+</header>
+{% call panel("Outbound Requests", strong=True, id="outbound") %}
+{{ filter_row(targets, target, "/outbox", "target", "Filter Outbound Requests by target") }}
+{% if requests %}
+<ul class="stack">
+  {% for o in requests %}
+  <li class="stack__item">
+    <p class="stack__title">{{ target_names.get(o.target.value, o.target.value) }}
+      <span class="muted">· would have been sent · <span class="tabular">{{ o.created_at|local_time }}</span> ·</span>
+      <a href="/conversations/{{ o.conversation_id }}">Conversation {{ o.thread_token }}</a></p>
+    {{ payload(o.payload|pretty_json, "Stubbed" if o.mode.value == "stubbed" else "Real") }}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+{{ empty("No Outbound Request yet", "When a Sender confirms an Order Draft, its order-creating requests are recorded here instead of being sent.") }}
+{% endif %}
+{% endcall %}
+{% call panel("Agent Replies", strong=True, id="agent-replies") %}
+{% if replies %}
+{% call table([("Created", "nowrap"), ("Conversation", "nowrap"), ("Subject", ""), ("Intended recipient", "hide-narrow"), ("Actual recipient", "hide-narrow"), ("State", "")], caption="Agent Replies") %}
+  {% for row in replies %}
+  {% set r = row.reply %}
+  <tr>
+    <td class="nowrap tabular">{{ r.created_at|local_time }}</td>
+    <td class="nowrap"><a class="row-link" href="/conversations/{{ r.conversation_id }}">{{ row.thread_token }}</a></td>
+    <td><span class="table__ellipsis">{{ r.subject }}</span></td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ r.intended_recipient or "unknown" }}</span></td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ r.actual_recipient or "none" }}</span></td>
+    <td>{{ chip(r.state.value|capitalize, "green" if r.state.value == "sent" else ("red" if r.state.value == "failed" else "amber")) }}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% else %}
+{{ empty("No Agent Reply yet", "Agent Replies appear here once the agent answers a Sender. Each one is redirected to the allowlisted test address.") }}
+{% endif %}
+{% endcall %}
+{% endblock %}

@@ -20,3 +20,24 @@
   {%- endif %}
 </div>
 {%- endmacro %}
+
+{# textarea_field(label, name, value="", hint=None, error=None, rows=6, maxlength=None, required=False)
+   A multi-line field: label above, hint below, error below in red with an icon. #}
+{% macro textarea_field(label, name, value="", hint=None, error=None, rows=6, maxlength=None, required=False) -%}
+{%- set fid = "field-" ~ name -%}
+<div class="field{% if error %} field--invalid{% endif %}">
+  <label class="field__label" for="{{ fid }}">{{ label }}</label>
+  <textarea class="field__input field__input--area" id="{{ fid }}" name="{{ name }}" rows="{{ rows }}"
+         {%- if maxlength %} maxlength="{{ maxlength }}"{% endif %}
+         {%- if required %} required{% endif %}
+         {%- if hint or error %} aria-describedby="{% if hint %}{{ fid }}-hint{% endif %}{% if error %} {{ fid }}-error{% endif %}"{% endif %}
+         {%- if error %} aria-invalid="true"{% endif %}>{{ value }}</textarea>
+  {%- if hint %}<span class="field__hint" id="{{ fid }}-hint">{{ hint }}</span>{% endif %}
+  {%- if error %}
+  <span class="field__error" id="{{ fid }}-error" role="alert">
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3.5h1.5v5h-1.5v-5Zm0 6.5h1.5v1.5h-1.5V11Z"/></svg>
+    {{ error }}
+  </span>
+  {%- endif %}
+</div>
+{%- endmacro %}

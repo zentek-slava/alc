@@ -1,0 +1,44 @@
+{# timeline(items) — a Conversation's mails in time order (docs/ui-guidelines.md "Timeline").
+   Inbound Mail on the left, Agent Reply on the right. Each item is a TimelineItem
+   (alc.web.app): side "in" with .mail, or side "out" with .reply. An Agent Reply shows its
+   intended and actual recipient and its delivery state; the redirect banner is part of
+   the stored body. Mail text is untrusted and always rendered escaped. #}
+{% from "components/chip.html" import chip %}
+{% macro timeline(items) -%}
+<ol class="timeline">
+  {%- for item in items %}
+  {%- if item.side == "in" %}
+  {%- set m = item.mail %}
+  <li class="timeline__item timeline__item--in">
+    <article class="timeline__card" aria-label="Inbound Mail, {{ m.received_at|local_time }}">
+      <header class="timeline__head">
+        <span class="timeline__kind">Inbound Mail</span>
+        {%- if m.simulated %} {{ chip("Simulated", "amber") }}{% endif %}
+        <time class="timeline__time tabular">{{ m.received_at|local_time }}</time>
+      </header>
+      <p class="timeline__meta">From {{ m.sender_address or "unknown Sender" }}</p>
+      <p class="timeline__subject">{{ m.subject or "(no subject)" }}</p>
+      <pre class="timeline__body" lang="de">{{ m.body_text }}</pre>
+    </article>
+  </li>
+  {%- else %}
+  {%- set r = item.reply %}
+  <li class="timeline__item timeline__item--out">
+    <article class="timeline__card" aria-label="Agent Reply, {{ r.created_at|local_time }}">
+      <header class="timeline__head">
+        <span class="timeline__kind">Agent Reply</span>
+        {{ chip(r.state.value|capitalize, "green" if r.state.value == "sent" else ("red" if r.state.value == "failed" else "amber")) }}
+        <time class="timeline__time tabular">{{ r.created_at|local_time }}</time>
+      </header>
+      <dl class="timeline__recipients">
+        <dt>Intended recipient</dt><dd>{{ r.intended_recipient or "unknown" }}</dd>
+        <dt>Actual recipient</dt><dd>{{ r.actual_recipient or "none (not sent)" }}</dd>
+      </dl>
+      <p class="timeline__subject">{{ r.subject }}</p>
+      <pre class="timeline__body" lang="de">{{ r.body_text }}</pre>
+    </article>
+  </li>
+  {%- endif %}
+  {%- endfor %}
+</ol>
+{%- endmacro %}

@@ -1,0 +1,13 @@
+{# filter_row(options, current, href, label) — a row of filter links (segmented control).
+   options: list of (value, label); the current one is marked aria-current="true".
+   href: the page path; each option links to href?<param>=<value>. Plain links, so the
+   filter works without JavaScript and survives a reload. #}
+{% macro filter_row(options, current, href, param, label) -%}
+<nav class="filters" aria-label="{{ label }}">
+  <ul class="filters__list">
+    {%- for value, text in options %}
+    <li><a class="filters__link" href="{{ href }}?{{ param }}={{ value }}"{% if value == current %} aria-current="true"{% endif %}>{{ text }}</a></li>
+    {%- endfor %}
+  </ul>
+</nav>
+{%- endmacro %}

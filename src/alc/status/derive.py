@@ -39,6 +39,11 @@ class StatusInputs:
     poll_interval_seconds: int = 60
     # Unclassified mails that used up their classify attempts (None: unknown).
     unclassifiable: int | None = None
+    # Location directory size and last completed refresh (None: unknown).
+    directory_entries: int | None = None
+    directory_refreshed_at: datetime | None = None
+    # Recorded (Stubbed) Outbound Requests per target key (None: unknown).
+    outbound_counts: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -85,26 +90,32 @@ DESCRIPTIONS = {
     c.WEB: "Serves this interface: the Inbox, Inbound Mail details and this page.",
     c.POLLER: "Reads new Inbound Mails from the shared mailbox every minute, without "
     "changing the mailbox, stores them and puts them in the queue.",
-    c.WORKER: "Takes Inbound Mails from the queue and assigns each one its Category. "
-    "Runs at least two replicas and adds more while mail is waiting.",
+    c.WORKER: "Takes Inbound Mails from the queue, assigns each one its Category and runs "
+    "the Order Draft loop for New Order Requests and the Sender's replies. Runs at least "
+    "two replicas and adds more while mail is waiting.",
     c.SCHEDULER: (
-        "Runs timed background jobs: re-queues Inbound Mails that are still waiting for a "
-        "Category and deletes mail content after the retention period."
+        "Runs timed background jobs: re-queues Inbound Mails and Order Draft work nobody is "
+        "doing, refreshes the Location directory from order history and deletes mail "
+        "content after the retention period."
     ),
-    c.POSTGRES: "Stores Inbound Mails, their Categories, user accounts, the audit log "
+    c.POSTGRES: "Stores Inbound Mails, Conversations with their Order Drafts, Agent "
+    "Replies and Outbound Requests, the Location directory, user accounts, the audit log "
     "and component status.",
     c.NATS: "The queue between the Poller and the Workers. Holds only Inbound Mail ids; "
     "the number shows how many are waiting.",
     c.GRAPH: "Microsoft's API for the shared mailbox. ALC only reads from it.",
-    c.OPENAI: "The language model that reads an Inbound Mail and suggests its Category.",
-    c.SNOWFLAKE: "Order history used for Customer Resolution. Coming in a later step.",
-    c.SENDGRID: "Sends Agent Replies to allowlisted addresses only. Coming in a later step.",
+    c.OPENAI: "The language model that suggests an Inbound Mail's Category, extracts order "
+    "details and reads the Sender's answer to a summary.",
+    c.SNOWFLAKE: "Order history, read-only: fills the Location directory for Customer "
+    "Resolution and looks up orders a Sender cites.",
+    c.SENDGRID: "Sends Agent Replies. Every reply is redirected to the first allowlisted "
+    "address; nothing reaches a Sender.",
     c.SALESFORCE: "Receives a Case in the test org when an Order Draft is Stalled. "
     "Coming in a later step.",
-    c.MYNATURE: "Will receive order-creating Outbound Requests, Stubbed (recorded only). "
-    "Coming in a later step.",
-    c.ZENTEK_CONNECT: "Will receive order-creating Outbound Requests, Stubbed (recorded "
-    "only). Coming in a later step.",
+    c.MYNATURE: "Receives the order-creating Outbound Request of a Confirmed Order Draft. "
+    "Stubbed: recorded only, never sent.",
+    c.ZENTEK_CONNECT: "Read-only order lookups; its order-creating Outbound Request is "
+    "Stubbed: recorded only, never sent.",
     c.KUBERNETES: "Tells the Web how many replicas of each service are running. Read-only.",
 }
 
@@ -125,7 +136,8 @@ ORDER = (
     c.KUBERNETES,
 )
 
-NOT_BUILT = (c.SNOWFLAKE, c.SENDGRID, c.SALESFORCE, c.MYNATURE, c.ZENTEK_CONNECT)
+NOT_BUILT = (c.SALESFORCE,)
+EXTERNAL = (c.SNOWFLAKE, c.SENDGRID, c.MYNATURE, c.ZENTEK_CONNECT)
 
 
 # Error class names and HTTP codes in status details, as short phrases for people.
@@ -319,6 +331,46 @@ def _unclassifiable(n: int | None) -> tuple[str, ...]:
     )
 
 
+def _requests(n: int) -> str:
+    return f"{n} request recorded, none sent" if n == 1 else f"{n} requests recorded, none sent"
+
+
+def _snowflake(inp: StatusInputs) -> ComponentView:
+    """The Location directory's size and age; the state of the latest call."""
+    if not inp.db_ok or inp.now is None:
+        return _view(c.SNOWFLAKE, "unknown", "Database unreachable")
+    entries = inp.directory_entries
+    if entries is None:
+        label = "Location directory unavailable"
+    elif inp.directory_refreshed_at is None:
+        label = f"Location directory: {entries} entries, not refreshed yet"
+    else:
+        age = _ago(inp.now - inp.directory_refreshed_at)
+        label = f"Location directory: {entries} entries, refreshed {age} ago"
+    rows = [r for r in inp.rows if r.component == c.SNOWFLAKE]
+    if not rows:
+        return _view(c.SNOWFLAKE, "unknown", label)
+    latest = max(rows, key=lambda r: r.updated_at)
+    main, why = split_detail(latest.detail)
+    notes = () if latest.state == "online" else tuple(p for p in (main, why) if p)
+    return _view(c.SNOWFLAKE, latest.state, label, last_ok_at=latest.last_ok_at, notes=notes)
+
+
+def _stubbed(key: str, inp: StatusInputs) -> ComponentView:
+    """A Stubbed target: how many requests were recorded; for Zentek Connect also
+    whether its read-only order lookup works."""
+    if not inp.db_ok or inp.now is None or inp.outbound_counts is None:
+        return _view(key, "unknown", "Database unreachable" if not inp.db_ok else "Unknown")
+    label = _requests(inp.outbound_counts.get(key, 0))
+    rows = [r for r in inp.rows if r.component == key]
+    if not rows:
+        return _view(key, "online", label)
+    latest = max(rows, key=lambda r: r.updated_at)
+    main, why = split_detail(latest.detail)
+    notes = () if latest.state == "online" else tuple(p for p in (main, why) if p)
+    return _view(key, latest.state, label, last_ok_at=latest.last_ok_at, notes=notes)
+
+
 def derive(inp: StatusInputs) -> list[ComponentView]:
     views: dict[str, ComponentView] = {}
     for key in c.INTERNAL_SERVICES:
@@ -338,6 +390,10 @@ def derive(inp: StatusInputs) -> list[ComponentView]:
     # A mail that used up its attempts is counted here, without changing OpenAI's state:
     # one refused mail says nothing about the provider.
     views[c.OPENAI] = _last_call(c.OPENAI, inp, None, _unclassifiable(inp.unclassifiable))
+    views[c.SNOWFLAKE] = _snowflake(inp)
+    views[c.SENDGRID] = _last_call(c.SENDGRID, inp, None)
+    views[c.MYNATURE] = _stubbed(c.MYNATURE, inp)
+    views[c.ZENTEK_CONNECT] = _stubbed(c.ZENTEK_CONNECT, inp)
     for key in NOT_BUILT:
         views[key] = _view(key, "unknown", "Not connected yet")
     views[c.KUBERNETES] = (

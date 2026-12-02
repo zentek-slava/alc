@@ -46,8 +46,12 @@ STAGES = (
     ("Database", (c.POSTGRES,)),
     ("UI", (c.WEB, c.KUBERNETES)),
     ("Background jobs", (c.SCHEDULER,)),
+    ("External systems", (c.SNOWFLAKE, c.SENDGRID, c.MYNATURE, c.ZENTEK_CONNECT)),
     ("Later", NOT_BUILT),
 )
+
+# The top band, left to right: drawn above the Workers, reached by a fan from Worker 1.
+TOP_BAND = (*NOT_BUILT, c.MYNATURE, c.ZENTEK_CONNECT, c.SENDGRID)
 
 
 @dataclass(frozen=True)
@@ -163,7 +167,7 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
     pos[c.NATS] = Point(COL[2], main)
     pos[c.POSTGRES] = Point(COL[4], main)
     pos[c.OPENAI] = Point(COL[4], TOP)
-    for i, key in enumerate(NOT_BUILT):
+    for i, key in enumerate(TOP_BAND):
         pos[key] = Point(COL[0] + i * 180, TOP)
 
     stack_bottom = main + (tallest - 1) / 2 * PITCH + HALF_H
@@ -174,6 +178,8 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
     pos[c.KUBERNETES] = Point(COL[3], _snap(bottom + (len(webs) - 1) / 2 * PITCH))
     for i, node in enumerate(schedulers):
         pos[node.id] = Point(COL[4], bottom + (len(webs) + i) * PITCH)
+    # Order history sits low, between the Workers (lookups) and the Scheduler (refresh).
+    pos[c.SNOWFLAKE] = Point(COL[2], bottom)
     lowest = max(p.y for p in pos.values())
     height = _snap(lowest + HALF_H + 50)
 
@@ -230,7 +236,7 @@ def _place_edge(
     label_at = 0.5
     label_dy = 0.0
 
-    if dst.component in NOT_BUILT:
+    if dst.component in TOP_BAND:
         # fan from the top of the first Worker up to the externals
         p0, p3 = Point(a.x, a.y - HALF_H), Point(b.x, b.y + HALF_H)
         c1, c2 = Point(a.x, a.y - HALF_H - 60), Point(b.x, b.y + HALF_H + 60)
@@ -244,6 +250,16 @@ def _place_edge(
         # bracket on the right of the database
         p0, p3 = Point(a.x + HALF_W, a.y), Point(b.x + HALF_W, b.y + 12)
         c1, c2 = Point(BRACKET_X, p0.y), Point(BRACKET_X, p3.y)
+    elif dst.component == c.SNOWFLAKE and src.component == c.WORKER:
+        # down from the Worker's bottom into the right side of the order history
+        p0, p3 = Point(a.x - 30, a.y + HALF_H), Point(b.x + HALF_W, b.y - 10)
+        c1, c2 = Point(p0.x, p3.y - 10), Point(p0.x, p3.y - 10)
+        label_at = 0.8
+    elif dst.component == c.SNOWFLAKE:
+        # from the Scheduler's left, under the Kubernetes tile, up into the order history
+        p0, p3 = Point(a.x - HALF_W, a.y), Point(b.x, b.y + HALF_H)
+        c1, c2 = Point(b.x + 60, a.y), Point(b.x, a.y)
+        label_at = 0.3
     elif dst.component == c.KUBERNETES:
         p0, p3 = Point(a.x - HALF_W, a.y), Point(b.x + HALF_W, b.y)
         mid = (p0.x + p3.x) / 2

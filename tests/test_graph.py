@@ -7,7 +7,7 @@ from pathlib import Path
 from alc.db.repositories import StatusRow
 from alc.queue import QueueDepth
 from alc.status.derive import Replicas, StatusInputs, derive
-from alc.status.graph import BUSY, FLOWING, LATER, OFF, build_graph
+from alc.status.graph import BUSY, FLOWING, LATER, MAIL, OFF, READ, STUBBED, build_graph
 from alc.web.graph_layout import HALF_H, LABEL_H, LABEL_W, NODE_W, WIDTH, layout_graph
 
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -87,13 +87,27 @@ def test_edge_shapes_name_fields_not_values():
     assert "readyReplicas" in edges["web-1--kubernetes"].shape
 
 
-def test_not_connected_externals_are_dashed_later_edges_from_the_worker():
+def test_salesforce_alone_is_a_dashed_later_edge_from_the_worker():
     edges = edge_map(build_graph(views()))
-    for key in ("snowflake", "sendgrid", "salesforce", "mynature", "zentek_connect"):
-        e = edges[f"worker-1--{key}"]
-        assert e.kind == LATER
-        assert e.label == "later"
-        assert e.traffic == OFF
+    e = edges["worker-1--salesforce"]
+    assert e.kind == LATER and e.label == "later" and e.traffic == OFF
+    assert build_graph(views()).node("salesforce").placeholder
+
+
+def test_connected_externals_have_their_own_edges():
+    graph = build_graph(views())
+    edges = edge_map(graph)
+    assert edges["scheduler--snowflake"].label == "directory refresh"
+    assert edges["scheduler--snowflake"].kind == READ
+    assert edges["worker-1--snowflake"].label == "order lookup"
+    assert edges["worker-1--sendgrid"].kind == MAIL
+    assert "first allowlisted address" in edges["worker-1--sendgrid"].shape
+    assert edges["worker-1--zentek_connect"].kind == READ
+    assert "GET /public-api/order-by-mynature-number/" in edges["worker-1--zentek_connect"].shape
+    stub = edges["worker-1--mynature"]
+    assert stub.kind == STUBBED and stub.label == "recorded only" and stub.traffic == OFF
+    for key in ("snowflake", "sendgrid", "mynature", "zentek_connect"):
+        assert not graph.node(key).placeholder
 
 
 def test_traffic_runs_between_online_ends_and_speeds_up_with_waiting_mail():
@@ -156,7 +170,8 @@ def test_dots_only_on_flowing_mail_and_read_edges():
     laid = {e.edge.id: e for e in layout_graph(build_graph(views())).edges}
     assert len(laid["poller--nats"].dots) == 2
     assert laid["poller--nats"].dur == "3s"
-    assert laid["worker-1--zentek_connect"].dots == ()
+    assert laid["worker-1--salesforce"].dots == ()
+    assert laid["worker-1--mynature"].dots == ()
     assert laid["scheduler--postgres"].dots == ()
 
 

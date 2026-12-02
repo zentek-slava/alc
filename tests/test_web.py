@@ -13,7 +13,14 @@ from alc.queue import QueueDepth
 from alc.status.derive import Replicas, StatusInputs, derive
 from alc.web.app import create_app
 from alc.web.services import WebServices
-from tests.fakes import FakeAuditLog, FakeLoginThrottle, FakeMailStore, fetched_mail
+from tests.fakes import (
+    FakeAuditLog,
+    FakeConversationStore,
+    FakeLoginThrottle,
+    FakeMailStore,
+    FakePublisher,
+    fetched_mail,
+)
 
 PASSWORD = "correct-horse-test-only"
 
@@ -39,6 +46,8 @@ class Env:
         self.replicas = None
         self.queue = None
         self.components_fail = False
+        self.conversations = FakeConversationStore(self.mails)
+        self.publisher = FakePublisher()
         self.services = WebServices(
             mails=self.mails,
             users=FakeUsers(),
@@ -46,7 +55,12 @@ class Env:
             throttle=self.throttle,
             components=self._components,
             readiness=self._readiness,
+            conversations=self.conversations,
+            publisher=self._publisher,
         )
+
+    async def _publisher(self):
+        return self.publisher
 
     async def _components(self):
         if self.components_fail:
@@ -444,7 +458,8 @@ def test_architecture_graph_has_a_node_per_worker_and_labelled_edges(client, env
     assert ">GET inbox messages<" in html
     assert "internetMessageId: string" in html  # payload shape popover
     assert 'role="tooltip"' in html and 'aria-describedby="gp-graph--poller"' in html
-    assert html.count(">later<") == 5
+    assert html.count(">later<") == 1  # Salesforce only
+    assert ">recorded only<" in html and ">directory refresh<" in html
     # every copy of a repeated edge has its own focusable label and popover
     for edge in ("nats--worker-1", "nats--worker-2", "worker-2--openai", "worker-2--postgres"):
         assert f'id="gl-{edge}"' in html and f'id="gp-{edge}"' in html
@@ -529,7 +544,7 @@ def test_navigation_has_only_built_pages(client):
     login(client)
     html = client.get("/inbox").text
     nav = html[html.index("<nav") : html.index("</nav>")]
-    assert re.findall(r'href="([^"]+)"', nav) == ["/inbox", "/architecture"]
+    assert re.findall(r'href="([^"]+)"', nav) == ["/inbox", "/outbox", "/architecture"]
     assert "admin" in nav
     assert "Sign out" in nav
 

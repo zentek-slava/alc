@@ -71,12 +71,26 @@ class StatusCollector:
         replicas: KubernetesReplicas,
         poll_interval_seconds: int,
         unclassifiable: Callable[[], Awaitable[int]] | None = None,
+        directory_stats: Callable[[], Awaitable] | None = None,
+        outbound_counts: Callable[[], Awaitable[dict[str, int]]] | None = None,
     ) -> None:
         self._status = status
         self._queue = queue
         self._replicas = replicas
         self._poll_interval = poll_interval_seconds
         self._unclassifiable = unclassifiable
+        self._directory_stats = directory_stats
+        self._outbound_counts = outbound_counts
+
+    async def _optional(self, probe, name: str):
+        if probe is None:
+            return None
+        try:
+            async with asyncio.timeout(PROBE_TIMEOUT):
+                return await probe()
+        except Exception as exc:
+            log.warning(f"{name}_failed", error=type(exc).__name__)
+            return None
 
     async def _count_unclassifiable(self) -> int | None:
         if self._unclassifiable is None:
@@ -97,11 +111,13 @@ class StatusCollector:
             return None
 
     async def collect(self) -> list[ComponentView]:
-        snapshot, depth, replicas, unclassifiable = await asyncio.gather(
+        snapshot, depth, replicas, unclassifiable, directory, outbound = await asyncio.gather(
             self._snapshot(),
             self._queue.depth(),
             self._replicas.fetch(),
             self._count_unclassifiable(),
+            self._optional(self._directory_stats, "directory_stats"),
+            self._optional(self._outbound_counts, "outbound_counts"),
         )
         now, rows = snapshot if snapshot else (None, [])
         return derive(
@@ -113,5 +129,8 @@ class StatusCollector:
                 replicas=replicas,
                 poll_interval_seconds=self._poll_interval,
                 unclassifiable=unclassifiable,
+                directory_entries=directory.entries if directory else None,
+                directory_refreshed_at=directory.last_success_at if directory else None,
+                outbound_counts=outbound,
             )
         )

@@ -9,7 +9,7 @@ from typing import Protocol
 
 from alc.db.repositories import StoredUser
 from alc.domain import InboundMail
-from alc.ports import AuditLog
+from alc.ports import AuditLog, Publisher
 from alc.status.derive import ComponentView
 from alc.web.throttle import LoginThrottle
 
@@ -26,6 +26,26 @@ class UserReader(Protocol):
     async def set_password_hash(self, username: str, password_hash: str) -> None: ...
 
 
+class ConversationReader(Protocol):
+    """alc.db.conversations.SqlConversationStore: the Conversation pages and the dev tool."""
+
+    async def inbox(self, view: str = "all", limit: int = 200) -> list: ...
+
+    async def view(self, conversation_id: uuid.UUID): ...
+
+    async def outbound_requests(self, target=None, limit: int = 200) -> list: ...
+
+    async def agent_replies(self, limit: int = 200) -> list: ...
+
+    async def add_simulated_reply(
+        self, conversation_id: uuid.UUID, body_text: str, actor: str
+    ) -> uuid.UUID | None: ...
+
+
+async def _no_publisher() -> Publisher | None:
+    return None
+
+
 @dataclass
 class WebServices:
     mails: MailReader
@@ -34,3 +54,6 @@ class WebServices:
     throttle: LoginThrottle
     components: Callable[[], Awaitable[list[ComponentView]]]
     readiness: Callable[[], Awaitable[dict[str, bool]]]
+    conversations: ConversationReader | None = None
+    # The queue, for the "Simulate Sender reply" dev tool (None while unreachable).
+    publisher: Callable[[], Awaitable[Publisher | None]] = _no_publisher
