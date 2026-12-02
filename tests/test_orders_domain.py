@@ -363,3 +363,74 @@ def test_reply_state_tones():
     assert reply_state_tone("refused") == "amber"
     assert reply_state_tone(ReplyState.FAILED) == "red"
     assert reply_state_tone(ReplyState.SENDING) == "blue"
+
+
+# Tuesday 1 Dec 2026, 10:30 Berlin (TUESDAY above); Wednesday 30 Dec 2026 for the year
+# boundary; 15 Dec 2026 for a numeric date that has already passed this year.
+DEC_30 = datetime(2026, 12, 30, 8, 0, tzinfo=UTC)
+DEC_15 = datetime(2026, 12, 15, 8, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "text, received, expected",
+    [
+        # a weekday wins over "morgen" (a time of day after a weekday)
+        ("nächsten Dienstag morgen", TUESDAY, date(2026, 12, 8)),
+        ("Montag morgen früh", TUESDAY, date(2026, 12, 7)),
+        ("am Donnerstag Morgen", TUESDAY, date(2026, 12, 3)),
+        ("Freitag vormittag", TUESDAY, date(2026, 12, 4)),
+        # a numeric date wins over "morgen" and over a weekday
+        ("am 15.12. morgens", TUESDAY, date(2026, 12, 15)),
+        ("Dienstag, den 15.12.", TUESDAY, date(2026, 12, 15)),
+        # "morgen" alone (also with früh/vormittag) is tomorrow
+        ("morgen früh", TUESDAY, date(2026, 12, 2)),
+        ("morgen vormittag bitte", TUESDAY, date(2026, 12, 2)),
+        ("heute morgen", TUESDAY, date(2026, 12, 1)),
+        ("übermorgen", TUESDAY, date(2026, 12, 3)),
+        # spans
+        ("heute in einer Woche", TUESDAY, date(2026, 12, 8)),
+        ("in einer Woche", TUESDAY, date(2026, 12, 8)),
+        ("in zwei Wochen", TUESDAY, date(2026, 12, 15)),
+        ("in 3 Tagen", TUESDAY, date(2026, 12, 4)),
+        ("in drei Tagen", TUESDAY, date(2026, 12, 4)),
+        ("morgen in einer Woche", TUESDAY, date(2026, 12, 9)),
+        # calendar weeks: the Monday, or today within the current week
+        ("KW 51", TUESDAY, date(2026, 12, 14)),
+        ("in der Kalenderwoche 2", TUESDAY, date(2027, 1, 11)),
+        ("KW49", TUESDAY, date(2026, 12, 1)),
+        # year boundary (30 Dec 2026, a Wednesday)
+        ("Montag", DEC_30, date(2027, 1, 4)),
+        ("am 2.1.", DEC_30, date(2027, 1, 2)),
+        ("KW 2", DEC_30, date(2027, 1, 11)),
+        ("KW 1", DEC_30, date(2027, 1, 4)),
+        ("morgen", DEC_30, date(2026, 12, 31)),
+        ("übermorgen", DEC_30, date(2027, 1, 1)),
+        # numeric without a year: this year from today on, otherwise next year
+        ("1.12.", TUESDAY, date(2026, 12, 1)),
+        ("1.12.", DEC_15, None),  # 1 Dec 2027 is too far ahead: the agent asks
+        # past or too far ahead: None, so the agent asks
+        ("am 30.11.2026", TUESDAY, None),
+        ("2026-11-30", TUESDAY, None),
+        ("10.12.2025", TUESDAY, None),
+        ("am 1.7.2027", TUESDAY, None),
+        ("am 1.6.2027", TUESDAY, date(2027, 6, 1)),
+    ],
+)
+def test_relative_german_dates_precedence_spans_and_bounds(text, received, expected):
+    assert resolve_german_date(text, received) == expected
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (date(2026, 12, 1), date(2026, 12, 1)),
+        (date(2026, 11, 30), None),
+        (date(2027, 6, 2), date(2027, 6, 2)),  # 183 days ahead
+        (date(2027, 6, 3), None),
+        (None, None),
+    ],
+)
+def test_plausible_requested_date_bounds(value, expected):
+    from alc.domain.orders import plausible_requested_date
+
+    assert plausible_requested_date(value, TUESDAY) == expected

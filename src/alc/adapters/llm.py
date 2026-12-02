@@ -19,7 +19,13 @@ from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
 from alc.domain.directory import Candidate, is_order_number
-from alc.domain.orders import BERLIN, Hints, parse_iso_date, resolve_german_date
+from alc.domain.orders import (
+    BERLIN,
+    Hints,
+    parse_iso_date,
+    plausible_requested_date,
+    resolve_german_date,
+)
 
 MAX_BODY_CHARS = 12_000
 # Worst-case time of one classify call is LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES);
@@ -234,9 +240,9 @@ class OpenAIAgentModel:
         out: _ExtractionOutput = await self._parse(
             load_named_prompt("extract"), user, _ExtractionOutput
         )
-        requested = resolve_german_date(out.requested_date_text, received_at) or parse_iso_date(
-            out.requested_date
-        )
+        requested = resolve_german_date(
+            out.requested_date_text, received_at
+        ) or plausible_requested_date(parse_iso_date(out.requested_date), received_at)
         quantity = (
             out.quantity if isinstance(out.quantity, int) and 0 < out.quantity < 100 else None
         )

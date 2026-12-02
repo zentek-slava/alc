@@ -297,26 +297,83 @@ _WEEKDAYS = {
 _WEEKDAY = re.compile(r"\b(" + "|".join(_WEEKDAYS) + r")\b", re.IGNORECASE)
 _NUMERIC = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)")
 _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_CALENDAR_WEEK = re.compile(r"\b(?:kw|kalenderwoche)\s*(\d{1,2})\b")
+_NUMBER_WORDS = {
+    "ein": 1,
+    "eine": 1,
+    "einem": 1,
+    "einer": 1,
+    "zwei": 2,
+    "drei": 3,
+    "vier": 4,
+    "fünf": 5,
+    "sechs": 6,
+    "sieben": 7,
+    "acht": 8,
+    "neun": 9,
+    "zehn": 10,
+}
+_SPAN = re.compile(
+    r"\bin\s+(\d{1,3}|" + "|".join(_NUMBER_WORDS) + r")\s+(tag|tagen|woche|wochen)\b"
+)
+# "morgen" is tomorrow unless it names a time of day: after "heute" or "am"
+# ("heute morgen", "am Morgen"); after a weekday a weekday or date wins anyway.
+_TOMORROW = re.compile(r"(?<!\bheute )(?<!\bam )\bmorgen\b")
+_DAY_AFTER_TOMORROW = re.compile(r"\bübermorgen\b")
+_TODAY = re.compile(r"\bheute\b")
+
+# A requested date must lie between the mail's day and this many days after it;
+# anything else is more likely a misreading than a real request, so the agent asks.
+MAX_DAYS_AHEAD = 183
 
 
 def berlin_date(at: datetime) -> date:
     return at.astimezone(BERLIN).date()
 
 
-def resolve_german_date(text: str | None, received_at: datetime) -> date | None:
-    """Resolve 'heute', 'morgen', 'übermorgen', weekday names ('nächsten Dienstag',
-    'am Freitag': the next such day after the received day) and numeric dates against
-    the day the mail was received in Europe/Berlin. None if nothing is recognised."""
-    if not text:
+def plausible_requested_date(value: date | None, received_at: datetime) -> date | None:
+    """`value` if it lies from the mail's day (Europe/Berlin) to MAX_DAYS_AHEAD days
+    after it, otherwise None."""
+    if value is None:
         return None
     today = berlin_date(received_at)
-    lower = text.lower()
-    if re.search(r"\bübermorgen\b", lower):
+    return value if today <= value <= today + timedelta(days=MAX_DAYS_AHEAD) else None
+
+
+def _numeric(match: re.Match, today: date) -> date | None:
+    day, month, year = int(match[1]), int(match[2]), match[3]
+    try:
+        if year:
+            return date(int(year) + (2000 if len(year) == 2 else 0), month, day)
+        candidate = date(today.year, month, day)
+        return candidate if candidate >= today else date(today.year + 1, month, day)
+    except ValueError:
+        return None
+
+
+def _calendar_week(week: int, today: date) -> date | None:
+    """The Monday of ISO week `week` (today if that week has begun), this ISO year or,
+    if it is over, the next."""
+    iso_year = today.isocalendar().year
+    for year in (iso_year, iso_year + 1):
+        try:
+            monday = date.fromisocalendar(year, week, 1)
+        except ValueError:
+            continue
+        if monday + timedelta(days=6) >= today:
+            return max(monday, today)
+    return None
+
+
+def _anchor(lower: str, today: date) -> date:
+    if _DAY_AFTER_TOMORROW.search(lower):
         return today + timedelta(days=2)
-    if re.search(r"\bmorgen\b", lower):
+    if _TOMORROW.search(lower):
         return today + timedelta(days=1)
-    if re.search(r"\bheute\b", lower):
-        return today
+    return today
+
+
+def _resolve(lower: str, today: date) -> date | None:
     iso = _ISO.search(lower)
     if iso:
         try:
@@ -325,20 +382,42 @@ def resolve_german_date(text: str | None, received_at: datetime) -> date | None:
             return None
     numeric = _NUMERIC.search(lower)
     if numeric:
-        day, month, year = int(numeric[1]), int(numeric[2]), numeric[3]
-        try:
-            if year:
-                return date(int(year) + (2000 if len(year) == 2 else 0), month, day)
-            candidate = date(today.year, month, day)
-            return candidate if candidate >= today else date(today.year + 1, month, day)
-        except ValueError:
-            return None
+        return _numeric(numeric, today)
+    week = _CALENDAR_WEEK.search(lower)
+    if week:
+        return _calendar_week(int(week[1]), today)
+    span = _SPAN.search(lower)
+    if span:
+        count = int(span[1]) if span[1].isdigit() else _NUMBER_WORDS[span[1]]
+        days = count * 7 if span[2].startswith("woche") else count
+        return _anchor(lower, today) + timedelta(days=days)
     weekday = _WEEKDAY.search(lower)
     if weekday:
         target = _WEEKDAYS[weekday[1].lower()]
         ahead = (target - today.weekday()) % 7 or 7
         return today + timedelta(days=ahead)
+    if _DAY_AFTER_TOMORROW.search(lower) or _TOMORROW.search(lower):
+        return _anchor(lower, today)
+    if _TODAY.search(lower):
+        return today
     return None
+
+
+def resolve_german_date(text: str | None, received_at: datetime) -> date | None:
+    """Resolve a requested date as a German Sender writes it, against the day the mail
+    was received in Europe/Berlin.
+
+    Most specific first: an ISO or numeric date ('15.12.', '1.6.2027'), a calendar week
+    ('KW 2': its Monday), a span ('in einer Woche', 'heute in zwei Wochen', 'in 3
+    Tagen'), a weekday ('nächsten Dienstag': the next such day after the received day),
+    then 'übermorgen', 'morgen' and 'heute'. After a weekday or a date, 'morgen' is a
+    time of day ('Montag morgen früh' is Monday). A date before the mail's day or more
+    than MAX_DAYS_AHEAD days after it gives None, as does text with no date: the agent
+    then asks."""
+    if not text:
+        return None
+    today = berlin_date(received_at)
+    return plausible_requested_date(_resolve(text.lower(), today), received_at)
 
 
 def parse_iso_date(value: str | None) -> date | None:
