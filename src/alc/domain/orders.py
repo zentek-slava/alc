@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
-from alc.domain.directory import ORDER_NUMBER, DirectoryEntry
+from alc.domain.directory import DirectoryEntry, is_order_number
 from alc.domain.replies import BANNER_PREFIX
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -266,7 +266,7 @@ class Hints:
 
     @property
     def cited_orders(self) -> list[str]:
-        return [n.upper() for n in self.order_numbers if ORDER_NUMBER.match(n)][:3]
+        return [n.upper() for n in self.order_numbers if is_order_number(n)][:3]
 
 
 def merge_hints(old: Hints, new: Hints) -> Hints:

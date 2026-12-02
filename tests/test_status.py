@@ -307,3 +307,12 @@ def test_replica_tiles_are_capped_at_the_desired_count_keeping_the_newest():
 def test_replica_tiles_are_not_capped_when_the_desired_count_is_unknown():
     rows = [row("worker", instance=f"w-{n}") for n in range(3)]
     assert len(by_key(derive(inputs(rows)))["worker"].instances) == 3
+
+
+def test_a_url_without_https_reads_as_not_configured():
+    from alc.status.derive import split_detail
+
+    assert split_detail("Last refresh failed (URL must use https)") == (
+        "Last refresh failed",
+        "Not configured (URL must use https)",
+    )

@@ -18,7 +18,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
-from alc.domain.directory import ORDER_NUMBER, Candidate
+from alc.domain.directory import Candidate, is_order_number
 from alc.domain.orders import BERLIN, Hints, parse_iso_date, resolve_german_date
 
 MAX_BODY_CHARS = 12_000
@@ -247,7 +247,7 @@ class OpenAIAgentModel:
             city=_field(out.city),
             site_name=_field(out.site_name),
             order_numbers=[
-                n for n in (_field(x) or "" for x in out.order_numbers) if ORDER_NUMBER.match(n)
+                n for n in (_field(x) or "" for x in out.order_numbers) if is_order_number(n)
             ][:5],
             action=out.action,
             container=_field(out.container),

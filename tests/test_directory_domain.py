@@ -235,3 +235,15 @@ def test_postcode_alone_never_resolves():
 def test_no_candidate_is_unclear():
     decision = decide_resolution([])
     assert decision.resolved is None and decision.needs_tie_break == ()
+
+
+def test_order_numbers_and_patterns_match_as_a_whole():
+    from alc.domain.directory import ORDER_NUMBER, PATTERN, is_order_number
+    from alc.domain.orders import Hints
+
+    assert is_order_number("EN12345678") and is_order_number("en12345678")
+    assert not is_order_number("EN12345678\n")
+    assert ORDER_NUMBER.fullmatch("EN12345678\n") is None
+    assert PATTERN.fullmatch("EN26%\n") is None
+    assert Hints(order_numbers=["EN12345678\n", "EN87654321"]).cited_orders == ["EN87654321"]
+    assert ScanCursor.from_json('{"pending": ["EN26\\n", "EN25"]}').pending == ["EN25"]

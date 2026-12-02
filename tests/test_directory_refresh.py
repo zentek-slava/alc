@@ -155,3 +155,15 @@ async def test_not_configured_is_offline_without_calls():
     await r.run_once()
     assert history.patterns == []
     assert status.last("snowflake")["detail"] == "Last refresh failed (not configured)"
+
+
+async def test_a_url_without_https_is_offline_and_named():
+    from alc.adapters.order_history import HttpOrderHistory
+
+    history = HttpOrderHistory(url="http://orders.example.test/api", api_key="test-key-not-real")
+    status = FakeStatusStore()
+    r, _ = refresher(history, status=status)
+    result = await r.run_once()
+    await history.aclose()
+    assert result.error == "URL must use https"
+    assert status.last("snowflake")["detail"] == "Last refresh failed (URL must use https)"

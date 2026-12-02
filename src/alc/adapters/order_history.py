@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import httpx
 
-from alc.domain.directory import PATTERN, OrderRow, minimise_row
+from alc.adapters import url_problem
+from alc.domain.directory import OrderRow, is_pattern, minimise_row
 
 TIMEOUT_SECONDS = 60.0
 
@@ -29,18 +30,26 @@ class HttpOrderHistory:
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(TIMEOUT_SECONDS))
 
     @property
+    def not_configured_reason(self) -> str | None:
+        """Why no call can be made ("not configured", "URL must use https"), or None."""
+        if not self._api_key:
+            return "not configured"
+        return url_problem(self._url)
+
+    @property
     def configured(self) -> bool:
-        return bool(self._url and self._api_key)
+        return self.not_configured_reason is None
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
     async def orders_matching(self, pattern: str) -> list[OrderRow]:
         """Order positions whose order number matches `pattern` (exact, or prefix + '%')."""
-        if not isinstance(pattern, str) or not PATTERN.match(pattern) or len(pattern) < 4:
+        if not is_pattern(pattern) or len(pattern) < 4:
             raise ValueError("pattern must be EN + digits, optionally ending in %")
-        if not self.configured:
-            raise OrderHistoryError("Order history not configured (not configured)")
+        reason = self.not_configured_reason
+        if reason:
+            raise OrderHistoryError(f"Order history not configured ({reason})")
         try:
             response = await self._http.post(
                 self._url, headers={"X-API-Key": self._api_key}, json={"en_number": pattern}

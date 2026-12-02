@@ -60,8 +60,20 @@ _INT_FIELDS = {"planned_quantity", "actual_quantity"}
 MAX_TEXT = 300
 
 # Order history writes order numbers as "En" + 8 digits; Senders and models write "EN".
-ORDER_NUMBER = re.compile(r"^EN\d{8}$", re.IGNORECASE)
-PATTERN = re.compile(r"^EN\d{0,8}%?$")
+# Both are matched against the whole string (`fullmatch`): with `match`, a `$` would
+# also accept a trailing newline.
+ORDER_NUMBER = re.compile(r"EN\d{8}", re.IGNORECASE)
+PATTERN = re.compile(r"EN\d{0,8}%?")
+
+
+def is_order_number(value: object) -> bool:
+    return isinstance(value, str) and ORDER_NUMBER.fullmatch(value) is not None
+
+
+def is_pattern(value: object) -> bool:
+    return isinstance(value, str) and PATTERN.fullmatch(value) is not None
+
+
 ROW_CAP = 400  # the order-history service returns at most this many rows per call
 FULL_PATTERN_LENGTH = 10  # "EN" + 8 digits
 
@@ -287,7 +299,7 @@ class ScanCursor:
         if not text:
             return cls()
         data = json.loads(text)
-        pending = [p for p in data.get("pending", []) if isinstance(p, str) and PATTERN.match(p)]
+        pending = [p for p in data.get("pending", []) if is_pattern(p)]
         return cls(
             pending=pending,
             cycle=int(data.get("cycle", 0)),

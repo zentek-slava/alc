@@ -30,7 +30,14 @@ log = get_logger(__name__)
 SENDGRID_URL = "https://api.sendgrid.com/v3/mail/send"
 TIMEOUT_SECONDS = 20.0
 MAX_SUBJECT = 200
-_ADDRESS = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+_ADDRESS = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+
+
+def is_address(value: str) -> bool:
+    """A plain mail address, as the whole string (a trailing newline does not pass)."""
+    return _ADDRESS.fullmatch(value) is not None
+
+
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 
 
@@ -112,9 +119,9 @@ class SendGridMailSender:
             return "not configured"
         if not self._allowlist:
             return "Allowlist empty"
-        if not _ADDRESS.match(self._allowlist[0]):
+        if not is_address(self._allowlist[0]):
             return "Allowlist invalid"
-        if not self._mail_from or not _ADDRESS.match(self._mail_from):
+        if not self._mail_from or not is_address(self._mail_from):
             return "Sender address missing"
         return None
 
@@ -148,7 +155,7 @@ class SendGridMailSender:
                 "open_tracking": {"enable": False},
             },
         }
-        if self._reply_to and _ADDRESS.match(self._reply_to):
+        if self._reply_to and is_address(self._reply_to):
             payload["reply_to"] = {"email": self._reply_to}
         _assert_allowlisted(payload, self._allowlist)
 

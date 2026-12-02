@@ -89,10 +89,11 @@ class DirectoryRefresher:
     async def run_once(self) -> RefreshResult:
         now = self._clock()
         if not getattr(self._history, "configured", True):
+            why = getattr(self._history, "not_configured_reason", None) or "not configured"
             await self._status.report(
-                c.SNOWFLAKE, INSTANCE, "offline", "Last refresh failed (not configured)", ok=False
+                c.SNOWFLAKE, INSTANCE, "offline", f"Last refresh failed ({why})", ok=False
             )
-            return RefreshResult(0, 0, False, "not configured")
+            return RefreshResult(0, 0, False, why)
 
         cursor = await self._directory.load_cursor()
         if not cursor.pending:
