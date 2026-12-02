@@ -21,6 +21,7 @@ NODE_W = 150
 HALF_W = NODE_W // 2
 HALF_H = 40  # nominal; tiles size to their content and edges end underneath them
 PITCH = 130  # vertical distance between stacked replicas
+SALESFORCE_DROP = 190  # Scheduler to Salesforce (room for the label between them)
 
 COL = (80, 320, 560, 800, 1040)
 TOP = 100  # centre line of the top band (externals, OpenAI)
@@ -183,9 +184,11 @@ def layout_graph(graph: SystemGraph) -> GraphLayout:
         pos[node.id] = Point(COL[4], bottom + (len(webs) + i) * PITCH)
     # Order history sits low, between the Workers (lookups) and the Scheduler (refresh).
     pos[c.SNOWFLAKE] = Point(COL[2], bottom)
-    # Salesforce sits under the Scheduler, whose timer pass asks for its Cases.
+    # Salesforce sits under the Scheduler, whose timer pass asks for its Cases, far
+    # enough down that the edge's label fits between the two (taller) tiles.
     if c.SALESFORCE not in TOP_BAND:
-        pos[c.SALESFORCE] = Point(COL[4], bottom + (len(webs) + len(schedulers)) * PITCH)
+        last = bottom + (len(webs) + max(len(schedulers), 1) - 1) * PITCH
+        pos[c.SALESFORCE] = Point(COL[4], last + SALESFORCE_DROP)
     lowest = max(p.y for p in pos.values())
     height = _snap(lowest + HALF_H + 50)
 

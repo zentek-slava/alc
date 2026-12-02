@@ -113,7 +113,8 @@ DESCRIPTIONS = {
     "details and reads the Sender's answer to a summary.",
     c.SNOWFLAKE: "Order history, read-only: fills the Location directory for Customer "
     "Resolution and looks up orders a Sender cites.",
-    c.SENDGRID: "Sends Agent Replies. Every reply is redirected to the first allowlisted "
+    c.SENDGRID: "Sends Agent Replies (the Worker's, and the Scheduler's reminders). Every reply "
+    "is redirected to the first allowlisted "
     "address; nothing reaches a Sender.",
     c.SALESFORCE: "Receives a Case in the test org (sandbox) when an Order Draft is "
     "Stalled, so a person follows up. Only while the switch is on; otherwise the Case is "
