@@ -680,9 +680,9 @@ class OrderDraftSteps:
             if text
             else "unclear"
         )
-        # A confirmation must also read as a plain agreement (alc.domain.answers).
-        intent = checked_intent(intent, text)
         draft = await self._draft(state)
+        # A confirmation must also read as a plain agreement (alc.domain.answers).
+        intent = checked_intent(intent, text, draft.requested_date)
         log.info("confirmation_answer", conversation_id=state["conversation_id"], intent=intent)
         fingerprint = summary_fingerprint(draft)
         if intent in ("confirm", "decline") and await self._later_mail_waiting(state):
