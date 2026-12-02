@@ -66,6 +66,14 @@ _Avoid_: Status, phase, step
 Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, the language model was unavailable, processing failed repeatedly, or the Conversation reached its mail limit without a confirmed order.
 _Avoid_: Error, failure reason
 
+**Reminder**:
+The one Agent Reply per waiting period that the scheduler's timer pass sends when the Sender has not answered for 3 days. In Awaiting Confirmation, when the last summary is not known to have reached the Sender as the draft is now, the summary is sent again instead.
+_Avoid_: Follow-up, nudge
+
+**Stalled**:
+The final Draft State of an Order Draft whose Sender did not answer for 7 days; set by the timer pass, never while an answer is waiting to be processed or the agent is paused. A Salesforce Case asks a person to follow up (Stubbed while its switch is off). A later mail from the Sender is a new Inbound Mail that follows the Conversation.
+_Avoid_: Expired, timed out, abandoned
+
 **Step log**:
 The record of each step the agent took in a Conversation (which step, when, what started it, and the Order Draft's structured fields afterwards), shown on the Agent page. Never holds mail text.
 _Avoid_: Trace, audit trail (the audit log is separate)
