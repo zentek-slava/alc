@@ -595,7 +595,7 @@ class KnowledgeUseRow(Base):
 
 LLM_PURPOSE_CHECK = (
     "purpose IN ('classification', 'extraction', 'resolution_tiebreak', "
-    "'reply_interpretation', 'embedding')"
+    "'reply_interpretation', 'embedding', 'benchmark', 'pseudonymisation')"
 )
 
 
@@ -658,3 +658,189 @@ class ScalingSampleRow(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
     queue_depth: Mapped[int | None] = mapped_column(Integer)
     workers: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+# --- Feedback Cases and the Benchmark (ADR-0002, checklist A4) ---------------------------
+
+FEEDBACK_STAGE_CHECK = (
+    "stage IN ('classification', 'extraction', 'resolution', 'details', "
+    "'reply_interpretation', 'other')"
+)
+FEEDBACK_WHAT_CHECK = (
+    "what_wrong IN ('category', 'customer_location', 'order_details', 'asking', "
+    "'reply_understanding', 'other')"
+)
+
+
+class FeedbackCaseRow(Base):
+    """An Inbound Mail a person marked as wrongly handled, pseudonymised.
+
+    Exempt from the retention purge: the purge deletes the source mail and Conversation
+    and the soft references below become NULL (ON DELETE SET NULL); nothing else of the
+    case changes. `pending_expected` / `pending_note` hold the person's raw input only
+    until the worker has pseudonymised the case (minutes), then they are cleared.
+    """
+
+    __tablename__ = "feedback_case"
+    __table_args__ = (
+        CheckConstraint(FEEDBACK_STAGE_CHECK, name="ck_feedback_case_stage"),
+        CheckConstraint(FEEDBACK_WHAT_CHECK, name="ck_feedback_case_what_wrong"),
+        CheckConstraint(
+            "status IN ('open', 'addressed', 'dismissed')", name="ck_feedback_case_status"
+        ),
+        CheckConstraint(
+            "pseudonymisation IN ('pending', 'done', 'blocked')",
+            name="ck_feedback_case_pseudonymisation",
+        ),
+        CheckConstraint("char_length(note) <= 500", name="ck_feedback_case_note_length"),
+        Index("ix_feedback_case_status", "status", "created_at"),
+        Index("ix_feedback_case_pseudonymisation", "pseudonymisation", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_by: Mapped[str] = mapped_column(String(150), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    what_wrong: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    status_changed_by: Mapped[str | None] = mapped_column(String(150))
+    status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Soft references to the originals; NULL once retention has purged them.
+    inbound_mail_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("inbound_mail.id", ondelete="SET NULL")
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL")
+    )
+    pseudonymisation: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    pseudonymisation_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    blocked_reason: Mapped[str | None] = mapped_column(String(64))
+    replaced_count: Mapped[int | None] = mapped_column(Integer)
+    pending_expected: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    pending_note: Mapped[str | None] = mapped_column(Text)
+    pseudonymised_input: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    actual_output: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    expected_output: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    note: Mapped[str | None] = mapped_column(Text)
+    knowledge_used: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    prompt_version: Mapped[str | None] = mapped_column(String(64))
+    addressed_by_run: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("benchmark_run.id", ondelete="SET NULL")
+    )
+
+
+class BenchmarkRunRow(Base):
+    """One Benchmark run: every open and addressed Feedback Case replayed and scored."""
+
+    __tablename__ = "benchmark_run"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('queued', 'running', 'finished', 'stopped', 'failed')",
+            name="ck_benchmark_run_state",
+        ),
+        CheckConstraint("trigger IN ('ui', 'skill', 'cli')", name="ck_benchmark_run_trigger"),
+        CheckConstraint("mode IN ('in_cluster', 'external')", name="ck_benchmark_run_mode"),
+        Index("ix_benchmark_run_created_at", "created_at"),
+        Index("ix_benchmark_run_state", "state"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    requested_by: Mapped[str] = mapped_column(String(150), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    # in_cluster: replayed by the worker or the CLI in a pod; external: replayed on a
+    # developer machine (working-copy prompts) and posted through the skill API.
+    mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="in_cluster", server_default="in_cluster"
+    )
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    prompt_version: Mapped[str | None] = mapped_column(String(64))
+    # Open Knowledge Proposals treated as active (what-if); empty for a plain run.
+    proposal_ids: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    # Active entry ids and versions at the start, and the proposals included.
+    knowledge_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    totals: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    progress_done: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    progress_total: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Estimated cost of the run's model calls (llm_usage, purpose 'benchmark', while it
+    # ran); None for a run replayed outside the cluster (not recorded here).
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    error: Mapped[str | None] = mapped_column(String(120))
+
+
+class BenchmarkResultRow(Base):
+    __tablename__ = "benchmark_result"
+    __table_args__ = (
+        Index("ux_benchmark_result_run_case", "run_id", "case_id", unique=True),
+        Index("ix_benchmark_result_case", "case_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("benchmark_run.id", ondelete="CASCADE"), nullable=False
+    )
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("feedback_case.id", ondelete="CASCADE"), nullable=False
+    )
+    # None: the replay failed (e.g. the provider was unavailable); not scored.
+    passed: Mapped[bool | None] = mapped_column(Boolean)
+    detail: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+
+
+class ConversationCandidateRow(Base):
+    """A Customer and Location the agent saw for a Conversation (search results and
+    looked-up Locations), so a person can name the right one in a Feedback Case. Ids
+    only; deleted with the Conversation."""
+
+    __tablename__ = "conversation_candidate"
+    __table_args__ = (
+        Index(
+            "ux_conversation_candidate",
+            "conversation_id",
+            "customer_number",
+            "location_id",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="CASCADE"), nullable=False
+    )
+    customer_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    location_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    score: Mapped[float | None] = mapped_column(Float)
+    seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

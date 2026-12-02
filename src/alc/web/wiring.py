@@ -13,6 +13,7 @@ from alc.config import Settings
 from alc.db.agent_steps import SqlAgentLog
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
+from alc.db.feedback import SqlFeedbackStore
 from alc.db.knowledge import SqlEmbeddingHealth, SqlKnowledgeStore
 from alc.db.llm_usage import SqlAppSettings, SqlUsageStore
 from alc.db.repositories import (
@@ -91,6 +92,8 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 costs=CostService(usage=usage, settings=app_settings, prices=prices),
                 burst=SqlBurstMail(sessions),
                 scaling_history=SqlScalingSamples(sessions).recent,
+                feedback=SqlFeedbackStore(sessions),
+                directory=SqlLocationDirectory(sessions),
             )
     finally:
         stop.set()

@@ -21,6 +21,7 @@
   <div class="panel__actions">
     {{ button("Back to Inbox", "quiet", href="/inbox", icon_name="back") }}
     {{ button("See how the agent handled this", "secondary", href="/agent?conversation=" ~ view.conversation.id, icon_name="agent") }}
+    {{ button("Mark as incorrect", "quiet", href="/conversations/" ~ view.conversation.id ~ "/feedback", icon_name="feedback") }}
   </div>
 </header>
 <div class="split">

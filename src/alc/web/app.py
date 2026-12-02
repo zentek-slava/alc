@@ -31,6 +31,8 @@ from alc.agent.inspect import Activity
 from alc.config import Settings, get_settings
 from alc.domain import category_tone
 from alc.domain.burst import BURST_CHOICES, STAND_IN_NOTE, burst_mails
+from alc.domain.feedback import STATUS_NAMES as FEEDBACK_STATUS_NAMES
+from alc.domain.feedback import STATUS_TONES as FEEDBACK_STATUS_TONES
 from alc.domain.orders import (
     ACTION_NAMES,
     FINAL_STATES,
@@ -45,6 +47,7 @@ from alc.domain.orders import (
     reply_state_tone,
 )
 from alc.domain.timers import is_waiting
+from alc.job_usage import JOB_PURPOSE_NAMES
 from alc.llm_usage import PURPOSE_NAMES
 from alc.logging import get_logger
 from alc.queue import dedup_id
@@ -55,6 +58,7 @@ from alc.status.scaling import WINDOW as SCALING_WINDOW
 from alc.status.scaling import ScalingView, scaling_view
 from alc.web import throttle
 from alc.web.agent_layout import AgentPicture, agent_picture
+from alc.web.feedback import add_feedback_routes
 from alc.web.graph_layout import GraphLayout, layout_graph
 from alc.web.knowledge import add_knowledge_routes
 from alc.web.security import (
@@ -849,6 +853,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             missing=False,
             conversation_id=None,
             layout_key="overview",
+            feedback_cases=None,
+            status_names=FEEDBACK_STATUS_NAMES,
+            status_tones=FEEDBACK_STATUS_TONES,
         )
         try:
             conversation_id = uuid.UUID(conversation) if conversation else None
@@ -867,6 +874,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
                     else:
                         context["run"] = run
                         context["conversation_id"] = conversation_id
+                        context["feedback_cases"] = await _feedback_cases(request, conversation_id)
                         context["layout_key"] = (
                             f"{conversation_id}:{len(run.path)}:{run.current}:{len(run.steps)}"
                         )
@@ -879,6 +887,17 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             log.warning("agent_page_failed", error=type(exc).__name__)
             context["available"] = False
         return context
+
+    async def _feedback_cases(request: Request, conversation_id: uuid.UUID):
+        """The Feedback Cases about this Conversation (None: Feedback not wired)."""
+        feedback = svc(request).feedback
+        if feedback is None:
+            return None
+        try:
+            return await feedback.cases_for_conversation(conversation_id)
+        except Exception as exc:
+            log.warning("feedback_cases_failed", error=type(exc).__name__)
+            return None
 
     async def _costs(request: Request):
         """The cost panel's numbers (None: not wired or unreadable just now)."""
@@ -896,7 +915,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         context = await _agent_context(request, conversation, None, full=True)
         context["cost_wired"] = svc(request).costs is not None and context["run"] is None
         context["costs"] = await _costs(request) if context["cost_wired"] else None
-        context["purpose_names"] = PURPOSE_NAMES
+        context["purpose_names"] = {**PURPOSE_NAMES, **JOB_PURPOSE_NAMES}
         context["limit_value"] = ""
         context["limit_error"] = None
         return context
@@ -948,7 +967,8 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         context["send_edges"] = layout != context["layout_key"]
         return render(request, "_agent_live.html", **context)
 
-    add_knowledge_routes(app, settings=settings, render=render, svc=svc)
+    skill_caller = add_knowledge_routes(app, settings=settings, render=render, svc=svc)
+    add_feedback_routes(app, settings=settings, render=render, svc=svc, skill_caller=skill_caller)
     return app
 
 

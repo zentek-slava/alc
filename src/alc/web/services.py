@@ -76,3 +76,7 @@ class WebServices:
     burst: Any = None
     # The scaling history for the Architecture page: (window) -> [ScalingSample].
     scaling_history: Callable[[Any], Awaitable[list]] | None = None
+    # Feedback Cases and Benchmark runs (alc.db.feedback.SqlFeedbackStore).
+    feedback: Any = None
+    # The Location Directory, for the candidates on "Mark as incorrect".
+    directory: Any = None

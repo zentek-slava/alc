@@ -12,6 +12,7 @@
   </div>
   <div class="panel__actions">
     {%- if mail.conversation_id %}{{ button("Open Conversation", "secondary", href="/conversations/" ~ mail.conversation_id, icon_name="conversation") }}{% endif %}
+    {{ button("Mark as incorrect", "quiet", href="/inbound-mail/" ~ mail.id ~ "/feedback", icon_name="feedback") }}
     {{ button("Back to Inbox", "quiet" if mail.conversation_id else "secondary", href="/inbox", icon_name="back") }}
   </div>
 </header>

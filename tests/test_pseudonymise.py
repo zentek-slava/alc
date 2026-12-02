@@ -1,0 +1,238 @@
+"""Pseudonymisation of Feedback Cases (checklist A4), with adversarial inputs.
+
+Every name, company, address and number here is invented.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+
+import pytest
+
+from alc.domain.pseudonymise import (
+    CITY_NAMES,
+    COMPANY,
+    PERSON,
+    Pseudonymiser,
+    base_form,
+    variant_pattern,
+)
+
+
+def p(seed: int = 7) -> Pseudonymiser:
+    return Pseudonymiser(random.Random(seed))  # noqa: S311 - deterministic test seeds
+
+
+def test_base_form_folds_case_umlauts_and_sharp_s():
+    assert base_form("Müller") == base_form("MUELLER") == base_form("muller") == "muller"
+    assert base_form("Straße") == base_form("STRASSE") == "strasse"
+    assert re.fullmatch(variant_pattern("muller"), "Mueller", re.IGNORECASE)
+    assert re.fullmatch(variant_pattern("strasse"), "Straße", re.IGNORECASE)
+
+
+def test_same_company_gets_the_same_placeholder_everywhere_in_a_case():
+    ps = p()
+    name = ps.company("Kranzhuber Bau GmbH")
+    assert "Kranzhuber" not in name and name.endswith(" Bau GmbH")
+    text = ps.text(
+        "Hallo, hier KRANZHUBER BAU. Die kranzhuber-Baustelle braucht eine Mulde.\n"
+        "Kranzhuber Bau GmbH"
+    )
+    stem = name.split()[0]
+    assert "kranzhuber" not in text.lower()
+    assert text.count(stem.upper()) == 1 and text.count(stem.lower()) == 1
+    assert text.endswith(name)
+    assert ps.company("Kranzhuber Bau GmbH") == name  # memoised
+    assert ps.verify([text, name]).ok
+
+
+def test_umlaut_and_sharp_s_variants_of_a_name_are_all_replaced():
+    ps = p()
+    ps.person("Jürgen Weißgerber")
+    text = ps.text("Gruss an Juergen Weissgerber, JÜRGEN WEISSGERBER und Jurgen Weisgerber")
+    assert "rgen" not in text.lower()
+    assert "gerber" not in text.lower()  # "Weisgerber" (one s) is caught as well
+    assert ps.verify([text]).ok
+
+
+def test_short_names_are_replaced_only_as_whole_words_long_ones_inside_words():
+    ps = p()
+    ps.person("Ina Bergholtz")
+    text = ps.text("Ina meinte: Bergholtzstraße 4 in Kleinstadt, bei Gina und Inaktiv.")
+    assert "Gina" in text and "Inaktiv" in text  # "Ina" only as a word
+    assert "Ina " not in text
+    assert "bergholtz" not in base_form(text)  # 5+ letters, even inside a longer word
+    assert ps.verify([text]).ok
+
+
+def test_line_broken_address_signature_and_contacts():
+    ps = p()
+    body = (
+        "Sehr geehrte Damen und Herren,\n\n"
+        "bitte tauschen Sie am Freitag, 12.12.2026, die 7 m³ Absetzmulde Bauschutt.\n"
+        "Lieferadresse:\nLindwurmstraße\n17a\n81234 Ansbachtal\n\n"
+        "Mit freundlichen Grüßen\nTheodor Quastenberg\nDisposition\n"
+        "Kranzhuber Bau GmbH | Tel. 0711 / 123 456-78 | Mobil +49 171 2345678\n"
+        "t.quastenberg@kranzhuber-bau.example | www.kranzhuber-bau.example\n"
+        "IBAN DE12 5001 0517 0648 4898 90 | USt-IdNr. DE123456789"
+    )
+    ps.company("Kranzhuber Bau GmbH")
+    out = ps.text(body)
+    for secret in (
+        "Quastenberg", "Theodor", "Kranzhuber", "Lindwurm", "Ansbachtal", "81234",
+        "0711", "2345678", "kranzhuber-bau", "5001", "123456789",
+    ):  # fmt: skip
+        assert secret.lower() not in out.lower(), secret
+    # what the agent must interpret survives
+    for kept in ("Freitag", "12.12.2026", "7 m³", "Absetzmulde", "Bauschutt", "tauschen"):
+        assert kept in out, kept
+    assert "81" in out  # the postcode keeps its region digits
+    assert ps.verify([out]).ok
+
+
+def test_quoted_reply_chain_and_header_names():
+    ps = p()
+    body = (
+        "Ja, bitte so ausführen.\n\n"
+        "Von: Waltraud Pfefferkorn <w.pfefferkorn@example.org>\n"
+        "Gesendet: Montag, 1. Dezember 2026 09:12\n"
+        "> Sehr geehrte Frau Pfefferkorn,\n"
+        "> wir bestätigen Ihren Auftrag EN26012345 für Herrn Dr. Ostermeyer.\n"
+    )
+    out = ps.text(body)
+    for secret in ("Waltraud", "Pfefferkorn", "Ostermeyer", "pfefferkorn@", "EN26012345"):
+        assert secret.lower() not in out.lower(), secret
+    assert "Montag" in out and "Ja, bitte so ausführen." in out
+    assert re.search(r"EN26\d{6}", out)  # same shape, year kept
+    assert ps.verify([out]).ok
+
+
+def test_numbers_keep_their_shape_and_are_consistent_with_structured_values():
+    ps = p()
+    customer = ps.number("100234")
+    location = ps.number("L-5521")
+    order = ps.order_number("EN25098765")
+    assert re.fullmatch(r"\d{6}", customer) and customer != "100234"
+    assert re.fullmatch(r"L-\d{4}", location) and location != "L-5521"
+    assert order.startswith("EN25") and len(order) == 10 and order != "EN25098765"
+    text = ps.text("Kd-Nr. 100234, Standort L-5521, letzter Auftrag en25098765.")
+    assert customer in text and location in text and order in text
+    assert ps.verify([text]).ok
+
+
+def test_postcode_keeps_region_and_city_maps_to_an_invented_city():
+    ps = p()
+    assert ps.postcode("70565")[:2] == "70" and ps.postcode("70565") != "70565"
+    city = ps.city("Stuttgart")
+    assert city in CITY_NAMES
+    out = ps.text("Abholung in 70565 Stuttgart-Vaihingen und Stuttgart Mitte")
+    assert "stuttgart" not in out.lower()
+    assert "Vaihingen" not in out  # the city after a postcode is learned from the pattern
+    assert ps.verify([out]).ok
+
+
+def test_unknown_large_city_in_a_signature_is_replaced():
+    ps = p()
+    out = ps.text("Viele Grüße aus Hamburg")
+    assert "Hamburg" not in out and ps.verify([out]).ok
+
+
+def test_dates_weekdays_sizes_waste_types_and_quantities_are_kept():
+    ps = p()
+    text = (
+        "Bitte nächsten Dienstag (09.12.2026) zwei 10 m³ Abrollcontainer Holz A2 stellen, "
+        "Mittwoch 2026-12-10 leeren, 3 Stück, ab 07:30 Uhr."
+    )
+    assert ps.text(text) == text
+
+
+def test_names_equal_to_words_the_agent_needs_are_a_known_limit():
+    ps = p()
+    ps.person("Paul Freitag")  # a surname that is a weekday stays (documented limit)
+    out = ps.text("Bitte am Freitag holen. Gruß Paul")
+    assert "am Freitag holen" in out and "Paul" not in out
+
+
+def test_model_spans_are_registered_and_applied_everywhere():
+    ps = p()
+    first = ps.run(["Die Firma Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
+    assert "Okonomo" in first[0]  # nothing knew it yet
+    taken = ps.add_spans(
+        [("Okonomo", COMPANY), ("Halde Wiesgrund", "other"), ("not in text", PERSON)],
+        "\n".join(first),
+    )
+    assert taken == 2
+    final = ps.run(["Die Firma Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
+    assert all("Okonomo" not in t and "Wiesgrund" not in t for t in final)
+    assert ps.verify(final).ok
+
+
+def test_model_spans_cannot_target_placeholders_or_hallucinate():
+    ps = p()
+    out = ps.text("Gruß\nTheodor Quastenberg")
+    placeholder = out.split("\n")[-1]
+    assert ps.add_spans([(placeholder, PERSON)], out) == 0
+    assert ps.add_spans([("Ganz woanders", PERSON)], out) == 0
+
+
+def test_verifier_fails_closed_on_any_remaining_known_value_or_pattern():
+    ps = p()
+    ps.person("Theodor Quastenberg")
+    ps.number("100234")
+    assert not ps.verify(["Gruß, QUASTENBERG"]).ok
+    assert "known:person" in ps.verify(["Gruß, Quastenberg"]).leaks
+    assert "known:number" in ps.verify(["Kunde 100 234"]).leaks
+    for leak in (
+        "a@b.example",
+        "https://intern.example/x",
+        "0171 2345678",
+        "EN26000001",
+        "DE12 5001 0517 0648 4898 90",
+        "PLZ 45127",
+        "Konto 12345678",
+        "aus Dortmund",
+    ):
+        assert not ps.verify([f"Text {leak} Ende"]).ok, leak
+    # this case's own placeholders are not leaks
+    placeholder = ps.text("Gruß, Quastenberg")
+    assert ps.verify([placeholder]).ok
+
+
+def test_a_placeholder_house_number_cannot_mask_a_real_postcode():
+    ps = p()
+    ps.street("Lindwurmstraße 41")
+    ps._values[("house", "x")] = "41"  # force a short placeholder
+    ps.placeholders.add("41")
+    assert not ps.verify(["Leak: 41234"]).ok
+
+
+def test_a_real_word_equal_to_a_placeholder_fails_closed():
+    ps = p()
+    first = ps.person("Theodor Quastenberg")
+    placeholder_word = first.split()[-1]
+    ps.person(placeholder_word)  # e.g. found later by the model in another mail
+    assert "collision" in ps.verify(["x"]).leaks
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_placeholders_differ_from_the_real_value_for_any_seed(seed):
+    ps = p(seed)
+    assert ps.postcode("12345") != "12345"
+    assert ps.number("4711") != "4711"
+    assert base_form(ps.person("Kim").strip()) != "kim"
+
+
+def test_two_cases_get_independent_placeholders():
+    a = Pseudonymiser(random.Random(1))  # noqa: S311
+    b = Pseudonymiser(random.Random(2))  # noqa: S311
+    names = {a.company("Kranzhuber Bau"), b.company("Kranzhuber Bau")}
+    assert len(names) == 2  # nothing ties one case's placeholders to another's
+
+
+def test_iso_timestamps_are_kept_and_pass_the_verifier():
+    ps = p()
+    stamp = "2026-12-01T08:15:00+00:00"
+    assert ps.text(f"Eingang {stamp}, Kunde 4711203").startswith(f"Eingang {stamp}, Kunde ")
+    assert ps.verify([stamp, "2026-12-01T08:15:00.123456Z"]).ok
+    assert not ps.verify(["2026-12-01 4711203"]).ok
