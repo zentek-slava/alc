@@ -75,4 +75,4 @@ The app chart is installed twice. The `alc-postgres` release renders only Postgr
 
 Requirements: docker, k3d, helm, terraform, kubectl. The UI is at http://localhost:8080.
 
-The local values switch on the "Simulate Sender reply" developer tool on the Conversation page (`config.devToolsEnabled`, env `DEV_TOOLS_ENABLED`; the application default is off). It only adds a synthetic, marked Inbound Mail to a Conversation; it sends nothing.
+The "Simulate Sender reply" developer tool on the Conversation page (`config.devToolsEnabled`, env `DEV_TOOLS_ENABLED`) is off in the chart's defaults and in the application. The local cluster switches it on in `infra/helm/alc/values.local.yaml`, which the platform stage passes to the app release before its own values; any other deployment leaves that file out. The tool only adds a synthetic, marked Inbound Mail to a Conversation; it sends nothing.
