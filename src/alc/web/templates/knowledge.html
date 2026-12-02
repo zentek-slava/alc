@@ -17,7 +17,7 @@
     <h1>Knowledge</h1>
     <p class="muted">What the agent knows: definitions, rules and examples from Zentek staff that it consults while reading an Inbound Mail. Knowledge Proposals wait here for a person's approval.</p>
   </div>
-  {{ button("New Knowledge Entry", "primary", href="/knowledge/new") }}
+  {% if not (tab == "entries" and total == 0 and not q) %}{{ button("New Knowledge Entry", "primary", href="/knowledge/new") }}{% endif %}
 </header>
 
 {{ filter_row(tabs, tab, "/knowledge", "tab", "Knowledge sections") }}

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 
+from alc.adapters.llm import LLMError
 from alc.domain import InboundMail
 from alc.domain.knowledge import AppliesTo, KnowledgeEntry, embedding_text, query_text
 from alc.logging import get_logger
@@ -28,7 +29,11 @@ STATUS_INSTANCE = "embeddings"
 
 
 def _reason(exc: BaseException) -> str:
-    return "Timeout" if isinstance(exc, TimeoutError) else type(exc).__name__
+    if isinstance(exc, TimeoutError):
+        return "Timeout"
+    if isinstance(exc, LLMError) and str(exc):
+        return str(exc)  # the provider's error class, e.g. "PermissionDeniedError"
+    return type(exc).__name__
 
 
 class KnowledgeBase:

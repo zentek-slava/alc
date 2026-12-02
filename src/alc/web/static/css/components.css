@@ -451,7 +451,8 @@ a { color: var(--zt-blue-700); }
 .search__input { flex: 1 1 260px; min-width: 0; }
 .table__sub { display: block; font-size: var(--text-xs); max-width: 60ch; overflow-wrap: anywhere; }
 .form--narrow { max-width: 90ch; }
-.form__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-4); }
+.form__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-4); align-items: start; }
+.form__row .field { align-content: start; }
 .form__alert { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--tint-amber); border: 1px solid var(--zt-amber-500); }
 .field-group { display: grid; gap: var(--space-1); }
 .field__count { font-size: var(--text-xs); color: var(--zt-ink-600); justify-self: end; }
@@ -483,7 +484,9 @@ a { color: var(--zt-blue-700); }
 .confirm > summary { list-style: none; }
 .confirm > summary::-webkit-details-marker { display: none; }
 .confirm[open] > summary { box-shadow: none; opacity: 0.8; }
-.confirm__dialog { margin-top: var(--space-2); padding: var(--space-4); display: grid; gap: var(--space-3); max-width: 60ch; }
+.confirm__dialog { position: absolute; left: 0; top: 100%; z-index: 5; margin-top: var(--space-2); padding: var(--space-4); display: grid; gap: var(--space-3); width: max-content; max-width: min(60ch, 80vw); }
+/* it floats over the content below, so it is opaque like the graph payload popover */
+.confirm .confirm__dialog { background: var(--graph-pop-bg); box-shadow: var(--graph-pop-shadow); backdrop-filter: none; }
 .confirm__message { margin: 0; font-weight: 500; }
 .confirm__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
