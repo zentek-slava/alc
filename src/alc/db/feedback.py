@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import timedelta
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, null, or_, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -311,7 +311,7 @@ class SqlFeedbackStore:
                     knowledge_used=knowledge_used,
                     prompt_version=prompt_version,
                     replaced_count=replaced_count,
-                    pending_expected=None,
+                    pending_expected=null(),  # SQL NULL, not a JSON null
                     pending_note=None,
                     claimed_at=None,
                 )
@@ -334,7 +334,7 @@ class SqlFeedbackStore:
                 .values(
                     pseudonymisation="blocked",
                     blocked_reason=reason[:64],
-                    pending_expected=None,
+                    pending_expected=null(),  # SQL NULL, not a JSON null
                     pending_note=None,
                     claimed_at=None,
                 )

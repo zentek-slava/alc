@@ -25,7 +25,7 @@
   {% set run = row.run %}
   {% set t = run.totals or {} %}
   <tr{% if row.regressions %} class="is-regressed"{% endif %}>
-    <td class="nowrap tabular">{{ run.created_at|local_time }}</td>
+    <td class="nowrap tabular">{{ run.created_at|local_time }}{% if run.what_if %} {{ chip("What-if", "amber") }}{% endif %}</td>
     <td class="hide-narrow">{{ {"ui": "Feedback page", "skill": "Improvement skill", "cli": "Command line"}.get(run.trigger, run.trigger) }}{% if run.mode == "external" %} <span class="muted">(developer machine)</span>{% endif %}</td>
     <td class="nowrap tabular">
       {%- if run.state == "finished" -%}
@@ -45,7 +45,7 @@
       {%- else -%}<span class="muted">-</span>{%- endif -%}
     </td>
     <td class="hide-narrow">
-      <span class="chips">{% if run.what_if %}{{ chip("What-if", "amber") }}{% endif %}{% if run.proposal_ids %} {{ chip(run.proposal_ids|length ~ " open proposal" ~ ("" if run.proposal_ids|length == 1 else "s"), "blue") }}{% endif %}</span>
+      <span class="chips">{% if run.proposal_ids %}{{ chip(run.proposal_ids|length ~ " open proposal" ~ ("" if run.proposal_ids|length == 1 else "s"), "blue") }}{% endif %}</span>
       <span class="table__sub muted tabular">{{ run.prompt_version or "" }}</span>
     </td>
   </tr>

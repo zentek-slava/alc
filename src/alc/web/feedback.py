@@ -340,9 +340,11 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 errors={"what": "Choose what was wrong."},
             )
         what = WhatWrong(what_raw)
-        if view is not None and values.get("mail"):
-            chosen = next((m for m in mails if str(m.id) == values["mail"]), None)
-            mail = chosen or mail
+        if view is not None:
+            # the mail the form named; else the reply for a reply case, the first mail otherwise
+            default = mails[-1] if what is WhatWrong.REPLY_UNDERSTANDING else mails[0]
+            chosen = next((m for m in mails if str(m.id) == values.get("mail")), None)
+            mail = chosen or default
         choices = await _choices(request, view) if what is WhatWrong.CUSTOMER_LOCATION else []
         expected, errors = expected_from_form(what, values, [c.key for c in choices])
         note, note_error = clean_note(values.get("note"))

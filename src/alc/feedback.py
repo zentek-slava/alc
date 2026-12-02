@@ -198,7 +198,12 @@ class CaseBuilder:
                 "feedback_case_not_pseudonymised",
                 feedback_case_id=str(case_id),
                 leaks=list(verdict.leaks),
+                attempt=claim["attempts"],
             )
+            if claim["attempts"] < MAX_ATTEMPTS:
+                # Placeholders and the model's spans differ per attempt; nothing is stored.
+                await self._feedback.release_pending(case_id)
+                return "retry"
             return await self._block(case_id, "verifier:" + ",".join(verdict.leaks)[:50])
 
         used = []

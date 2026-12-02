@@ -3,7 +3,7 @@
     python3 .claude/skills/improve-interpretation/api.py get /api/feedback/cases?status=open
     python3 .claude/skills/improve-interpretation/api.py post /api/knowledge/proposals body.json
 
-ALC_URL (default http://localhost:8080) and SKILL_API_TOKEN come from `make skill-env`.
+ALC_URL and SKILL_API_TOKEN come from `make skill-env` (both required).
 Prints the JSON response; exits 1 on an HTTP error. Standard library only.
 """
 
@@ -24,7 +24,10 @@ def main(argv: list[str]) -> int:
     if not token:
         print('SKILL_API_TOKEN is not set: run eval "$(make skill-env)".', file=sys.stderr)
         return 2
-    base = os.environ.get("ALC_URL", "http://localhost:8080").rstrip("/")
+    base = os.environ.get("ALC_URL", "").rstrip("/")
+    if not base:
+        print('ALC_URL is not set: run eval "$(make skill-env)".', file=sys.stderr)
+        return 2
     method, path = argv[0].upper(), argv[1]
     if not path.startswith("/api/"):
         print("Only /api/ paths.", file=sys.stderr)

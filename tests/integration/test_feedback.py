@@ -140,8 +140,8 @@ def _builder(sessions, spans=None, seed=3) -> CaseBuilder:
     )
 
 
-async def _resolution_case(sessions, note="Firma Kranzhuber ist richtig, nicht Lindner."):
-    mail_id, conversation_id = await _conversation(sessions)
+async def _resolution_case(sessions, n=1, note="Firma Kranzhuber ist richtig, nicht Lindner."):
+    mail_id, conversation_id = await _conversation(sessions, n)
     feedback = SqlFeedbackStore(sessions)
     case_id = await feedback.create_case(
         stage=Stage.RESOLUTION,
@@ -200,8 +200,33 @@ async def test_without_a_model_or_when_the_verifier_objects_nothing_is_stored(se
     assert case.pseudonymisation is Pseudonymisation.BLOCKED
     assert case.input is None and case.note is None and case.blocked_reason
     async with sessions() as s:
-        row = await s.get(FeedbackCaseRow, case_id)
-        assert row.pending_expected is None and row.pending_note is None
+        raw = await s.scalar(
+            text(
+                "SELECT count(*) FROM feedback_case WHERE pending_expected IS NULL "
+                "AND pending_note IS NULL AND pseudonymised_input IS NULL AND note IS NULL"
+            )
+        )
+    assert raw == 1  # SQL NULL, not a JSON null
+
+    # The verifier objects: retried with fresh placeholders, then blocked without text.
+    feedback, case_id, _, _ = await _resolution_case(sessions, n=2)
+    from alc.domain import pseudonymise
+
+    real_verify = pseudonymise.Pseudonymiser.verify
+    pseudonymise.Pseudonymiser.verify = lambda self, texts: pseudonymise.Verdict(
+        False, ("pattern:number",)
+    )
+    try:
+        outcomes = []
+        for _ in range(3):
+            outcomes.append(await _builder(sessions).process(case_id))
+            async with sessions.begin() as s:  # what the sweep's claim timeout would do
+                await s.execute(text("UPDATE feedback_case SET claimed_at = NULL"))
+    finally:
+        pseudonymise.Pseudonymiser.verify = real_verify
+    assert outcomes == ["retry", "retry", "blocked"]
+    case = await feedback.get_case(case_id)
+    assert case.blocked_reason == "verifier:pattern:number" and case.input is None
 
 
 async def test_the_purge_nulls_the_references_and_keeps_the_case(sessions):
@@ -419,6 +444,25 @@ def test_mark_as_incorrect_needs_a_session_and_csrf_and_creates_a_case(web):
     # a mail outside the Order Draft loop: only the Category or something else
     page = client.get(f"/inbound-mail/{mail_id}/feedback").text
     assert "Mark as incorrect" in page
+
+    # a misunderstood reply is about the reply, unless the form names another mail
+    async def reply(sessions):
+        return await SqlConversationStore(sessions).add_simulated_reply(
+            conversation_id, "Ja, bitte so ausführen.", "admin"
+        )
+
+    reply_id = client.portal.call(_in_db(settings, reply))
+    r = client.post(
+        f"/conversations/{conversation_id}/feedback",
+        data={"what": "reply_understanding", "expected_intent": "confirm", "csrf_token": token},
+        follow_redirects=False,
+    )
+    reply_case = uuid.UUID(r.headers["location"].split("/")[3].split("?")[0])
+
+    async def mail_of(sessions):
+        return (await SqlFeedbackStore(sessions).get_case(reply_case)).inbound_mail_id
+
+    assert client.portal.call(_in_db(settings, mail_of)) == reply_id
 
     async def check(sessions):
         case = await SqlFeedbackStore(sessions).get_case(case_id)

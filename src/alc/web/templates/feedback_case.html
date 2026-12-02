@@ -46,7 +46,7 @@
 <p class="form__alert">{{ status_names[case.status] }} by {{ case.status_changed_by or "" }}{% if case.status_changed_at %} on <span class="tabular">{{ case.status_changed_at|local_time }}</span>{% endif %}{% if case.addressed_by_run %} with Benchmark run <span class="tabular">{{ (case.addressed_by_run|string)[:8] }}</span>{% endif %}{% if case.status_reason %}: {{ case.status_reason }}{% endif %}</p>
 {% endif %}
 
-<div id="case-body"{% if case.pseudonymisation.value == "pending" %} hx-get="/feedback/cases/{{ case.id }}" hx-trigger="every 3s" hx-select="#case-body" hx-swap="outerHTML"{% endif %}>
+<div id="case-body" class="feedback-case"{% if case.pseudonymisation.value == "pending" %} hx-get="/feedback/cases/{{ case.id }}" hx-trigger="every 3s" hx-select="#case-body" hx-swap="outerHTML"{% endif %}>
 {% if case.pseudonymisation.value == "pending" %}
 {% call panel("Being prepared", strong=True, id="pending") %}
 {{ empty("Replacing names, addresses and numbers", "The worker is pseudonymising this case. It appears here in a few seconds; nothing of the original mail is shown before that.") }}
