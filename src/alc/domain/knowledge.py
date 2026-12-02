@@ -186,9 +186,7 @@ def embedding_text(title: str, body: str) -> str:
     return f"{title}\n\n{body}"
 
 
-_MARKS = re.compile(
-    r"<<<\s*(KNOWLEDGE|MAIL|REQUEST)|(KNOWLEDGE|MAIL|REQUEST)\s*>>>", re.IGNORECASE
-)
+_MARKS = re.compile(r"<<<\s*(KNOWLEDGE|MAIL|REQUEST)|(KNOWLEDGE|MAIL|REQUEST)\s*>>>", re.IGNORECASE)
 
 
 def defang_marks(text: str) -> str:

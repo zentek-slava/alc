@@ -17,11 +17,14 @@ from alc.db.models import (
     AuditLogRow,
     ComponentStatusRow,
     InboundMailRow,
+    LlmUsageRow,
     LoginAttemptRow,
 )
 from alc.domain import Category, Classification, FetchedMail, InboundMail
 
 INSERT_CHUNK = 500
+# Language-model usage rows are kept this long (review 18): over a year of cost history.
+LLM_USAGE_RETENTION = timedelta(days=400)
 
 
 def _to_domain(row: InboundMailRow) -> InboundMail:
@@ -349,6 +352,10 @@ class SqlMaintenance:
                 )
             )
             deleted = result.rowcount or 0
+            # Language-model usage rows (ids and token counts only) go after 400 days.
+            usage = await s.execute(
+                delete(LlmUsageRow).where(LlmUsageRow.at < func.now() - LLM_USAGE_RETENTION)
+            )
             s.add(
                 AuditLogRow(
                     actor="scheduler",
@@ -357,6 +364,7 @@ class SqlMaintenance:
                     detail={
                         "deleted": deleted,
                         "conversations_deleted": len(conversations),
+                        "llm_usage_deleted": usage.rowcount or 0,
                         "retention_days": retention_days,
                     },
                 )
@@ -367,6 +375,11 @@ class SqlMaintenance:
         async with self._sessions.begin() as s:
             result = await s.execute(delete(column.class_).where(column < func.now() - older_than))
             return result.rowcount or 0
+
+    async def prune_llm_usage(self, older_than: timedelta | None = None) -> int:
+        """Language-model usage rows older than LLM_USAGE_RETENTION (part of the
+        retention purge above; callable on its own)."""
+        return await self._delete_older(LlmUsageRow.at, older_than or LLM_USAGE_RETENTION)
 
     async def prune_audit_log(self, older_than: timedelta) -> int:
         return await self._delete_older(AuditLogRow.at, older_than)

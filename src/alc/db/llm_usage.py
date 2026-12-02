@@ -108,12 +108,14 @@ class SqlUsageStore:
             async def spend(*where) -> Spend:
                 return _spend((await s.execute(select(*_SPEND_COLUMNS).where(*where))).one())
 
+            # Windows of Berlin calendar days (today and the days before it).
+            month_start = berlin_day_start(now, 29)
             today = await spend(LlmUsageRow.at >= today_start)
-            week = await spend(LlmUsageRow.at >= today_start - timedelta(days=6))
-            month = await spend(LlmUsageRow.at >= today_start - timedelta(days=29))
+            week = await spend(LlmUsageRow.at >= berlin_day_start(now, 6))
+            month = await spend(LlmUsageRow.at >= month_start)
             total = await spend()
             since = await s.scalar(select(func.min(LlmUsageRow.at)))
-            first_day = today_start - timedelta(days=days - 1)
+            first_day = berlin_day_start(now, days - 1)
             rows = await s.execute(
                 select(_BERLIN_DAY, *_SPEND_COLUMNS)
                 .where(LlmUsageRow.at >= first_day)
@@ -122,7 +124,7 @@ class SqlUsageStore:
             per_day = {d: _spend(rest) for d, *rest in rows}
             purposes = await s.execute(
                 select(LlmUsageRow.purpose, *_SPEND_COLUMNS)
-                .where(LlmUsageRow.at >= today_start - timedelta(days=29))
+                .where(LlmUsageRow.at >= month_start)
                 .group_by(LlmUsageRow.purpose)
             )
             by_purpose = {p: _spend(rest) for p, *rest in purposes}

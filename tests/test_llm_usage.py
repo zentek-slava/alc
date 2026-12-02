@@ -246,6 +246,21 @@ def test_token_cap_bounds():
             validate_token_cap(bad)
 
 
+@pytest.mark.parametrize(
+    ("now", "days_back", "start"),
+    [
+        # across the end of summer time (25 Oct 2026): local midnight, 23:00 then 22:00 UTC
+        (datetime(2026, 10, 27, 12, 0, tzinfo=UTC), 6, datetime(2026, 10, 20, 22, 0, tzinfo=UTC)),
+        (datetime(2026, 10, 27, 12, 0, tzinfo=UTC), 1, datetime(2026, 10, 25, 23, 0, tzinfo=UTC)),
+        (datetime(2026, 10, 27, 12, 0, tzinfo=UTC), 2, datetime(2026, 10, 24, 22, 0, tzinfo=UTC)),
+        # across the start of summer time (29 Mar 2026)
+        (datetime(2026, 4, 1, 12, 0, tzinfo=UTC), 6, datetime(2026, 3, 25, 23, 0, tzinfo=UTC)),
+    ],
+)
+def test_windows_count_berlin_calendar_days(now, days_back, start):
+    assert berlin_day_start(now, days_back) == start
+
+
 def test_the_day_starts_at_midnight_in_berlin():
     assert berlin_day_start(NOON) == datetime(2026, 12, 1, 23, 0, tzinfo=UTC)
     summer = datetime(2026, 7, 1, 21, 30, tzinfo=UTC)  # 23:30 in Berlin

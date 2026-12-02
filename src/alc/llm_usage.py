@@ -220,12 +220,16 @@ def validate_token_cap(value: str) -> int:
     return number
 
 
-def berlin_day_start(now: datetime) -> datetime:
-    """Midnight Europe/Berlin of `now`'s day, in UTC."""
+def berlin_day_start(now: datetime, days_back: int = 0) -> datetime:
+    """Midnight Europe/Berlin of `now`'s day, or of the calendar day `days_back` days
+    before it, in UTC. Counted in Berlin calendar days, so a window across a daylight
+    saving change still starts at local midnight (a day there has 23 or 25 hours)."""
+    from datetime import time as clock_time
+
     from alc.domain.orders import BERLIN
 
-    local = now.astimezone(BERLIN)
-    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    day = now.astimezone(BERLIN).date() - timedelta(days=days_back)
+    return datetime.combine(day, clock_time(0), tzinfo=BERLIN).astimezone(UTC)
 
 
 class LlmMeter:
