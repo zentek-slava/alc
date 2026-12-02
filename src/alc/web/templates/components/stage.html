@@ -1,0 +1,80 @@
+{# The parts of a step-through page (docs/ui-guidelines.md "Stage, step rail, step panel").
+   static/js/stepthrough.js finds them by `data-role` and plays the page's scene document
+   (src/alc/web/scene.py), which scene_data() renders as a JSON data block.
+
+   scene_data(document)        the document as <script type="application/json"> (not executed).
+   stage(description, legend)  the framed scene: metric tiles and Zoom / Replay / Pause laid
+                               over it, the legend at its foot. `description` is one
+                               sentence, the scene's text alternative: the scene is one
+                               image, the step panel carries the content.
+                               legend: the document's `legend` list.
+   step_rail(title)            the numbered steps; done steps are joined by an ink line.
+   step_panel(steps)           the right-hand panel: the current step, Back / Next, the keys.
+                               Without JavaScript it lists every step's title and text.
+
+   A page that uses them extends base.html, loads the three scripts in its `scripts` block
+   and sets `content_class` to " content--steps has-stepper". #}
+{% from "components/icon.html" import icon %}
+
+{% macro scene_data(document) -%}
+<script type="application/json" id="scene-data" data-stepthrough>{{ document|json_island }}</script>
+{%- endmacro %}
+
+{% macro stage_scripts() -%}
+<script src="/static/js/scene-core.js" defer></script>
+  <script src="/static/js/scene.js" defer></script>
+  <script src="/static/js/stepthrough.js" defer></script>
+{%- endmacro %}
+
+{% macro stage(description, legend=[]) -%}
+<div class="stage" data-role="stage">
+  <div class="stage__bar">
+    <div class="tiles" data-role="tiles"></div>
+    <div class="stage__controls">
+      <button class="button button--sm button--icon" type="button" data-role="overview" aria-pressed="false" title="Zoom to the current step, or back to the whole map (F)">{{ icon("zoom") }}<span class="visually-hidden">Zoom to the current step</span></button>
+      <button class="button button--sm" type="button" data-role="replay">{{ icon("replay") }}<span class="button__label">Replay</span></button>
+      <button class="button button--sm" type="button" data-role="pause" aria-pressed="false">{{ icon("pause") }}<span class="button__label">Pause</span></button>
+    </div>
+  </div>
+  <div class="stage__view">
+    <svg class="scene" data-role="scene" role="img" aria-label="{{ description }}" focusable="false"></svg>
+    <p class="stage__fallback">The picture is drawn by a script. Everything it shows is also in the step list.</p>
+    <span class="chip chip--amber stage__paused">Paused</span>
+  </div>
+  {%- if legend %}
+  <ul class="stage__legend" aria-label="Legend">
+    {%- for item in legend %}
+    <li class="legend__item"><svg class="legend__swatch" viewBox="0 0 14 11" aria-hidden="true" focusable="false">
+      {%- if item.shape == "dot" %}<circle cx="7" cy="5.5" r="4" class="sw-{{ item.swatch }}"/>
+      {%- else %}<rect x="1" y="1.5" width="12" height="8" rx="2" class="sw-{{ item.swatch }}{% if item.dashed %} sw-dashed{% endif %}"/>{% endif -%}
+    </svg>{{ item.label }}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+</div>
+{%- endmacro %}
+
+{% macro step_rail(title="Steps") -%}
+<div class="railbox">
+  <div class="railbox__head"><span class="caps">{{ title }}</span><span class="muted" data-role="count"></span></div>
+  <ol class="rail" data-role="rail"></ol>
+</div>
+{%- endmacro %}
+
+{% macro step_panel(steps=[]) -%}
+<section class="panel stepper" aria-label="Current step">
+  <div class="stepper__body" data-role="panel" aria-live="polite">
+    {%- for s in steps %}
+    <div class="stepper__section">
+      <h2 class="stepper__title">{{ loop.index }}. {{ s.title }}</h2>
+      {%- for t in s.text %}<p class="stepper__text">{{ t }}</p>{% endfor %}
+    </div>
+    {%- endfor %}
+  </div>
+  <div class="stepper__nav">
+    <button class="button" type="button" data-role="back">{{ icon("back") }}<span class="button__label">Back</span></button>
+    <button class="button button--primary button--next" type="button" data-role="next"><span class="button__label">Next</span>{{ icon("forward") }}</button>
+  </div>
+  <p class="stepper__keys"><kbd>←</kbd><kbd>→</kbd> step <span aria-hidden="true">·</span> <kbd>R</kbd> replay <span aria-hidden="true">·</span> <kbd>Space</kbd> pause <span aria-hidden="true">·</span> <kbd>F</kbd> zoom</p>
+</section>
+{%- endmacro %}
