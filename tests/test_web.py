@@ -1,6 +1,6 @@
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -283,7 +283,6 @@ def test_throttle_keys_are_salted_hashes_not_raw_values(client, env):
 
 
 def test_failures_age_out_of_the_window(client, env):
-    from datetime import timedelta
 
     for _ in range(5):
         login(client, password="wrong")
@@ -587,3 +586,70 @@ def test_htmx_is_configured_not_to_inject_inline_indicator_styles(client):
     assert json.loads(meta[1])["includeIndicatorStyles"] is False
     css = client.get("/static/css/components.css").text
     assert ".htmx-request" in css  # the busy state comes from the stylesheet instead
+
+
+# --- presentation helpers ---------------------------------------------------
+
+
+def test_relative_time_reads_like_a_person_would_say_it():
+    from zoneinfo import ZoneInfo
+
+    from alc.web.app import _relative_time
+
+    berlin = ZoneInfo("Europe/Berlin")
+    now = datetime(2026, 12, 2, 14, 0, tzinfo=berlin)
+
+    def ago(**delta):
+        return _relative_time(now - timedelta(**delta), now)
+
+    assert ago(seconds=20) == "Just now"
+    assert ago(minutes=4) == "4 min ago"
+    assert ago(hours=3) == "3 h ago"
+    assert ago(hours=30) == "Yesterday"
+    assert ago(days=3) == "3 days ago"
+    assert ago(days=20) == "12.11.2026"
+    assert _relative_time(None) == ""
+
+
+async def test_inbox_shows_relative_and_exact_time_and_a_quiet_confidence_meter(client, env):
+    mail_id = await add_mail(env)
+    env.mails.set_category(mail_id, Category.NEW_ORDER_REQUEST)
+    login(client)
+    html = client.get("/inbox/rows").text
+    assert re.search(
+        r'<time class="when" datetime="[^"]+" title="\d\d\.\d\d\.\d{4} \d\d:\d\d">', html
+    )
+    assert 'class="when__rel"' in html and 'class="when__abs tabular"' in html
+    assert '<progress class="meter__bar" max="100" value="90" aria-hidden="true">' in html
+    assert f'id="mail-{mail_id}"' in html  # htmx restores keyboard focus by id after a refresh
+    assert "table--fixed" in html and "table-wrap--sticky" in html
+
+
+async def test_unclassified_chip_is_outlined_so_it_differs_from_neutral_categories(client, env):
+    await add_mail(env)
+    login(client)
+    assert (
+        '<span class="chip chip--neutral chip--outline">Unclassified</span>'
+        in client.get("/inbox/rows").text
+    )
+
+
+def test_shell_has_a_skip_link_icons_and_one_main_landmark(client):
+    login(client)
+    html = client.get("/inbox").text
+    assert '<a class="skip-link" href="#main">' in html
+    assert html.count("<main") == 1 and 'id="main"' in html
+    nav = html[html.index("<nav") : html.index("</nav>")]
+    assert nav.count("<svg") >= 4 and nav.count('aria-hidden="true"') >= 4
+    assert "<use" not in html and "http" not in nav  # icons are inline, nothing external
+
+
+def test_architecture_legend_and_zone_captions_are_outside_the_refreshed_nodes(client, env):
+    env.run_two_workers()
+    login(client)
+    page = client.get("/architecture").text
+    assert 'class="graph__legend gx-' in page
+    assert "External systems" in page and "Interface and background jobs" in page
+    key = re.search(r'id="graph-key" name="layout" value="([0-9a-f]+)"', page)[1]
+    fragment = client.get(f"/architecture/diagram?layout={key}").text
+    assert "graph__legend" not in fragment and "gzone" not in fragment

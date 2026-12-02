@@ -11,31 +11,37 @@
   <script src="/static/js/htmx.min.js" defer></script>
   <script src="/static/js/app.js" defer></script>
 </head>
+{% from "components/icon.html" import icon %}
 <body>
   <div class="backdrop" aria-hidden="true">
     <div class="backdrop__field backdrop__field--a"></div>
     <div class="backdrop__field backdrop__field--b"></div>
   </div>
   {% block body %}
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="shell">
     <nav class="glass rail" aria-label="Main">
-      <span class="rail__brand">ALC<small>AL-Customer</small></span>
+      <span class="rail__brand">
+        <span class="brand-mark" aria-hidden="true">{{ icon("mail") }}</span>
+        <span class="rail__brand-text">ALC<small>AL-Customer</small></span>
+      </span>
       <ul class="rail__links">
-        <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") or path.startswith("/conversations") %} aria-current="page"{% endif %}>Inbox</a></li>
-        <li><a class="rail__link" href="/outbox"{% if path.startswith("/outbox") %} aria-current="page"{% endif %}>Outbox</a></li>
-        <li><a class="rail__link" href="/architecture"{% if path.startswith("/architecture") %} aria-current="page"{% endif %}>Architecture</a></li>
+        <li><a class="rail__link" href="/inbox"{% if path.startswith("/inbox") or path.startswith("/inbound-mail") or path.startswith("/conversations") %} aria-current="page"{% endif %}>{{ icon("inbox") }}<span>Inbox</span></a></li>
+        <li><a class="rail__link" href="/outbox"{% if path.startswith("/outbox") %} aria-current="page"{% endif %}>{{ icon("outbox") }}<span>Outbox</span></a></li>
+        <li><a class="rail__link" href="/architecture"{% if path.startswith("/architecture") %} aria-current="page"{% endif %}>{{ icon("architecture") }}<span>Architecture</span></a></li>
       </ul>
       {% if user %}
       <div class="rail__user">
+        <span class="rail__avatar" aria-hidden="true">{{ user[:1]|upper }}</span>
         <span class="rail__user-name">Signed in as<strong>{{ user }}</strong></span>
         <form method="post" action="/logout">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button class="button button--quiet" type="submit">Sign out</button>
+          <button class="button button--quiet rail__signout" type="submit">{{ icon("sign-out") }}<span>Sign out</span></button>
         </form>
       </div>
       {% endif %}
     </nav>
-    <main class="content" id="main">
+    <main class="content" id="main" tabindex="-1">
       {% block content %}{% endblock %}
     </main>
   </div>

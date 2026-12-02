@@ -11,7 +11,7 @@
 </header>
 {% call panel("Inbound Mails", strong=True, id="inbox") %}
 {{ filter_row(views, view, "/inbox", "view", "Filter Inbound Mails") }}
-<div id="inbox-live" data-live
+<div id="inbox-live" class="live" data-live
      hx-get="/inbox/rows?view={{ view }}" hx-trigger="every 10s" hx-swap="innerHTML" hx-target="#inbox-live">
   {% include "_inbox_rows.html" %}
 </div>

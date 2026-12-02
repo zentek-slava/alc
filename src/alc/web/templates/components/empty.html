@@ -1,7 +1,12 @@
-{# empty(title, hint) — says what will appear here and why it is empty. #}
-{% macro empty(title, hint) -%}
+{# empty(title, hint, icon_name=None, action_label=None, action_href=None)
+   Says what will appear here and why it is empty; optionally one link to where the
+   person can find out more. #}
+{% from "components/icon.html" import icon %}
+{% macro empty(title, hint, icon_name=None, action_label=None, action_href=None) -%}
 <div class="empty">
+  {%- if icon_name %}<span class="empty__icon" aria-hidden="true">{{ icon(icon_name) }}</span>{% endif %}
   <p class="empty__title">{{ title }}</p>
   <p class="empty__hint">{{ hint }}</p>
+  {%- if action_label and action_href %}<a class="button button--secondary" href="{{ action_href }}">{{ action_label }}</a>{% endif %}
 </div>
 {%- endmacro %}

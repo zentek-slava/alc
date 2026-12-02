@@ -25,6 +25,36 @@
     if (active && active.classList && active.classList.contains("glabel__button")) active.blur();
   });
 
+  // A truncated table value gets its full text: as the native tooltip for a pointer, and
+  // (for row links) shown below the row while it has keyboard focus (components.css).
+  function markTruncated(event) {
+    var cell = event.target && event.target.closest ? event.target.closest(".table__ellipsis") : null;
+    if (!cell) return;
+    var cut = cell.scrollWidth > cell.clientWidth + 1;
+    cell.classList.toggle("is-truncated", cut);
+    if (cut) {
+      var full = cell.textContent.trim();
+      cell.setAttribute("title", full);
+      cell.setAttribute("data-full", full);
+    } else {
+      cell.removeAttribute("title");
+    }
+  }
+  document.addEventListener("mouseover", markTruncated);
+  document.addEventListener("focusin", markTruncated);
+
+  // A plain (non-htmx) form shows its submit button as busy until the next page arrives.
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute("data-busy-on-submit")) return;
+    var button = form.querySelector('button[type="submit"]');
+    if (button) button.classList.add("is-busy");
+  });
+  // Coming back through the browser's history must not leave the button busy.
+  window.addEventListener("pageshow", function () {
+    document.querySelectorAll(".button.is-busy").forEach(function (b) { b.classList.remove("is-busy"); });
+  });
+
   // Toasts dismiss themselves after 4 s.
   function scheduleToasts(root) {
     root.querySelectorAll(".toast:not([data-scheduled])").forEach(function (toast) {

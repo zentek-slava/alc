@@ -2,6 +2,7 @@
 {% from "components/panel.html" import panel %}
 {% from "components/chip.html" import chip %}
 {% from "components/button.html" import button %}
+{% from "components/meter.html" import meter %}
 {% block title %}Inbound Mail{% endblock %}
 {% block content %}
 <header class="glass panel page-head">
@@ -10,36 +11,48 @@
     <p class="muted">What this Inbound Mail says and which Category it was given.</p>
   </div>
   <div class="panel__actions">
-    {%- if mail.conversation_id %}{{ button("Open Conversation", "secondary", href="/conversations/" ~ mail.conversation_id) }}{% endif %}
-    {{ button("Back to Inbox", "quiet", href="/inbox") }}
+    {%- if mail.conversation_id %}{{ button("Open Conversation", "secondary", href="/conversations/" ~ mail.conversation_id, icon_name="conversation") }}{% endif %}
+    {{ button("Back to Inbox", "quiet" if mail.conversation_id else "secondary", href="/inbox", icon_name="back") }}
   </div>
 </header>
-{% call panel("Classification", strong=True, id="classification") %}
-<dl class="meta">
-  <dt>Category</dt>
-  <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral") }}{% endif %}</dd>
-  {% if mail.category %}
-  <dt>Confidence</dt>
-  <dd class="tabular">{{ mail.category_confidence|percent }}</dd>
-  <dt>Reason</dt>
-  <dd>{{ mail.category_reason or "" }}</dd>
-  <dt>Classified</dt>
-  <dd class="tabular">{{ mail.classified_at|local_time }}</dd>
-  {% else %}
-  <dt>Reason</dt>
-  <dd class="muted">Not classified yet. It is classified as soon as a Worker and the language model are available.</dd>
-  {% endif %}
-</dl>
-{% endcall %}
-{% call panel("Mail", strong=True, id="mail") %}
-<dl class="meta">
-  <dt>Sender</dt>
-  <dd>{{ mail.sender_name or "" }}{% if mail.sender_name and mail.sender_address %} · {% endif %}{{ mail.sender_address or "" }}</dd>
-  <dt>Received</dt>
-  <dd class="tabular">{{ mail.received_at|local_time }}</dd>
-  <dt>Subject</dt>
-  <dd>{{ mail.subject or "(no subject)" }}</dd>
-</dl>
-<pre class="mail-body" lang="de">{{ mail.body_text }}</pre>
-{% endcall %}
+<div class="detail">
+  <div class="detail__aside">
+    {% call panel("Classification", strong=True, id="classification") %}
+    <dl class="meta">
+      <dt>Category</dt>
+      <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
+      {% if mail.category %}
+      <dt>Confidence</dt>
+      <dd>{% if mail.category_confidence is not none %}{{ meter(mail.category_confidence) }}{% endif %}</dd>
+      <dt>Reason</dt>
+      <dd>{{ mail.category_reason or "" }}</dd>
+      <dt>Classified</dt>
+      <dd class="tabular">{{ mail.classified_at|local_time }}</dd>
+      {% else %}
+      <dt>Reason</dt>
+      <dd class="muted">Not classified yet. It is classified as soon as a Worker and the language model are available.</dd>
+      {% endif %}
+    </dl>
+    {% endcall %}
+    {% call panel("Details", strong=True, id="details") %}
+    <dl class="meta">
+      <dt>Sender</dt>
+      <dd>{% if mail.sender_name or mail.sender_address %}{{ mail.sender_name or "" }}{% if mail.sender_name and mail.sender_address %}<br>{% endif %}<span{% if mail.sender_name %} class="muted"{% endif %}>{{ mail.sender_address or "" }}</span>{% else %}<span class="muted">Unknown Sender</span>{% endif %}</dd>
+      <dt>Received</dt>
+      <dd><span class="tabular">{{ mail.received_at|local_time }}</span><br><span class="muted">{{ mail.received_at|relative_time }}</span></dd>
+      <dt>Subject</dt>
+      <dd>{{ mail.subject or "(no subject)" }}</dd>
+    </dl>
+    {% endcall %}
+  </div>
+  <div class="detail__main">
+    {% call panel("Mail", strong=True, id="mail") %}
+    <p class="mail-head">
+      <span class="avatar" aria-hidden="true">{{ (mail.sender_name or mail.sender_address or "?")[:1]|upper }}</span>
+      <span class="mail-head__who"><strong>{{ mail.sender_name or mail.sender_address or "Unknown Sender" }}</strong><span class="mail-head__subject">{{ mail.subject or "(no subject)" }}</span></span>
+    </p>
+    <pre class="mail-body" lang="de" tabindex="0" aria-label="Mail text">{{ mail.body_text }}</pre>
+    {% endcall %}
+  </div>
+</div>
 {% endblock %}

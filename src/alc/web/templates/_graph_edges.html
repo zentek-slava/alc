@@ -6,14 +6,29 @@
   {%- if graph %}
   <svg class="graph__svg" viewBox="0 0 {{ graph.width }} {{ graph.height }}" focusable="false" aria-hidden="true">
     <defs>
-      <marker id="garrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path class="garrow" d="M 0 1 L 9 5 L 0 9 z"/>
+      {%- for kind in ("mail", "read", "status", "later", "stubbed") %}
+      <marker id="garrow-{{ kind }}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path class="garrow garrow--{{ kind }}" d="M 1 1.5 L 9 5 L 1 8.5 L 3 5 z"/>
       </marker>
+      {%- endfor %}
     </defs>
+    {%- for zone in graph.zones %}
+    <rect class="gzone" x="{{ zone.x }}" y="{{ zone.y }}" width="{{ zone.width }}" height="{{ zone.height }}"/>
+    {%- endfor %}
     {%- for e in graph.edges %}
     {{ graph_edge_path(e) }}
     {%- endfor %}
   </svg>
+  {%- for zone in graph.zones %}
+  <span class="gzone-caption {{ zone.caption_position }}">{{ zone.title }}</span>
+  {%- endfor %}
+  <ul class="graph__legend {{ graph.legend_position }}" aria-label="Legend">
+    <li><span class="legend-dot legend-dot--mail" aria-hidden="true"></span>Mail moving forward</li>
+    <li><span class="legend-dot legend-dot--read" aria-hidden="true"></span>Reads</li>
+    <li><span class="legend-line legend-line--solid" aria-hidden="true"></span>Heartbeats</li>
+    <li><span class="legend-line legend-line--stubbed" aria-hidden="true"></span>Stubbed: recorded only, never sent</li>
+    <li><span class="legend-line" aria-hidden="true"></span>Dashed: offline or not connected yet</li>
+  </ul>
   <ul class="glabels" aria-label="Connections">
     {%- for e in graph.edges %}
     {{ graph_edge(e) }}

@@ -3,20 +3,26 @@
 {% from "components/field.html" import field %}
 {% from "components/button.html" import button %}
 {% from "components/toast.html" import toast %}
+{% from "components/icon.html" import icon %}
 {% block title %}Sign in{% endblock %}
 {% block body %}
 {% if signed_out %}{{ toast("You are signed out.", "green") }}{% endif %}
 <main class="login" id="main">
   <div class="login__panel">
+    <p class="login__brand">
+      <span class="brand-mark brand-mark--lg" aria-hidden="true">{{ icon("mail") }}</span>
+      <span class="login__brand-text">ALC<small>AL-Customer</small></span>
+    </p>
     {% call panel("Sign in to ALC", strong=True, heading="h1", id="login") %}
     <p class="muted">ALC reads the shared mailbox and assigns each Inbound Mail its Category.</p>
-    <form class="login__form" method="post" action="/login{% if next %}?next={{ next|urlencode }}{% endif %}">
+    <form class="login__form" method="post" action="/login{% if next %}?next={{ next|urlencode }}{% endif %}" data-busy-on-submit>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       {{ field("Username", "username", value=username or "", autocomplete="username", required=True, autofocus=True) }}
       {{ field("Password", "password", type="password", autocomplete="current-password", required=True, error=error) }}
       {{ button("Sign in", "primary", type="submit", block=True) }}
     </form>
     {% endcall %}
+    <p class="login__note">For Zentek staff. Sign-ins are recorded in the audit log.</p>
   </div>
 </main>
 {% endblock %}

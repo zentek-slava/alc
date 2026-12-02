@@ -2,23 +2,34 @@
 {% from "components/chip.html" import chip %}
 {% from "components/empty.html" import empty %}
 {% from "components/status.html" import status %}
+{% from "components/meter.html" import meter %}
 <div class="stale-note">{{ status("unknown", "Could not refresh. Showing the last list; it will retry automatically.") }}</div>
 {% if rows %}
-{% call table([("Received", "nowrap"), ("Sender", "hide-narrow"), ("Subject", ""), ("Category", ""), ("Draft State", ""), ("Confidence", "num hide-narrow")], caption="Inbound Mails") %}
+{% set waiting = rows|selectattr("mail.category", "none")|rejectattr("mail.conversation_id")|list|length %}
+{% set needs_person = rows|selectattr("draft_state", "in", needs_person_states)|list|length %}
+<p class="list-meta">
+  <span><strong class="tabular">{{ rows|length }}</strong> Inbound {{ "Mail" if rows|length == 1 else "Mails" }}</span>
+  {%- if waiting %}<span><strong class="tabular">{{ waiting }}</strong> Unclassified</span>{% endif %}
+  {%- if needs_person %}<span><strong class="tabular">{{ needs_person }}</strong> {{ "needs" if needs_person == 1 else "need" }} a person</span>{% endif %}
+  <span class="list-meta__note">Newest first. Refreshes every 10 seconds.</span>
+</p>
+{% call table([("Received", "col-time nowrap"), ("Sender", "col-sender hide-narrow"), ("Subject", "col-subject"), ("Category", "col-category"), ("Draft State", "col-state"), ("Confidence", "col-confidence num")], caption="Inbound Mails", extra_class="table--fixed table--stack", sticky=True) %}
   {% for row in rows %}
-  {% set mail = row.mail %}
+  {%- set mail = row.mail %}
+  {%- set sender = mail.sender_name or mail.sender_address or "Unknown Sender" %}
   <tr>
-    <td class="nowrap tabular">{{ mail.received_at|local_time }}</td>
-    <td class="hide-narrow"><span class="table__ellipsis">{{ mail.sender_name or mail.sender_address or "Unknown Sender" }}</span></td>
-    <td><a class="row-link table__ellipsis" href="{% if mail.conversation_id %}/conversations/{{ mail.conversation_id }}{% else %}/inbound-mail/{{ mail.id }}{% endif %}">{{ mail.subject or "(no subject)" }}</a></td>
-    <td>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% elif mail.conversation_id %}{{ chip("Sender reply", "neutral") }}{% else %}{{ chip("Unclassified", "neutral") }}{% endif %}</td>
-    <td>{% if row.draft_state %}{{ chip(row.draft_state.value, draft_state_tone(row.draft_state)) }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
-    <td class="num hide-narrow">{% if mail.category_confidence is not none %}{{ mail.category_confidence|percent }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
+    <td class="nowrap cell-time"><time class="when" datetime="{{ mail.received_at.isoformat() }}" title="{{ mail.received_at|local_time }}"><span class="when__rel">{{ mail.received_at|relative_time }}</span><span class="when__abs tabular">{{ mail.received_at|local_time }}</span></time></td>
+    <td class="hide-narrow cell-sender"><span class="table__ellipsis cell-main{% if not (mail.sender_name or mail.sender_address) %} muted{% endif %}">{{ sender }}</span>
+      {%- if mail.sender_name and mail.sender_address %}<span class="table__ellipsis cell-sub">{{ mail.sender_address }}</span>{% endif %}</td>
+    <td class="cell-subject"><a class="row-link table__ellipsis{% if not mail.subject %} row-link--empty{% endif %}" id="mail-{{ mail.id }}" href="{% if mail.conversation_id %}/conversations/{{ mail.conversation_id }}{% else %}/inbound-mail/{{ mail.id }}{% endif %}">{{ mail.subject or "(no subject)" }}</a><span class="table__ellipsis cell-sub show-narrow">{{ sender }}</span></td>
+    <td class="cell-category">{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category)) }}{% elif mail.conversation_id %}{{ chip("Sender reply", "neutral") }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</td>
+    <td class="cell-state">{% if row.draft_state %}{{ chip(row.draft_state.value, draft_state_tone(row.draft_state)) }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
+    <td class="num cell-confidence">{% if mail.category_confidence is not none %}{{ meter(mail.category_confidence) }}{% else %}<span class="muted" aria-label="none">–</span>{% endif %}</td>
   </tr>
   {% endfor %}
 {% endcall %}
 {% elif view and view != "all" %}
 {{ empty("Nothing in this view", "No Inbound Mail belongs to an Order Draft in this state right now. Choose All to see every Inbound Mail.") }}
 {% else %}
-{{ empty("No Inbound Mail yet", "Inbound Mails appear here within about a minute of arriving in the shared mailbox, once the Poller has read them.") }}
+{{ empty("No Inbound Mail yet", "Inbound Mails appear here within about a minute of arriving in the shared mailbox, once the Poller has read them. This list refreshes by itself.", icon_name="inbox", action_label="Check the Poller on the Architecture page", action_href="/architecture") }}
 {% endif %}

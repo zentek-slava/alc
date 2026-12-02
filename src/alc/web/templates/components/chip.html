@@ -1,5 +1,7 @@
-{# chip(label, tone="neutral") — Category and Draft State. tone: green | blue | amber | red | neutral #}
-{% macro chip(label, tone="neutral") -%}
+{# chip(label, tone="neutral", outline=False) — Category and Draft State.
+   tone: green | blue | amber | red | neutral. outline=True for "nothing decided yet"
+   (an Inbound Mail that has no Category): dashed rim, no fill. #}
+{% macro chip(label, tone="neutral", outline=False) -%}
 {%- set tone = tone if tone in ("green", "blue", "amber", "red", "neutral") else "neutral" -%}
-<span class="chip chip--{{ tone }}">{{ label }}</span>
+<span class="chip chip--{{ tone }}{% if outline %} chip--outline{% endif %}">{{ label }}</span>
 {%- endmacro %}

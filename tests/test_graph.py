@@ -8,8 +8,18 @@ from alc.db.repositories import StatusRow
 from alc.queue import QueueDepth
 from alc.status.derive import Replicas, StatusInputs, derive
 from alc.status.graph import BUSY, FLOWING, LATER, MAIL, OFF, READ, STUBBED, build_graph
-from alc.web.graph_layout import HALF_H, LABEL_H, LABEL_W, NODE_W, WIDTH, layout_graph
+from alc.web.graph_layout import (
+    LABEL_CLEAR,
+    LABEL_H,
+    LABEL_W,
+    NODE_W,
+    PITCH,
+    WIDTH,
+    layout_graph,
+    tile_height,
+)
 
+EXTERNAL_KEYS = ("snowflake", "sendgrid", "mynature", "zentek_connect", "salesforce")
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 CSS = Path(__file__).parents[1] / "src/alc/web/static/css/components.css"
 
@@ -26,7 +36,7 @@ def call(component, state="online", detail="Last call succeeded"):
 EMPTY = QueueDepth(0, 0)
 
 
-def views(workers=2, webs=2, worker_desired=None, queue=EMPTY, extra=()):
+def views(workers=2, webs=2, worker_desired=None, queue=EMPTY, extra=(), outbound=None):
     rows = [hb("worker", f"alc-worker-6f-w{i}") for i in range(workers)]
     rows += [hb("web", f"alc-web-5c-u{i}") for i in range(webs)]
     rows += [hb("poller", "alc-poller-7b-p0"), hb("scheduler", "alc-scheduler-8c-s0")]
@@ -40,7 +50,16 @@ def views(workers=2, webs=2, worker_desired=None, queue=EMPTY, extra=()):
         "poller": Replicas(1, 1),
         "scheduler": Replicas(1, 1),
     }
-    return derive(StatusInputs(now=NOW, rows=rows, db_ok=True, queue=queue, replicas=replicas))
+    return derive(
+        StatusInputs(
+            now=NOW,
+            rows=rows,
+            db_ok=True,
+            queue=queue,
+            replicas=replicas,
+            outbound_counts=outbound,
+        )
+    )
 
 
 def edge_map(graph):
@@ -195,7 +214,7 @@ def test_every_edge_label_has_its_own_place_on_its_own_curve():
                     apart = abs(ax - bx) >= LABEL_W or abs(ay - by) >= LABEL_H
                     assert apart, (workers, webs, a, b)
                 for n in laid.nodes:
-                    inside = abs(ax - n.x) < NODE_W / 2 and abs(ay - n.y) < HALF_H
+                    inside = abs(ax - n.x) < NODE_W / 2 and abs(ay - n.y) < n.height / 2
                     assert not inside, (workers, webs, a, n.node.id)
 
 
@@ -210,3 +229,92 @@ def test_tiles_are_capped_at_the_desired_replicas():
     extra = [hb("worker", "alc-worker-6f-replaced", age_s=25)]
     graph = build_graph(views(workers=2, extra=extra))
     assert [n.name for n in graph.of("worker")] == ["Worker 1", "Worker 2"]
+
+
+def test_each_replica_carries_its_own_labels_beside_it():
+    """Queue → Worker, Worker → OpenAI and Worker → PostgreSQL labels sit in the gap next
+    to their own Worker, at that Worker's height, however many replicas there are."""
+    for workers in (1, 2, 3, 6):
+        laid = layout_graph(build_graph(views(workers=workers)))
+        placed = {n.node.id: n for n in laid.nodes}
+        labels = {e.edge.id: e for e in laid.edges}
+        for node in (n for n in laid.nodes if n.node.component == "worker"):
+            wid = node.node.id
+            into = labels[f"nats--{wid}"]
+            model = labels[f"{wid}--openai"]
+            store = labels[f"{wid}--postgres"]
+            assert into.label_y == node.y
+            assert placed["nats"].x + NODE_W / 2 < into.label_x < node.x - NODE_W / 2
+            for out in (model, store):
+                assert abs(out.label_y - node.y) < PITCH / 2
+                assert node.x + NODE_W / 2 < out.label_x < placed["postgres"].x - NODE_W / 2
+            assert model.label_y < node.y < store.label_y
+
+
+def test_edges_end_at_the_rim_of_their_target_tile():
+    laid = layout_graph(build_graph(views(workers=3, webs=2)))
+    placed = {n.node.id: n for n in laid.nodes}
+    for e in laid.edges:
+        target = placed[e.edge.target]
+        end_x, end_y = (float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", e.d)[-2:])
+        half = target.height / 2
+        on_side = abs(abs(end_x - target.x) - NODE_W / 2) < 1 and abs(end_y - target.y) <= half
+        on_top_or_bottom = (
+            abs(end_x - target.x) <= NODE_W / 2 and half <= abs(end_y - target.y) < half + 10
+        )
+        assert on_side or on_top_or_bottom, (e.edge.id, e.d)
+
+
+def test_zones_stay_on_the_canvas_and_hold_their_tiles():
+    for workers in (0, 2, 6):
+        for webs in (1, 3):
+            laid = layout_graph(build_graph(views(workers=workers, webs=webs)))
+            external, serving = laid.zones
+            assert external.title == "External systems"
+            for zone in laid.zones:
+                assert 0 <= zone.x and zone.x + zone.width <= WIDTH
+                assert 0 <= zone.y and zone.y + zone.height <= laid.height
+            for n in laid.nodes:
+                zone = None
+                if n.node.component in EXTERNAL_KEYS:
+                    zone = external
+                if n.node.component in ("web", "kubernetes", "scheduler"):
+                    zone = serving
+                if zone:
+                    half = n.height / 2
+                    assert zone.x < n.x - NODE_W / 2 and n.x + NODE_W / 2 < zone.x + zone.width
+                    assert zone.y < n.y - half and n.y + half < zone.y + zone.height
+
+
+def test_a_tile_with_a_long_status_grows_and_labels_keep_clear_of_its_rim():
+    """Zentek Connect degraded: its notes make the tile taller. The tile is given that
+    height, the fan edge still ends at its rim, and no label lands on its last line."""
+    degraded = call("zentek_connect", state="degraded", detail="Last call failed (HTTP 503)")
+    for workers in (2, 4, 6):
+        graph = build_graph(views(workers=workers, extra=[degraded], outbound={}))
+        node = graph.node("zentek_connect")
+        assert len(node.notes) == 2
+        laid = layout_graph(graph)
+        placed = {n.node.id: n for n in laid.nodes}
+        tile = placed["zentek_connect"]
+        assert tile.height == tile_height(node) > 100
+        assert f"gh-{tile.height // 10}" in tile.position
+        # the band shares one bottom line, so the taller tile grew upwards
+        assert tile.y + tile.height / 2 == placed["mynature"].y + placed["mynature"].height / 2
+        for e in laid.edges:
+            for n in laid.nodes:
+                near_x = abs(e.label_x - n.x) < NODE_W / 2
+                assert not (near_x and abs(e.label_y - n.y) < n.height / 2 + LABEL_CLEAR), (
+                    workers,
+                    e.edge.id,
+                    n.node.id,
+                )
+
+
+def test_tile_height_counts_wrapped_lines():
+    small = build_graph(views()).node("poller")
+    assert tile_height(small) == 100
+    long = build_graph(
+        views(extra=[call("sendgrid", "offline", "Last call failed (HTTP 401)")])
+    ).node("sendgrid")
+    assert tile_height(long) > tile_height(small)

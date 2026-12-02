@@ -1,9 +1,13 @@
-{# table(columns, caption=None, body_attrs="") — rows come from the caller.
-   columns: list of (label, css_class). Rows are 52 px and whole-row clickable when a cell
-   contains an <a class="row-link">. #}
-{% macro table(columns, caption=None, body_id=None) -%}
-<div class="table-wrap">
-  <table class="table">
+{# table(columns, caption=None, body_id=None, extra_class="", sticky=False) — rows come from the caller.
+   columns: list of (label, css_class). Rows are 56 px and whole-row clickable when a cell
+   contains an <a class="row-link">.
+   extra_class: "table--fixed" gives the columns fixed widths (set per `col-…` class) so a
+   refresh never shifts the layout; "table--stack" turns rows into stacked cards on phones.
+   sticky=True keeps the header row in view while the page scrolls (the table then never
+   scrolls sideways, so use it only with columns that fit or hide on narrow screens). #}
+{% macro table(columns, caption=None, body_id=None, extra_class="", sticky=False) -%}
+<div class="table-wrap{% if sticky %} table-wrap--sticky{% endif %}">
+  <table class="table{% if extra_class %} {{ extra_class }}{% endif %}">
     {%- if caption %}<caption class="visually-hidden">{{ caption }}</caption>{% endif %}
     <thead>
       <tr>
