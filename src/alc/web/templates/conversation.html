@@ -6,6 +6,7 @@
 {% from "components/payload.html" import payload %}
 {% from "components/timeline.html" import timeline %}
 {% from "components/field.html" import textarea_field %}
+{% from "components/icon.html" import icon %}
 {% block title %}Conversation{% endblock %}
 {% block content %}
 <header class="glass panel page-head">
@@ -54,14 +55,21 @@
   {% if view.outbound %}
   <ul class="stack">
     {% for o in view.outbound %}
-    <li class="stack__item">
-      <p class="stack__title">{{ target_names.get(o.target.value, o.target.value) }} <span class="muted tabular">· {{ o.created_at|local_time }}</span></p>
-      {{ payload(o.payload|pretty_json, "Stubbed" if o.mode.value == "stubbed" else "Real") }}
+    <li class="stack__item card">
+      <div class="card__head">
+        <span class="card__title">{{ icon("outbox") }}{{ target_names.get(o.target.value, o.target.value) }}</span>
+        {{ chip("Stubbed" if o.mode.value == "stubbed" else "Real", "neutral" if o.mode.value == "stubbed" else "amber") }}
+        <time class="muted tabular card__meta" datetime="{{ o.created_at.isoformat() }}">{{ o.created_at|local_time }}</time>
+      </div>
+      <details class="disclosure">
+        <summary class="disclosure__summary">Payload</summary>
+        {{ payload(o.payload|pretty_json) }}
+      </details>
     </li>
     {% endfor %}
   </ul>
   {% else %}
-  {{ empty("No Outbound Request yet", "Once the Sender confirms the Order Draft, the order-creating requests appear here. They are Stubbed: recorded, never sent.") }}
+  {{ empty("No Outbound Request yet", "Once the Sender confirms the Order Draft, the order-creating requests appear here. They are Stubbed: recorded, never sent.", icon_name="outbox") }}
   {% endif %}
   {% endcall %}
 </div>
@@ -70,17 +78,17 @@
 {% if items %}
 {{ timeline(items) }}
 {% else %}
-{{ empty("No mail yet", "Inbound Mails and Agent Replies of this Conversation appear here in the order they happened.") }}
+{{ empty("No mail yet", "Inbound Mails and Agent Replies of this Conversation appear here in the order they happened.", icon_name="mail") }}
 {% endif %}
 {% endcall %}
 
 {% if dev_tools %}
-{% call panel("Simulate Sender reply", strong=True, id="simulate") %}
-<p class="muted">Developer tool: adds a synthetic Inbound Mail to this Conversation, marked Simulated, and queues it like a real Sender reply. Nothing is sent to anyone by this form.</p>
-<form class="form" method="post" action="/conversations/{{ view.conversation.id }}/simulate-reply">
+{% call panel("Simulate Sender reply", strong=True, id="simulate", extra_class="devtool") %}
+<p class="muted devtool__note">{{ chip("Developer tool", "amber") }}  adds a synthetic Inbound Mail to this Conversation, marked Simulated, and queues it like a real Sender reply. Nothing is sent to anyone by this form.</p>
+<form class="form form--measure" data-busy-on-submit method="post" action="/conversations/{{ view.conversation.id }}/simulate-reply">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {{ textarea_field("Reply text (German, as the Sender would write it)", "body", value=simulate_body or "", error=simulate_error, rows=5, maxlength=5000, required=True, hint="For example: Ja, bitte so ausführen.") }}
-  <div>{{ button("Simulate Sender reply", "primary", type="submit") }}</div>
+  <div>{{ button("Simulate Sender reply", "primary", type="submit", icon_name="mail") }}</div>
 </form>
 {% endcall %}
 {% endif %}

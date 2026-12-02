@@ -62,6 +62,14 @@ _Avoid_: Order, request, proposal
 Where an Order Draft stands: Resolving Customer, Collecting Details, Awaiting Confirmation, then one of Confirmed, Declined, Stalled, or Handed to Human.
 _Avoid_: Status, phase, step
 
+**Hand-over reason**:
+Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, or the language model was unavailable.
+_Avoid_: Error, failure reason
+
+**Step log**:
+The record of each step the agent took in a Conversation (which step, when, what started it, and the Order Draft's structured fields afterwards), shown on the Agent page. Never holds mail text.
+_Avoid_: Trace, audit trail (the audit log is separate)
+
 **Customer Resolution**:
 Determining which Customer and Location an Inbound Mail refers to.
 _Avoid_: Matching, identification, lookup

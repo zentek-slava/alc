@@ -6,7 +6,7 @@ The look is **liquid glass**: translucent, softly lit panels floating over a cal
 
 ## Principles
 
-1. **One thing per screen.** Each page answers one question (What came in? What is this draft? What would have been sent?). One primary button at most.
+1. **One thing per screen.** Each page answers one question (What came in? What is this draft? What would have been sent? How did the agent handle it?). One primary button at most.
 2. **Glass is for surfaces, not for content.** Panels are translucent; text, tables and form fields sit on them at full legibility. Never put body text directly on the backdrop.
 3. **Status is always visible and never colour-only.** Every status has a dot, a word, and a colour.
 4. **Use glossary terms exactly.** Labels come from `GLOSSARY.md` (Inbound Mail, Order Draft, Sender, Customer, Outbound Request, Feedback Case). UI copy is English; mail content is shown in its original German.
@@ -17,111 +17,227 @@ The look is **liquid glass**: translucent, softly lit panels floating over a cal
 
 ## Tokens
 
-All values live in `src/alc/web/static/css/tokens.css` as CSS custom properties. Templates and component styles use tokens only — **no raw hex values, pixel radii or shadows outside `tokens.css`**.
+All values live in `src/alc/web/static/css/tokens.css` as CSS custom properties. Templates and component styles use tokens only — **no raw hex values, pixel radii or shadows outside `tokens.css`**. The tables below list every token with its exact value, in the file's order; `tests/test_ui_guidelines.py` fails when they drift apart.
 
-### Colour (from the Zentek brand)
+Green leads, blue supports, white carries. Amber and red appear only as status. Coloured text uses the dark shades (`--zt-green-800`, `--zt-red-700`, `--zt-amber-800`, `--zt-blue-700`), all at least 4.5:1 on white.
+
+**Glass.** Three things make a panel read as glossy glass rather than a grey box: the blur of what is behind it, the diagonal sheen, and the rim — a one-pixel gradient ring (`.glass::before`) that is white where light would catch the top-left edge and fades to a hint of blue and green at the bottom right. On the calm backdrop a white rim alone disappears, so the shadow starts with a faint blue hairline and a short contact shadow before the soft drop shadow. Where `backdrop-filter` is unsupported, panels fall back to `--glass-bg-strong`; when the person asks for less transparency or more contrast (`prefers-reduced-transparency`, `prefers-contrast: more`), panels are solid `--glass-bg-solid`.
+
+**Elevation.** Three levels, all lit by the same blue-tinted light. Nothing defines its own shadow.
+
+**Backdrop.** One fixed full-viewport backdrop for the whole app, and it is **calm**: a cool near-white base with two very large, heavily blurred, low-opacity colour fields (green-300 top-left, blue-400 bottom-right). It does not move. If the backdrop is the first thing you notice, it is too strong. Pages never define their own background.
+
+#### Colour (Zentek brand)
 
 | Token | Value | Use |
 |---|---|---|
 | `--zt-green-700` | `#008239` | Primary actions, active navigation |
 | `--zt-green-500` | `#3da434` | Success, "online" |
-| `--zt-green-400` | `#53ab7a` | Backdrop gradient, confidence meter, mail edges |
-| `--zt-green-300` | `#78bf76` | Backdrop gradient, soft highlights |
-| `--zt-blue-700` | `#004e91` | Headings, links, secondary actions |
-| `--zt-blue-400` | `#3d8fd1` | Backdrop gradient, info, focus ring |
-| `--zt-amber-500` | `#eea85c` | Warning, "degraded", awaiting a reply |
-| `--zt-red-500` | `#d64545` | Error, "offline", destructive |
+| `--zt-green-400` | `#53ab7a` | Confidence meter, mail edges |
+| `--zt-green-300` | `#78bf76` | Backdrop field, soft highlights |
+| `--zt-blue-700` | `#004e91` | Headings, links, secondary actions, the Agent page's taken path |
+| `--zt-blue-400` | `#3d8fd1` | Info, focus ring, read edges |
+| `--zt-amber-500` | `#eea85c` | Warning, "degraded", waiting for the Sender |
+| `--zt-red-500` | `#d64545` | Error, "offline", hand-over to a person |
 | `--zt-ink-900` | `#272626` | Body text |
 | `--zt-ink-600` | `#5b6470` | Secondary text |
 | `--zt-white` | `#ffffff` | Glass tint, text on dark |
 | `--zt-mist` | `#fafafa` | Fallback page background |
 
-Green leads, blue supports, white carries. Amber and red appear only as status.
-
-Derived shades for text on tints, all at least 4.5:1 on white: `--zt-green-800` `#006a2f` (active navigation, green chips, mail labels), `--zt-red-700` `#a83232` (errors, "Offline"), `--zt-amber-800` `#8a4b08` ("Degraded", low confidence), `--zt-blue-50` `#e8f1fa` (avatar and icon discs).
-
-Tints are the brand colours at low opacity, for chip fills and row states: `--tint-green` 14 %, `--tint-blue` 10 %, `--tint-amber` 24 %, `--tint-red` 13 %, `--tint-neutral` 11 %, `--tint-hover` (blue-700 at 4.5 %, hover on rows and quiet controls), `--tint-active` (green-700 at 10 %, the current navigation item). Lines: `--line-soft` (blue-700 at 10 %, row separators), `--line-strong` (20 %, table header rule, input and button rims), `--line-arrow` (45 %).
-
-### Glass
-
-| Token | Value |
-|---|---|
-| `--glass-bg` | `rgba(255,255,255,.56)` |
-| `--glass-bg-strong` | `rgba(255,255,255,.8)` (tables, forms, long text) |
-| `--glass-bg-solid` | `#fbfcfd` (reduced transparency, more contrast) |
-| `--glass-border` | `1px solid rgba(255,255,255,.9)` |
-| `--glass-blur` | `blur(24px) saturate(165%)` |
-| `--glass-shadow` | `0 0 0 1px rgba(0,78,145,.06), 0 1px 2px rgba(0,78,145,.06), 0 10px 32px -6px rgba(0,78,145,.13), inset 0 1px 0 rgba(255,255,255,.95)` |
-| `--glass-sheen` | `linear-gradient(135deg, rgba(255,255,255,.6) 0%, rgba(255,255,255,.08) 38%, rgba(255,255,255,0) 60%)` |
-| `--glass-rim` | `linear-gradient(140deg, rgba(255,255,255,1) 0%, rgba(255,255,255,.35) 34%, rgba(61,143,209,.16) 72%, rgba(83,171,122,.22) 100%)` |
-
-Three things make a panel read as glossy glass rather than a grey box: the blur of what is behind it, the diagonal sheen, and the rim — a one-pixel gradient ring (`.glass::before`) that is white where light would catch the top-left edge and fades to a hint of blue and green at the bottom right. On the calm backdrop a white rim alone disappears, so the shadow starts with a faint blue hairline and a short contact shadow before the soft drop shadow. Where `backdrop-filter` is unsupported, panels fall back to `--glass-bg-strong`; when the person asks for less transparency or more contrast (`prefers-reduced-transparency`, `prefers-contrast: more`), panels are solid `--glass-bg-solid`.
-
-### Elevation
-
-Three levels, all lit by the same blue-tinted light. Nothing defines its own shadow.
+#### Derived colours (tints and shades of the brand colours)
 
 | Token | Value | Use |
 |---|---|---|
-| `--elev-1` | `0 0 0 1px rgba(0,78,145,.07), 0 1px 2px rgba(0,78,145,.07), 0 3px 10px -2px rgba(0,78,145,.1)` | Things that sit on a panel: graph tiles, secondary buttons |
+| `--zt-blue-50` | `#e8f1fa` | Avatar and icon discs, Agent Reply cards |
+| `--zt-green-800` | `#006a2f` | Text on green: active navigation, green chips, mail labels |
+| `--zt-red-700` | `#a83232` | Text on red: errors, "Offline", hand-over reason |
+| `--zt-amber-800` | `#8a4b08` | Text on amber: "Degraded", low confidence, waiting counts |
+| `--tint-green` | `rgba(61, 164, 52, 0.14)` | Green chip fill |
+| `--tint-blue` | `rgba(0, 78, 145, 0.1)` | Blue chip fill, step markers |
+| `--tint-amber` | `rgba(238, 168, 92, 0.24)` | Amber chip fill, wait markers |
+| `--tint-red` | `rgba(214, 69, 69, 0.13)` | Red chip fill |
+| `--tint-neutral` | `rgba(91, 100, 112, 0.11)` | Neutral chip fill |
+| `--tint-hover` | `rgba(0, 78, 145, 0.045)` | Hover on rows and quiet controls |
+| `--tint-active` | `rgba(0, 130, 57, 0.1)` | Current navigation item, selected row |
+| `--line-soft` | `rgba(0, 78, 145, 0.1)` | Row separators, card rims |
+| `--line-strong` | `rgba(0, 78, 145, 0.2)` | Table header rule, input and button rims |
+| `--line-arrow` | `rgba(0, 78, 145, 0.45)` | Dashed placeholder rims |
+| `--overlay-toast` | `rgba(255, 255, 255, 0.94)` | Toast background |
+
+#### Glass
+
+| Token | Value | Use |
+|---|---|---|
+| `--glass-bg` | `rgba(255, 255, 255, 0.56)` | Panels |
+| `--glass-bg-strong` | `rgba(255, 255, 255, 0.8)` | Panels with tables, forms, long text |
+| `--glass-bg-solid` | `#fbfcfd` | Panels under reduced transparency or more contrast |
+| `--glass-border` | `1px solid rgba(255, 255, 255, 0.9)` | Panel rim fallback |
+| `--glass-blur` | `blur(24px) saturate(165%)` | What is behind a panel |
+| `--glass-shadow` | `0 0 0 1px rgba(0, 78, 145, 0.06), 0 1px 2px rgba(0, 78, 145, 0.06), 0 10px 32px -6px rgba(0, 78, 145, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.95)` | Panel shadow (= `--elev-2`) |
+| `--glass-sheen` | `linear-gradient(135deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0.08) 38%, rgba(255, 255, 255, 0) 60%)` | The diagonal sheen |
+| `--glass-rim` | `linear-gradient(140deg, rgba(255, 255, 255, 1) 0%, rgba(255, 255, 255, 0.35) 34%, rgba(61, 143, 209, 0.16) 72%, rgba(83, 171, 122, 0.22) 100%)` | The one-pixel gradient rim |
+
+#### Elevation
+
+| Token | Value | Use |
+|---|---|---|
+| `--elev-1` | `0 0 0 1px rgba(0, 78, 145, 0.07), 0 1px 2px rgba(0, 78, 145, 0.07), 0 3px 10px -2px rgba(0, 78, 145, 0.1)` | Things that sit on a panel: graph tiles, cards, secondary buttons |
 | `--elev-2` | `var(--glass-shadow)` | Panels, the navigation rail |
-| `--elev-3` | `0 0 0 1px rgba(0,78,145,.08), 0 4px 10px -2px rgba(0,78,145,.1), 0 18px 44px -8px rgba(0,78,145,.24)` | Things that float above the page: popovers, toasts, a hovered tile |
-| `--elev-inset` | `inset 0 1px 2px rgba(0,78,145,.07)` | Recessed things: inputs, the mail sheet, the graph canvas |
+| `--elev-3` | `0 0 0 1px rgba(0, 78, 145, 0.08), 0 4px 10px -2px rgba(0, 78, 145, 0.1), 0 18px 44px -8px rgba(0, 78, 145, 0.24)` | Things that float: popovers, toasts, a hovered tile |
+| `--elev-inset` | `inset 0 1px 2px rgba(0, 78, 145, 0.07)` | Recessed things: inputs, the mail sheet, the graph canvas |
 
-Surfaces that sit on glass: `--surface-sheet` `rgba(255,255,255,.92)` (inputs, the mail text), `--surface-sticky` `rgba(250,252,253,.96)` with `--surface-sticky-blur` `blur(10px)` (a sticky table header), `--surface-well` `rgba(0,78,145,.035)` (the graph canvas).
+#### Surfaces that sit on glass
 
-### Backdrop
+| Token | Value | Use |
+|---|---|---|
+| `--surface-sheet` | `rgba(255, 255, 255, 0.92)` | Inputs, the mail text, payloads, cards |
+| `--surface-sticky` | `rgba(250, 252, 253, 0.96)` | A sticky table header |
+| `--surface-sticky-blur` | `blur(10px)` | A sticky table header |
+| `--surface-well` | `rgba(0, 78, 145, 0.035)` | The graph canvas, meters |
 
-One fixed full-viewport backdrop for the whole app, and it is **calm**: a cool near-white base with two very large, heavily blurred, low-opacity colour fields (green-300 top-left, blue-400 bottom-right). It does not move. The colour is a hint that gives the glass something to refract, never a saturated wash; if the backdrop is the first thing you notice, it is too strong. Pages never define their own background.
+#### Buttons
+
+| Token | Value | Use |
+|---|---|---|
+| `--button-primary-bg` | `linear-gradient(180deg, var(--zt-green-500) 0%, var(--zt-green-700) 100%)` | Primary button |
+| `--button-primary-bg-hover` | `linear-gradient(180deg, var(--zt-green-700) 0%, var(--zt-green-800) 100%)` | Primary button, hover |
+| `--button-primary-shadow` | `0 1px 2px rgba(0, 106, 47, 0.3), 0 6px 16px -4px rgba(0, 130, 57, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4)` | Primary button |
+| `--button-danger-bg` | `linear-gradient(180deg, var(--zt-red-500) 0%, var(--zt-red-700) 100%)` | Danger button |
+| `--brand-mark-bg` | `linear-gradient(150deg, var(--zt-green-500) 0%, var(--zt-green-700) 55%, var(--zt-blue-700) 140%)` | The brand mark |
+| `--brand-mark-shadow` | `0 1px 2px rgba(0, 106, 47, 0.3), 0 6px 14px -4px rgba(0, 130, 57, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.45)` | The brand mark |
+
+#### Backdrop
 
 | Token | Value | Use |
 |---|---|---|
 | `--backdrop-base-from` | `#f4f7f9` | Base gradient, top left |
 | `--backdrop-base-to` | `#e8eef2` | Base gradient, bottom right |
-| `--backdrop-base` | `linear-gradient(160deg, from 0%, to 100%)` | The base itself |
+| `--backdrop-base` | `linear-gradient(160deg, var(--backdrop-base-from) 0%, var(--backdrop-base-to) 100%)` | The base itself |
 | `--backdrop-field-blur` | `blur(120px)` | Both colour fields |
 | `--backdrop-field-a-opacity` | `0.16` | Green-300 field, top left |
 | `--backdrop-field-b-opacity` | `0.12` | Blue-400 field, bottom right |
 
-### System graph tokens
+#### System graph
 
 | Token | Value | Use |
 |---|---|---|
-| `--graph-edge` | `rgba(61,143,209,.5)` | Read edges (blue-400 at 50 %) |
-| `--graph-edge-mail` | `rgba(83,171,122,.7)` | Edges that carry mail forward (green-400 at 70 %) |
-| `--graph-edge-later` | `rgba(91,100,112,.38)` | Heartbeat edges; edges that are offline or not connected yet |
-| `--graph-edge-stubbed` | `rgba(238,168,92,.75)` | Stubbed edges (amber-500 at 75 %: recorded, never sent) |
-| `--graph-edge-width` | `1.75px` | Edge stroke |
-| `--graph-dash` | `2 6` | Dotted edges (offline, later) |
-| `--graph-arrow` | `rgba(61,143,209,.9)` | Arrowheads of read edges |
-| `--graph-arrow-mail` | `var(--zt-green-400)` | Arrowheads of mail edges |
-| `--graph-arrow-later` | `rgba(91,100,112,.6)` | Arrowheads of heartbeat and later edges |
+| `--graph-edge` | `rgba(61, 143, 209, 0.5)` | Read edges; next-step edges on the Agent page |
+| `--graph-edge-mail` | `rgba(83, 171, 122, 0.7)` | Edges that carry mail forward; end-state edges on the Agent page |
+| `--graph-edge-later` | `rgba(91, 100, 112, 0.38)` | Heartbeat edges; offline, not connected yet or not built yet |
+| `--graph-edge-stubbed` | `rgba(238, 168, 92, 0.75)` | Stubbed edges (recorded, never sent) |
+| `--graph-arrow` | `rgba(61, 143, 209, 0.9)` | Arrowheads of read and next-step edges |
+| `--graph-arrow-mail` | `var(--zt-green-400)` | Arrowheads of mail and end-state edges |
+| `--graph-arrow-later` | `rgba(91, 100, 112, 0.6)` | Arrowheads of heartbeat and later edges |
 | `--graph-dot-mail` | `var(--zt-green-500)` | Traffic dots, mail moving forward |
-| `--graph-dot-read` | `var(--zt-blue-400)` | Traffic dots, reads |
+| `--graph-dot-read` | `var(--zt-blue-400)` | Traffic dots, reads; Agent page step dots |
 | `--graph-dot-r` | `3.5px` | Dot radius |
-| `--graph-dot-glow` | `drop-shadow(0 0 3px rgba(255,255,255,.95))` | A white halo so a dot stays visible where lines cross |
-| `--graph-grid` | `radial-gradient(circle, rgba(0,78,145,.13) 1px, rgba(0,78,145,0) 1.5px)` | The canvas's dot grid |
-| `--graph-zone-fill` | `rgba(0,78,145,.028)` | Zone background |
-| `--graph-zone-stroke` | `rgba(0,78,145,.1)` | Zone rim |
+| `--graph-dot-glow` | `drop-shadow(0 0 3px rgba(255, 255, 255, 0.95))` | A white halo so a dot stays visible where lines cross |
+| `--graph-edge-width` | `1.75px` | Edge stroke |
+| `--graph-dash` | `2 6` | Dotted edges |
+| `--graph-zone-fill` | `rgba(0, 78, 145, 0.028)` | Zone background |
+| `--graph-zone-stroke` | `rgba(0, 78, 145, 0.1)` | Zone rim |
 | `--graph-zone-radius` | `16px` | Zone corners |
-| `--graph-node-bg` | `linear-gradient(180deg, rgba(255,255,255,.98) 0%, rgba(248,251,253,.94) 100%)` | Node tiles |
-| `--graph-node-shadow` | `var(--elev-1)` | Node tiles |
+| `--graph-grid` | `radial-gradient(circle, rgba(0, 78, 145, 0.13) 1px, rgba(0, 78, 145, 0) 1.5px)` | The canvas's dot grid |
+| `--graph-node-bg` | `linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 251, 253, 0.94) 100%)` | Tiles |
+| `--graph-node-shadow` | `var(--elev-1)` | Tiles |
 | `--graph-node-shadow-hover` | `var(--elev-3)` | A hovered or focused tile |
-| `--graph-label-bg` | `rgba(255,255,255,.96)` | Edge labels, the legend |
-| `--graph-pop-bg` | `var(--zt-white)` | Payload popover |
+| `--graph-label-bg` | `rgba(255, 255, 255, 0.96)` | Edge labels, the legend |
 | `--graph-pop-shadow` | `var(--elev-3)` | Payload popover |
 | `--graph-pop-width` | `460px` | Popover maximum width |
+| `--graph-pop-bg` | `var(--zt-white)` | Payload popover |
+
+#### Agent page (the Order Draft loop)
+
+| Token | Value | Use |
+|---|---|---|
+| `--agent-edge-wait` | `rgba(238, 168, 92, 0.85)` | Transitions into the waiting step |
+| `--agent-edge-handover` | `rgba(214, 69, 69, 0.7)` | Transitions that hand over to a person |
+| `--agent-path` | `var(--zt-blue-700)` | The path one Conversation took, its current step |
+| `--agent-path-halo` | `rgba(0, 78, 145, 0.18)` | Ring around the current step |
+| `--agent-wait-bg` | `linear-gradient(180deg, rgba(255, 252, 246, 0.98) 0%, rgba(253, 246, 234, 0.94) 100%)` | The waiting step's tile |
+
+#### Shape
+
+| Token | Value | Use |
+|---|---|---|
+| `--radius-lg` | `20px` | Panels |
+| `--radius-md` | `12px` | Buttons, inputs, rows, tiles, cards |
+| `--radius-sm` | `8px` | Edge labels, small sheets |
+| `--radius-pill` | `999px` | Chips, status, avatars, filter links |
+
+#### Spacing
+
+| Token | Value | Use |
+|---|---|---|
+| `--space-1` | `4px` |  |
+| `--space-2` | `8px` |  |
+| `--space-3` | `12px` |  |
+| `--space-4` | `16px` | Gap between panels |
+| `--space-5` | `24px` | Panel padding |
+| `--space-6` | `32px` |  |
+| `--space-7` | `48px` |  |
+
+#### Type
+
+| Token | Value | Use |
+|---|---|---|
+| `--font-heading` | `"Montserrat", "Segoe UI", "Helvetica Neue", Arial, sans-serif` | Headings (600) |
+| `--font-body` | `"Roboto", "Segoe UI", "Helvetica Neue", Arial, sans-serif` | Body (400/500) |
+| `--font-mono` | `ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace` | Payloads |
+| `--text-2xs` | `12px` | Table headers, graph labels, code |
+| `--text-xs` | `13px` | Secondary text |
+| `--text-sm` | `15px` | Body |
+| `--text-md` | `17px` | Tile names on wide screens |
+| `--text-lg` | `19px` | Panel titles |
+| `--text-xl` | `26px` | Page titles |
+| `--line-height` | `1.55` | Body |
+| `--line-height-tight` | `1.25` | Headings |
+| `--tracking-heading` | `-0.012em` | Headings |
+| `--measure` | `88ch` | Longest line of running text |
+
+#### Conversation timeline
+
+| Token | Value | Use |
+|---|---|---|
+| `--timeline-in-bg` | `var(--zt-white)` | Inbound Mail cards |
+| `--timeline-out-bg` | `var(--zt-blue-50)` | Agent Reply cards |
+| `--timeline-width` | `78%` | Timeline card width |
+
+#### Layout
+
+| Token | Value | Use |
+|---|---|---|
+| `--rail-width` | `224px` | Navigation rail |
+| `--content-max` | `none` | Content column (no maximum) |
+| `--target-min` | `40px` | Smallest click target |
+| `--row-height` | `56px` | Table rows |
+| `--dot-size` | `8px` | Status dot |
+| `--icon-size` | `18px` | Icons |
+| `--mark-size` | `36px` | Brand mark |
+| `--focus-ring` | `2px solid var(--zt-blue-400)` | Focus ring |
+| `--focus-offset` | `2px` | Focus ring offset |
+| `--focus-halo` | `0 0 0 4px rgba(61, 143, 209, 0.22)` | Input focus halo |
+
+#### Motion
+
+| Token | Value | Use |
+|---|---|---|
+| `--pulse-rest` | `0 0 0 0 rgba(61, 164, 52, 0.35)` | Online dot pulse, rest |
+| `--pulse-peak` | `0 0 0 5px rgba(61, 164, 52, 0)` | Online dot pulse, peak |
+| `--ease` | `cubic-bezier(.2, .8, .2, 1)` | All transitions |
+| `--duration` | `200ms` | Transitions |
+| `--duration-fast` | `150ms` | Hover, popovers |
+| `--toast-life` | `4s` | Toast auto-dismiss |
 
 The favicon (`static/img/favicon.svg`, a white envelope on `--zt-green-700`) is an image file and cannot read CSS tokens; it is the one place outside `tokens.css` where a brand hex value is written out.
 
 ### Shape, space, type
 
-- Radius: `--radius-lg: 20px` (panels), `--radius-md: 12px` (buttons, inputs, rows, tiles), `--radius-sm: 8px` (edge labels, small sheets), `--radius-pill: 999px` (chips, status, avatars).
-- Spacing scale: `4, 8, 12, 16, 24, 32, 48` px as `--space-1 … --space-7`. Panel padding is `--space-5`; panels are `--space-4` apart.
-- Type: **Montserrat** for headings (600, tracking `--tracking-heading: -0.012em`), **Roboto** for body (400/500), both self-hosted. Sizes `12 / 13 / 15 / 17 / 19 / 26` px as `--text-2xs … --text-xl`: page title 26, panel title 19, body 15, secondary 13, and 12 only for table headers, graph labels and code. Body line-height is 1.55, headings 1.25. Numbers in tables and times use tabular figures.
-- Line length: running text (the mail text, page introductions) stops at `--measure: 88ch`.
-- Icons: self-drawn inline SVG from `components/icon.html`, 20 × 20 grid, 1.6 px round strokes in `currentColor`, shown at `--icon-size: 18px`. Always decorative; the control carries its own text. No icon font, no CDN.
-- Layout: left navigation rail (glass, `--rail-width: 224px`), content column uses the full remaining width (no maximum). Below 860 px the rail becomes a top bar: brand and "Sign out" on the first row, the links on a second row that scrolls sideways if there are many.
+- Panel padding is `--space-5`; panels are `--space-4` apart.
+- Type: **Montserrat** for headings (600, tracking `--tracking-heading`), **Roboto** for body (400/500), both self-hosted. Page title 26, panel title 19, body 15, secondary 13, and 12 only for table headers, graph labels and code. Numbers in tables and times use tabular figures.
+- Line length: running text (the mail text, timeline bodies, page introductions, forms) stops at `--measure`.
+- Icons: self-drawn inline SVG from `components/icon.html`, 20 × 20 grid, 1.6 px round strokes in `currentColor`, shown at `--icon-size`. Always decorative; the control carries its own text. No icon font, no CDN.
+- Layout: left navigation rail (glass, `--rail-width`): Inbox, Outbox, Agent, Architecture. The content column uses the full remaining width (no maximum). Below 860 px the rail becomes a top bar: brand and "Sign out" on the first row, the links on a second row that scrolls sideways if there are many.
 
 ## Components
 
@@ -130,7 +246,7 @@ Defined once as Jinja macros in `src/alc/web/templates/components/` and styled i
 | Component | Macro | Notes |
 |---|---|---|
 | Panel | `panel(title, actions)` | The glass surface. `strong=True` for tables and forms. |
-| Page head | `<header class="glass panel page-head">` | A compact glass bar: the page title, one sentence saying what the page answers, and at most one action on the right. |
+| Page head | `<header class="glass panel page-head">` | A compact glass bar: the page title, one sentence saying what the page answers, and its actions (`panel__actions`, with icons) on the right: at most one secondary, plus "Back". |
 | Button | `button(label, kind, icon_name=None)` | `primary` (green gradient, glossy), `secondary` (white sheet, blue text), `quiet` (text only), `danger`. Min height 40 px. Optional leading icon. Busy (an htmx request is running, or a plain form was submitted) dims it and shows a small spinner. |
 | Icon | `icon(name)` | See "Shape, space, type". |
 | Status | `status(state, label)` | Dot + word. States: `online`, `degraded`, `offline`, `unknown`. Online dot pulses gently. |
@@ -142,9 +258,14 @@ Defined once as Jinja macros in `src/alc/web/templates/components/` and styled i
 | Filter row | `filter_row(options, current, href, param, label)` | A row of pill links above a list (Inbox views, Outbox targets). Plain links (`?param=value`), so a filter survives a reload and works without JavaScript; the current one has `aria-current="true"` and the green tint. A list that is live-refreshed keeps its filter in the `hx-get` URL. |
 | Empty state | `empty(title, hint, icon_name, action_label, action_href)` | A sentence saying what will appear here and why it is empty, and optionally one link to where the person can find out more. |
 | Toast | `toast(message, tone)` | Top-right, auto-dismiss 4 s, for the result of an action. |
-| Timeline | `timeline(items)` | Conversation page: the Conversation's mails in time order. Inbound Mail on the left (white card; a synthetic one from the dev tool carries an amber "Simulated" chip), Agent Reply on the right (blue-50 card) with its intended and actual recipient and its delivery state chip (Sent green, Refused amber, Failed red). Bodies are shown as escaped plain text, including the test-mode banner. Cards take 78 % of the width (`--timeline-width`), the full width below 860 px. |
-| Payload | `payload(text, mode=None)` | Monospace block, always escaped. `mode` `"Stubbed"` or `"Real"` adds the chip (Outbound Requests); `None` for a message shape (field names and types only). In a list (Conversation page, Outbox) it sits on a white inset with its own horizontal scroll, so a wide payload never widens the page. |
-| System graph | `graph_node(p)`, `graph_edge(e)`, `graph_edge_path(e)` | Architecture page only. `p` is a placed node, `e` a placed edge (`src/alc/web/graph_layout.py`). See below. |
+| Timeline | `timeline(items)` | Conversation page: the Conversation's mails in time order. Inbound Mail on the left (white card; a synthetic one from the dev tool carries an amber "Simulated" chip), Agent Reply on the right (blue-50 card) with its intended and actual recipient and its delivery state chip (Sending blue, Sent green, Refused amber, Unconfirmed amber — the send may or may not have happened, it is never retried —, Failed red). Bodies are shown as escaped plain text, including the test-mode banner, and stop at `--measure`. Cards take 78 % of the width (`--timeline-width`), the full width below 860 px. |
+| State timeline | `state_timeline(steps, labels)` | Agent page: one Conversation's run, a vertical list of steps on a thin rail. Each step: its label, a "Started by" chip where a run begins (New Inbound Mail, Sender reply, Retry), its time to the second, how long it took or how long it waited for the Sender (an amber clock marker; "so far" and a ring while it is still waiting), the next step, and what changed as `field: old → new` (old struck through). Only structured values: Order Draft fields and resolution results. Text taken from a mail shows as "hidden (N characters)". |
+| Card | `<li class="stack__item card">` | A raised item in a list (Outbound Requests): a head row with an icon and title, chips, secondary meta and an optional action on the right; details below. |
+| Disclosure | `<details class="disclosure">` | Long secondary content (a payload) behind a "Payload" summary; the first item in a list may start open. |
+| Callout | `<div class="glass panel callout callout--amber">` | A one-paragraph message above a page's panels, with an icon (e.g. "This Conversation is no longer available"). |
+| Payload | `payload(text, mode=None)` | Monospace block, always escaped. `mode` `"Stubbed"` or `"Real"` adds the chip; in a card the chip sits in the card's head instead. `None` for a message shape (field names and types only). In a list it sits on a white inset with its own horizontal scroll, so a wide payload never widens the page. |
+| System graph | `graph_node(p)`, `graph_edge(e)`, `graph_edge_path(e)` | Architecture page. `p` is a placed node, `e` a placed edge (`src/alc/web/graph_layout.py`). See below. |
+| Agent graph | `_agent_nodes.html`, `_agent_edges.html`, `_agent_moves.html` | Agent page. The same canvas, tiles, labels and legend as the system graph, placed by `src/alc/web/agent_layout.py`. See "Agent graph". |
 
 ### Tables
 
@@ -164,16 +285,27 @@ A table is for scanning, so it must hold still and line up.
 The Architecture page is a node-and-edge graph, not a grid of cards. It should read as a designed system diagram: a recessed canvas with a faint dot grid, tiles on it, and lines that are easy to follow.
 
 - **Nodes** (`graph_node(p)`) are compact tiles (name, a small icon for the kind of component, status, a detail line, and optional note lines) placed on a left-to-right flow: Mailbox → Poller → Queue → Workers → Database, with the UI and external systems attached to the nodes they talk to. A short bar inside the left rim carries the state colour; a degraded or offline tile also gets a rim in that colour, so a problem stands out and a healthy graph stays calm. Every running replica of a service is its own node (Worker 1, Worker 2, …), capped at the desired replica count when Kubernetes reports it (the newest healthy heartbeats win), so a pod that was just replaced does not show as an extra tile. A service at zero replicas shows one dashed node labelled "Scaled to zero".
-- **Zones** group tiles that belong together, as a quiet captioned region behind them: "Connected in a later step" around the external systems that are not connected yet, "Interface and background jobs" around the Web replicas, the Kubernetes API and the Scheduler.
+- **Zones** group tiles that belong together, as a quiet captioned region behind them: "External systems" across the top (Snowflake, Zentek Connect, MyNature, SendGrid and the not-yet-connected Salesforce as a dashed tile), "Interface and background jobs" around the Web replicas, the Kubernetes API and the Scheduler.
 - **Details are short and human.** A detail line is a headline ("Last call failed"); the reason goes on its own note line as a short phrase ("Rate limit reached", "Not authorised (HTTP 401)"), never a raw error class name. Notes also carry counts that need attention, such as "2 mails could not be categorised" on OpenAI. Text wraps at word boundaries inside the narrow tile; a word is broken only when it cannot fit on a line at all.
 - **Edges** (`graph_edge_path(e)` draws the line and dots, `graph_edge(e)` the label) are thin SVG lines that end in an arrowhead at the rim of their target: green where mail moves forward, blue for reads, grey for heartbeats. **Every** edge has its own label naming what travels along it, including each copy of an edge repeated per replica (Queue → Worker 1, Queue → Worker 2, …), and each label is a focusable button whose `payload` popover shows the shape of that message (field names and types only, never real values). Labels never sit on top of each other or of a tile.
 - **Rails keep repeated edges tidy.** An edge that repeats per replica leaves (or reaches) its replica on a short stub that carries that copy's label, then joins a vertical rail shared with the other copies: one rail from the queue to the Workers, one from the Workers up to the language model, one from the Workers to the database, one from the Web replicas and the Scheduler to the database. So a replica's labels always sit beside that replica, at any replica count.
 - **Traffic** is shown by small dots travelling along an edge in its direction: green for mail moving forward, blue for reads. Dots run only on edges whose both ends are online, at a gentle pace (about 3 s per edge, one or two dots), and faster only while the queue has mail waiting. Edges to components that are offline or not connected yet are dotted and still.
 - **Stubbed** edges (an Outbound Request that is recorded, never sent, e.g. Worker → MyNature) are dashed in amber (`--graph-edge-stubbed`), still, and labelled "recorded only". The target node itself is a normal tile with its live status ("N requests recorded, none sent"). Only components not connected yet (Salesforce) are dashed tiles with a grey dotted "later" edge.
 - **The legend** sits in the canvas's bottom-left corner, which the layout always leaves free.
-- **It scales.** Positions are in graph units, so the diagram keeps its proportions at every width; tile text grows a little with the canvas (12–15 px, names 13–17 px) so wide screens do not look sparse. The canvas is never narrower than 1036 px: on a narrower panel it scrolls sideways inside its well rather than squeezing labels onto tiles.
+- **Tiles grow, labels keep clear.** The layout estimates each tile's height from its text (name, detail, notes) and gives a whole row the height of its tallest tile (`gh-N` classes set the minimum height); external tiles grow upwards from a shared bottom line, so a tile with a long status never runs into the label of the edge below it.
+- **It scales.** Positions are in graph units (1340 wide), so the diagram keeps its proportions at every width; tile text grows a little with the canvas (12–15 px, names 13–17 px) so wide screens do not look sparse. The canvas is never narrower than 1060 px: on a narrower panel it scrolls sideways inside its well rather than squeezing labels onto tiles.
 - Under `prefers-reduced-motion` there are no dots; direction is shown by arrowheads only.
 - Below 860 px the graph becomes a vertical flow in the same order, followed by the list of connections.
+
+### Agent graph
+
+The Agent page draws the agent's Order Draft loop in the system graph's language: the recessed canvas, white tiles with a coloured bar inside the left rim, thin lines with arrowheads and boxed labels. It is derived from the compiled LangGraph (`compiled.get_graph()`): every node and transition is on the page, and `tests/test_agent_page.py` fails when one is missing. Short labels and one-line descriptions live next to the graph definition (`STEPS`, `TRANSITIONS` in `src/alc/agent/graph.py`); positions and routes are drawn by hand in `agent_layout.py` (1400 units wide).
+
+- **Tiles.** A step tile shows its label and icon, small marks for what it does (language model, reads Order history or Zentek Connect, may send an Agent Reply, may hand over to a person), and how many Conversations are there now. The waiting step is amber with a clock ("N waiting"); the end states sit on the right: Confirmed (green, check), Declined (neutral), Handed to Human (red, person icon). Stalled is a dashed red tile: it is planned, not reachable yet.
+- **Lines.** Blue for the next step, amber into the waiting step, red where a step hands over to a person, green into an end state, dashed grey for transitions not built yet. Labels on long runs may be wider (`alabel--wide`); labels never cover a tile or another label.
+- **Live.** Counts refresh every 5 s. Each refresh also sends a fresh dot layer with one dot per transition taken since the last refresh (from the step log); each dot runs once along its line and fades out. The line layer is only re-sent when it would change, so it never flickers. No dots under reduced motion.
+- **One Conversation** (`/agent?conversation=<id>`): the path it took is drawn in `--agent-path` at double width, the steps it visited keep their colour, the others fade; the current step gets a ring and a "Here now", "Waiting here" or "Ended here" badge. Its state timeline follows below the graph.
+- **Below 860 px** the canvas keeps its shape and scrolls sideways inside its well (the loop's shape is the point; a list would lose it).
 
 ### Fixed tone mapping
 
@@ -192,15 +324,16 @@ An Inbound Mail without a Category shows the outlined neutral chip "Unclassified
 - **Sign in.** The brand mark above one centred glass panel; under it one line saying who the tool is for and that sign-ins are recorded. Nothing else.
 - **Inbox** (What came in?). A filter row (All, Needs a person — Handed to Human or Stalled —, Waiting for Sender, Confirmed), a summary line (how many Inbound Mails, how many Unclassified, how many need a person) and one table: Received, Sender, Subject, Category, Draft State, Confidence. A row opens its Conversation when it has one, otherwise the Inbound Mail.
 - **Inbound Mail.** The mail text on a white sheet on the left, capped at `--measure`; Classification and Details as side panels on the right that stay in view while the text scrolls. Below 1180 px the panels stack above the text. "Back to Inbox" is the page head's one action.
-- **Conversation** (What is this Order Draft?): the Order Draft's fields and Draft State next to its Outbound Requests, then the timeline. With developer tools switched on (`DEV_TOOLS_ENABLED`, off by default) a "Simulate Sender reply" form at the bottom adds a synthetic Inbound Mail; it is marked Simulated everywhere.
-- **Outbox** (What would have been sent?): Outbound Requests newest first with a target filter, each marked "would have been sent" with its Stubbed payload; a second panel lists Agent Replies with their state.
+- **Conversation** (What is this Order Draft?): the page head links back to the Inbox and to "See how the agent handled this" (the Agent page for this Conversation). The Order Draft's fields and Draft State — for a handed-over draft also "Why a person" in plain words — sit next to its Outbound Requests (cards, payload behind a disclosure), then the timeline. With developer tools switched on (`DEV_TOOLS_ENABLED`, off by default) a "Simulate Sender reply" panel at the bottom (amber rim, "Developer tool" chip, form capped at `--measure`) adds a synthetic Inbound Mail; it is marked Simulated everywhere.
+- **Outbox** (What would have been sent?): Outbound Requests newest first with a target filter and a summary line, each a card marked "would have been sent" with its target, Stubbed chip, time, a link to its Conversation and its payload; a second panel lists Agent Replies in a fixed-column table with a sticky header (time, Conversation, subject, intended and actual recipient, state chip) and counts the ones not confirmed as sent.
+- **Agent** (How does the agent work, and where is each Conversation?): a live summary line (in progress, waiting for the Sender, ended per end state), the agent graph, "Recent Conversations" (a table; a row opens that Conversation's run) and "What each step does". With `?conversation=<id>` the title names the Conversation, the graph shows its path and a "Step by step" panel shows its Draft State, where it is now, why it went to a person, and its state timeline. A Conversation that no longer exists (deleted after the retention period) shows an amber callout above the overview, with status 404; one without step history says so in an empty state. Mail text, notes and reply bodies are never shown here.
 - **Architecture.** A status summary line, the system graph, and "What each component does" as a multi-column list.
 - **Errors.** One centred panel: an icon, what happened, what to do next, one button.
 
 ## Behaviour
 
 - **Feedback within 100 ms.** Buttons show a busy state while an htmx request runs (`htmx-request` class, styled in `components.css`); never a blocking spinner over the page. htmx is configured with `includeIndicatorStyles: false` (the `htmx-config` meta tag in `base.html`) because it would otherwise inject a `<style>` element, which the Content Security Policy blocks. A plain form marked `data-busy-on-submit` shows the same busy state on its submit button until the next page arrives.
-- **Live parts** refresh with `hx-trigger="every Ns"`: status 5 s, lists 10 s. A refresh must not move anything that did not change. A fragment that fails to refresh keeps its last content and shows an `unknown` status.
+- **Live parts** refresh with `hx-trigger="every Ns"`: status and the Agent page 5 s, lists 10 s. A refresh must not move anything that did not change: a graph's line layer sits outside the swapped fragment and is replaced out of band only when its layout key changes, so running dots and lines never stutter. A fragment that fails to refresh keeps its last content and shows an `unknown` status.
 - **Destructive or outward actions** (approve a Knowledge Proposal, skip time, anything that triggers a Real Outbound Request) ask for confirmation in an inline glass dialog that states exactly what will happen.
 - **Mail content is untrusted.** It is always rendered escaped as text, never as HTML, and never re-flowed in a way that changes it (no automatic hyphenation).
 - **Errors** say what happened and what to do next, in one sentence. No stack traces, no codes alone. Example: after five failed sign-ins in 15 minutes the login form answers "Too many failed sign-ins. Wait 15 minutes, then try again."

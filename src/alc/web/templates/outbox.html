@@ -5,6 +5,7 @@
 {% from "components/payload.html" import payload %}
 {% from "components/table.html" import table %}
 {% from "components/filter_row.html" import filter_row %}
+{% from "components/icon.html" import icon %}
 {% block title %}Outbox{% endblock %}
 {% block content %}
 <header class="glass panel page-head">
@@ -16,37 +17,55 @@
 {% call panel("Outbound Requests", strong=True, id="outbound") %}
 {{ filter_row(targets, target, "/outbox", "target", "Filter Outbound Requests by target") }}
 {% if requests %}
-<ul class="stack">
+{% set stubbed = requests|selectattr("mode.value", "equalto", "stubbed")|list|length %}
+<p class="list-meta">
+  <span><strong class="tabular">{{ requests|length }}</strong> Outbound {{ "Request" if requests|length == 1 else "Requests" }}</span>
+  {%- if stubbed %}<span><strong class="tabular">{{ stubbed }}</strong> Stubbed: would have been sent</span>{% endif %}
+  <span class="list-meta__note">Newest first.</span>
+</p>
+<ul class="stack stack--cards">
   {% for o in requests %}
-  <li class="stack__item">
-    <p class="stack__title">{{ target_names.get(o.target.value, o.target.value) }}
-      <span class="muted">· would have been sent · <span class="tabular">{{ o.created_at|local_time }}</span> ·</span>
-      <a href="/conversations/{{ o.conversation_id }}">Conversation {{ o.thread_token }}</a></p>
-    {{ payload(o.payload|pretty_json, "Stubbed" if o.mode.value == "stubbed" else "Real") }}
+  <li class="stack__item card">
+    <div class="card__head">
+      <span class="card__title">{{ icon("outbox") }}{{ target_names.get(o.target.value, o.target.value) }}</span>
+      {{ chip("Stubbed" if o.mode.value == "stubbed" else "Real", "neutral" if o.mode.value == "stubbed" else "amber") }}
+      <span class="muted card__meta">{% if o.mode.value == "stubbed" %}would have been sent{% else %}sent{% endif %} <time class="tabular" datetime="{{ o.created_at.isoformat() }}">{{ o.created_at|local_time }}</time></span>
+      <a class="button button--quiet card__action" href="/conversations/{{ o.conversation_id }}">{{ icon("conversation") }}Conversation {{ o.thread_token }}</a>
+    </div>
+    <details class="disclosure"{% if loop.first %} open{% endif %}>
+      <summary class="disclosure__summary">Payload</summary>
+      {{ payload(o.payload|pretty_json) }}
+    </details>
   </li>
   {% endfor %}
 </ul>
 {% else %}
-{{ empty("No Outbound Request yet", "When a Sender confirms an Order Draft, its order-creating requests are recorded here instead of being sent.") }}
+{{ empty("No Outbound Request yet", "When a Sender confirms an Order Draft, its order-creating requests are recorded here instead of being sent.", icon_name="outbox", action_label="See where Conversations are on the Agent page", action_href="/agent") }}
 {% endif %}
 {% endcall %}
 {% call panel("Agent Replies", strong=True, id="agent-replies") %}
 {% if replies %}
-{% call table([("Created", "nowrap"), ("Conversation", "nowrap"), ("Subject", ""), ("Intended recipient", "hide-narrow"), ("Actual recipient", "hide-narrow"), ("State", "")], caption="Agent Replies") %}
+{% set attention = replies|selectattr("reply.state.value", "in", ["refused", "failed", "unconfirmed"])|list|length %}
+<p class="list-meta">
+  <span><strong class="tabular">{{ replies|length }}</strong> Agent {{ "Reply" if replies|length == 1 else "Replies" }}</span>
+  {%- if attention %}<span><strong class="tabular">{{ attention }}</strong> not confirmed as sent</span>{% endif %}
+  <span class="list-meta__note">Newest first. Every reply goes to the allowlisted test address.</span>
+</p>
+{% call table([("Created", "col-time nowrap"), ("Conversation", "col-token nowrap"), ("Subject", "col-subject"), ("Intended recipient", "col-recipient hide-narrow"), ("Actual recipient", "col-recipient hide-narrow"), ("State", "col-reply-state")], caption="Agent Replies", extra_class="table--fixed table--stack", sticky=True) %}
   {% for row in replies %}
   {% set r = row.reply %}
   <tr>
-    <td class="nowrap tabular">{{ r.created_at|local_time }}</td>
-    <td class="nowrap"><a class="row-link" href="/conversations/{{ r.conversation_id }}">{{ row.thread_token }}</a></td>
-    <td><span class="table__ellipsis">{{ r.subject }}</span></td>
+    <td class="nowrap cell-time"><time class="when" datetime="{{ r.created_at.isoformat() }}" title="{{ r.created_at|local_time }}"><span class="when__rel">{{ r.created_at|relative_time }}</span><span class="when__abs tabular">{{ r.created_at|local_time }}</span></time></td>
+    <td class="nowrap cell-category"><span class="tabular">{{ row.thread_token }}</span></td>
+    <td class="cell-subject"><a class="row-link table__ellipsis" href="/conversations/{{ r.conversation_id }}">{{ r.subject }}</a><span class="table__ellipsis cell-sub show-narrow">To {{ r.intended_recipient or "unknown" }}</span></td>
     <td class="hide-narrow"><span class="table__ellipsis">{{ r.intended_recipient or "unknown" }}</span></td>
-    <td class="hide-narrow"><span class="table__ellipsis">{{ r.actual_recipient or "none" }}</span></td>
-    <td>{{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}</td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ r.actual_recipient or "none (not sent)" }}</span></td>
+    <td class="cell-state">{{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}</td>
   </tr>
   {% endfor %}
 {% endcall %}
 {% else %}
-{{ empty("No Agent Reply yet", "Agent Replies appear here once the agent answers a Sender. Each one is redirected to the allowlisted test address.") }}
+{{ empty("No Agent Reply yet", "Agent Replies appear here once the agent answers a Sender. Each one is redirected to the allowlisted test address.", icon_name="mail", action_label="Go to the Inbox", action_href="/inbox") }}
 {% endif %}
 {% endcall %}
 {% endblock %}
