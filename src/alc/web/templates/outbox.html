@@ -41,7 +41,7 @@
     <td><span class="table__ellipsis">{{ r.subject }}</span></td>
     <td class="hide-narrow"><span class="table__ellipsis">{{ r.intended_recipient or "unknown" }}</span></td>
     <td class="hide-narrow"><span class="table__ellipsis">{{ r.actual_recipient or "none" }}</span></td>
-    <td>{{ chip(r.state.value|capitalize, "green" if r.state.value == "sent" else ("red" if r.state.value == "failed" else "amber")) }}</td>
+    <td>{{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}</td>
   </tr>
   {% endfor %}
 {% endcall %}

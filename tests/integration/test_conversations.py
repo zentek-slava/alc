@@ -95,6 +95,46 @@ async def test_replies_and_outbound_requests_are_recorded_once(sessions):
     assert sent.reply.kind == ReplyKind.DETAILS
 
 
+async def test_a_sending_reply_gets_its_outcome_or_becomes_unconfirmed(sessions):
+    store, mail_id, conversation = await started(sessions)
+    values = dict(
+        intended_recipient="disponent1@beispiel-gmbh.example",
+        actual_recipient=None,
+        subject="s",
+        body_text="b",
+        provider_message_id=None,
+    )
+    row = await store.record_reply(
+        conversation.id, mail_id, ReplyKind.DETAILS, state=ReplyState.SENDING, **values
+    )
+    assert row.state == ReplyState.SENDING
+    found = await store.reply_for(mail_id, ReplyKind.DETAILS)
+    assert found.id == row.id and found.state == ReplyState.SENDING
+    await store.finish_reply(
+        row.id,
+        state=ReplyState.SENT,
+        actual_recipient="allowed@example.test",
+        subject="s2",
+        body_text="banner + b",
+        provider_message_id="m",
+    )
+    done = await store.reply_for(mail_id, ReplyKind.DETAILS)
+    assert done.state == ReplyState.SENT and done.actual_recipient == "allowed@example.test"
+    await store.mark_reply_unconfirmed(row.id)  # only a `sending` row changes
+    assert (await store.reply_for(mail_id, ReplyKind.DETAILS)).state == ReplyState.SENT
+
+    other = await store.record_reply(
+        conversation.id, mail_id, ReplyKind.CLARIFICATION, state=ReplyState.SENDING, **values
+    )
+    await store.mark_reply_unconfirmed(other.id)
+    assert (await store.reply_for(mail_id, ReplyKind.CLARIFICATION)).state == (
+        ReplyState.UNCONFIRMED
+    )
+    async with sessions() as s:
+        actions = [r.action for r in await s.scalars(select(AuditLogRow))]
+    assert "agent_reply_unconfirmed" in actions
+
+
 async def test_attach_only_unattached_unclassified_mail(sessions):
     store, mail_id, conversation = await started(sessions)
     mails = SqlMailStore(sessions)

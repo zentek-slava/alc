@@ -15,7 +15,14 @@ from alc.adapters.zentek_connect import ZentekConnectError
 from alc.agent.graph import AgentDeps, OrderDraftSteps, build_graph
 from alc.agent.service import ConversationAgent
 from alc.domain import Category
-from alc.domain.orders import DraftState, Hints, OutboundMode, OutboundTarget, ReplyKind
+from alc.domain.orders import (
+    DraftState,
+    Hints,
+    OutboundMode,
+    OutboundTarget,
+    ReplyKind,
+    ReplyState,
+)
 from alc.queue import Ack, Nak
 from tests.fakes import (
     BASE_TIME,
@@ -384,3 +391,61 @@ def test_claim_ttl_exceeds_the_queue_ack_wait():
     from alc.queue import ACK_WAIT_SECONDS
 
     assert timedelta(seconds=ACK_WAIT_SECONDS) < CLAIM_TTL
+
+
+class Crash(Exception):
+    """The worker dies at this point (simulated)."""
+
+
+async def test_crash_after_the_provider_accepted_does_not_send_twice(h):
+    """The reply row is written as `sending` first; the provider accepts the mail; the
+    worker dies before marking it sent. The retry finds the `sending` row, does not send
+    again, marks it unconfirmed and carries on."""
+    await h.known(entry("900001"))
+    h.store.crash_on_finish_reply = Crash("worker killed")
+    with pytest.raises(Crash):
+        await h.request(CLEAR)
+    (mail_id,) = [m for m in h.mails.rows]
+    (row,) = h.store.replies
+    assert row.state == ReplyState.SENDING and len(h.sender.sent) == 1
+
+    assert await h.agent.advance(mail_id) == Ack()
+    assert len(h.sender.sent) == 1  # not sent again
+    (row,) = h.store.replies
+    assert row.state == ReplyState.UNCONFIRMED
+    conversation = next(iter(h.store.conversations.values()))
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+    assert any(a["action"] == "agent_reply_unconfirmed" for a in h.store.audit)
+
+
+async def test_crash_before_the_provider_call_does_not_send_on_retry_either(h):
+    """The row is written as `sending`, then the worker dies before the provider call.
+    Whether the mail left cannot be known from the row, so the retry never sends it."""
+    await h.known(entry("900001"))
+    h.sender.crash = Crash("worker killed")
+    with pytest.raises(Crash):
+        await h.request(CLEAR)
+    assert h.sender.sent == []
+    (mail_id,) = [m for m in h.mails.rows]
+    assert await h.agent.advance(mail_id) == Ack()
+    assert h.sender.sent == []
+    (row,) = h.store.replies
+    assert row.state == ReplyState.UNCONFIRMED
+    assert row.intended_recipient == SENDER and row.subject.startswith("[ALC-")
+
+
+async def test_a_reply_is_recorded_as_sending_before_it_is_sent(h):
+    await h.known(entry("900001"))
+    seen = []
+
+    async def watch(reply):
+        seen.extend(r.state for r in h.store.replies)
+        return await original(reply)
+
+    original = h.sender.send
+    h.sender.send = watch
+    await h.request(CLEAR)
+    assert seen == [ReplyState.SENDING]
+    (row,) = h.store.replies
+    assert row.state == ReplyState.SENT and row.actual_recipient == "allowed@example.test"
+    assert row.body_text.startswith("[TEST MODE")

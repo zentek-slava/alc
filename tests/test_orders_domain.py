@@ -353,3 +353,13 @@ def test_mynature_payload_falls_back_to_the_commissioned_disposer():
         requested_date=date(2026, 12, 4),
     )
     assert p["DisposerNumber"] == "E-9" and p["DisposerName"] == "Muster Entsorgung"
+
+
+def test_reply_state_tones():
+    from alc.domain.orders import ReplyState, reply_state_tone
+
+    assert reply_state_tone(ReplyState.SENT) == "green"
+    assert reply_state_tone(ReplyState.UNCONFIRMED) == "amber"
+    assert reply_state_tone("refused") == "amber"
+    assert reply_state_tone(ReplyState.FAILED) == "red"
+    assert reply_state_tone(ReplyState.SENDING) == "blue"

@@ -329,6 +329,71 @@ class SqlConversationStore:
         except IntegrityError:
             return None  # already recorded for this mail
 
+    async def reply_for(self, inbound_mail_id: uuid.UUID, kind: ReplyKind) -> AgentReply | None:
+        async with self._sessions() as s:
+            row = await s.scalar(
+                select(AgentReplyRow).where(
+                    AgentReplyRow.inbound_mail_id == inbound_mail_id,
+                    AgentReplyRow.kind == kind.value,
+                )
+            )
+            return _reply(row) if row is not None else None
+
+    async def finish_reply(
+        self,
+        reply_id: uuid.UUID,
+        *,
+        state: ReplyState,
+        actual_recipient: str | None,
+        subject: str,
+        body_text: str,
+        provider_message_id: str | None,
+    ) -> None:
+        """Record the provider's outcome for a reply recorded as `sending`."""
+        await self._settle_reply(
+            reply_id,
+            "agent_reply",
+            state=state.value,
+            actual_recipient=actual_recipient,
+            subject=subject,
+            body_text=body_text,
+            provider_message_id=provider_message_id,
+        )
+
+    async def mark_reply_unconfirmed(self, reply_id: uuid.UUID) -> None:
+        """A retry found the reply still `sending`: it may have left; it is not re-sent."""
+        await self._settle_reply(
+            reply_id, "agent_reply_unconfirmed", state=ReplyState.UNCONFIRMED.value
+        )
+
+    async def _settle_reply(self, reply_id: uuid.UUID, action: str, **values) -> None:
+        async with self._sessions.begin() as s:
+            row = await s.scalar(
+                select(AgentReplyRow)
+                .where(
+                    AgentReplyRow.id == reply_id,
+                    AgentReplyRow.state == ReplyState.SENDING.value,
+                )
+                .with_for_update()
+            )
+            if row is None:
+                return
+            for name, value in values.items():
+                setattr(row, name, value)
+            s.add(
+                _audit(
+                    "agent",
+                    action,
+                    "agent_reply",
+                    row.id,
+                    {
+                        "conversation_id": str(row.conversation_id),
+                        "kind": row.kind,
+                        "state": row.state,
+                    },
+                )
+            )
+
     async def record_outbound(
         self,
         draft_id: uuid.UUID,

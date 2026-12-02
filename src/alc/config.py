@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     zentek_connect_api_url: str = ""
     zentek_connect_api_username: str = ""
     zentek_connect_api_password: SecretStr = SecretStr("")
+    zentek_connect_timeout_seconds: float = 30.0  # its lookups are slow at times
 
     # Agent Replies through SendGrid, redirected to the allowlist (ADR-0004).
     sendgrid_api_key: SecretStr = SecretStr("")

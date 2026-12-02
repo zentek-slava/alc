@@ -304,11 +304,14 @@ class OrderDraftRow(Base):
     )
 
 
+REPLY_STATE_CHECK = "state IN ('sending', 'sent', 'refused', 'failed', 'unconfirmed')"
+
+
 class AgentReplyRow(Base):
     __tablename__ = "agent_reply"
     __table_args__ = (
         CheckConstraint(REPLY_KIND_CHECK, name="ck_agent_reply_kind"),
-        CheckConstraint("state IN ('sent', 'refused', 'failed')", name="ck_agent_reply_state"),
+        CheckConstraint(REPLY_STATE_CHECK, name="ck_agent_reply_state"),
         Index("ix_agent_reply_conversation", "conversation_id", "created_at"),
         Index("ix_agent_reply_created_at", "created_at"),
         # One reply of a kind per Inbound Mail: a redelivered mail cannot send it twice.

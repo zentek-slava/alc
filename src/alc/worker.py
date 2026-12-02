@@ -215,6 +215,7 @@ async def _run() -> None:
         base_url=settings.zentek_connect_api_url,
         username=settings.zentek_connect_api_username,
         password=settings.zentek_connect_api_password.get_secret_value(),
+        timeout_seconds=settings.zentek_connect_timeout_seconds,
     )
     try:
         if not await queue.connect_with_retry(stop, on_waiting=lambda _: liveness.touch(alive)):

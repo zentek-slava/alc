@@ -12,7 +12,7 @@ import httpx
 
 from alc.domain.directory import ORDER_NUMBER
 
-TIMEOUT_SECONDS = 10.0
+TIMEOUT_SECONDS = 30.0  # the default of Settings.zentek_connect_timeout_seconds
 
 
 class ZentekConnectError(Exception):
@@ -27,11 +27,12 @@ class ZentekConnectReader:
         username: str,
         password: str,
         http: httpx.AsyncClient | None = None,
+        timeout_seconds: float = TIMEOUT_SECONDS,
     ) -> None:
         self._base = (base_url or "").rstrip("/")
         self._auth = httpx.BasicAuth(username or "", password or "")
         self._configured = bool(base_url and username and password)
-        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(TIMEOUT_SECONDS))
+        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds))
 
     @property
     def configured(self) -> bool:

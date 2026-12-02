@@ -176,3 +176,22 @@ async def test_dev_tools_off_hides_the_form_and_refuses_the_route(env):
 
 def test_dev_tools_are_off_by_default():
     assert Settings(session_secret=SECRET).dev_tools_enabled is False
+
+
+async def test_an_unconfirmed_reply_shows_an_amber_chip_in_the_outbox_and_timeline(client, env):
+    conv, mail_id = await conversation(env)
+    await env.conversations.record_reply(
+        conv.id,
+        mail_id,
+        ReplyKind.CONFIRMATION_REQUEST,
+        state=ReplyState.UNCONFIRMED,
+        intended_recipient="disponent1@beispiel-gmbh.example",
+        actual_recipient=None,
+        subject="[x] Bitte bestätigen",
+        body_text="b",
+        provider_message_id=None,
+    )
+    login(client)
+    chip = '<span class="chip chip--amber">Unconfirmed</span>'
+    assert chip in client.get("/outbox").text
+    assert chip in client.get(f"/conversations/{conv.id}").text

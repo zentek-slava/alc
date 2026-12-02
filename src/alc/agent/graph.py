@@ -103,20 +103,45 @@ class OrderDraftSteps:
         return uuid.UUID(state["conversation_id"]), uuid.UUID(state["mail_id"])
 
     async def _reply(self, state: AgentState, draft: ReplyDraft) -> None:
-        """Send one Agent Reply answering the current mail, at most once per kind."""
+        """Send one Agent Reply answering the current mail, at most once per kind.
+
+        The reply is recorded as `sending` before it is handed to the provider and gets
+        its outcome afterwards. A retry that finds it still `sending` (the worker
+        stopped in between) cannot know whether it left, so it is never sent again: it
+        is marked unconfirmed and the loop carries on.
+        """
         conversation_id, mail_id = self._ids(state)
         kind = ReplyKind(draft.kind)
-        if await self.d.store.reply_exists(mail_id, kind):
-            log.info("agent_reply_exists", conversation_id=str(conversation_id), kind=kind.value)
+        existing = await self.d.store.reply_for(mail_id, kind)
+        if existing is not None:
+            if existing.state == ReplyState.SENDING:
+                await self.d.store.mark_reply_unconfirmed(existing.id)
+                log.warning(
+                    "agent_reply_unconfirmed", conversation_id=str(conversation_id), kind=kind.value
+                )
+            else:
+                log.info(
+                    "agent_reply_exists", conversation_id=str(conversation_id), kind=kind.value
+                )
             return
         intended = await self.d.store.sender_address(conversation_id)
-        result = await self.d.sender.send(OutgoingReply(intended, draft.subject, draft.body))
-        await self.d.store.record_reply(
+        row = await self.d.store.record_reply(
             conversation_id,
             mail_id,
             kind,
+            state=ReplyState.SENDING,
+            intended_recipient=intended,
+            actual_recipient=None,
+            subject=draft.subject,
+            body_text=draft.body,
+            provider_message_id=None,
+        )
+        if row is None:  # recorded meanwhile by another run
+            return
+        result = await self.d.sender.send(OutgoingReply(intended, draft.subject, draft.body))
+        await self.d.store.finish_reply(
+            row.id,
             state=ReplyState(result.state),
-            intended_recipient=result.intended_recipient,
             actual_recipient=result.actual_recipient,
             subject=result.subject,
             body_text=result.body_text,

@@ -408,6 +408,7 @@ class FakeConversationStore:
         self.audit: list[dict[str, Any]] = []
         self.agent_claimed: dict[uuid.UUID, datetime | None] = {}
         self.locked: set[uuid.UUID] = set()
+        self.crash_on_finish_reply: Exception | None = None  # raised once by finish_reply
 
     async def by_token(self, token):
         return next((c for c in self.conversations.values() if c.thread_token == token), None)
@@ -489,6 +490,31 @@ class FakeConversationStore:
         self.audit.append({"action": "agent_reply", "detail": {"kind": kind.value}})
         return reply
 
+    async def reply_for(self, inbound_mail_id, kind):
+        return next(
+            (r for r in self.replies if r.inbound_mail_id == inbound_mail_id and r.kind == kind),
+            None,
+        )
+
+    def _settle(self, reply_id, action, **values):
+        from alc.domain.orders import ReplyState
+
+        for i, r in enumerate(self.replies):
+            if r.id == reply_id and r.state == ReplyState.SENDING:
+                self.replies[i] = replace(r, **values)
+                self.audit.append({"action": action, "detail": {"kind": r.kind.value}})
+
+    async def finish_reply(self, reply_id, *, state, **values):
+        if self.crash_on_finish_reply is not None:
+            crash, self.crash_on_finish_reply = self.crash_on_finish_reply, None
+            raise crash
+        self._settle(reply_id, "agent_reply", state=state, **values)
+
+    async def mark_reply_unconfirmed(self, reply_id):
+        from alc.domain.orders import ReplyState
+
+        self._settle(reply_id, "agent_reply_unconfirmed", state=ReplyState.UNCONFIRMED)
+
     async def record_outbound(self, draft_id, target, mode, payload):
         if any(o["draft_id"] == draft_id and o["target"] == target for o in self.outbound):
             return False
@@ -562,11 +588,15 @@ class FakeMailSender:
         self.sent: list[Any] = []
         self.state = state
         self.allowlisted = allowlisted
+        self.crash: Exception | None = None  # raised once, before anything is sent
 
     async def send(self, reply):
         from alc.adapters.sendgrid import SendResult
         from alc.domain.replies import banner
 
+        if self.crash is not None:
+            crash, self.crash = self.crash, None
+            raise crash
         self.sent.append(reply)
         body = f"{banner(reply.intended_recipient or 'unknown')}\n\n{reply.body}"
         actual = self.allowlisted if self.state != "refused" else None

@@ -27,7 +27,7 @@
     <article class="timeline__card" aria-label="Agent Reply, {{ r.created_at|local_time }}">
       <header class="timeline__head">
         <span class="timeline__kind">Agent Reply</span>
-        {{ chip(r.state.value|capitalize, "green" if r.state.value == "sent" else ("red" if r.state.value == "failed" else "amber")) }}
+        {{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}
         <time class="timeline__time tabular">{{ r.created_at|local_time }}</time>
       </header>
       <dl class="timeline__recipients">

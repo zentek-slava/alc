@@ -32,6 +32,7 @@ from alc.domain.orders import (
     DraftState,
     OutboundTarget,
     draft_state_tone,
+    reply_state_tone,
 )
 from alc.logging import get_logger
 from alc.queue import dedup_id
@@ -172,6 +173,7 @@ def make_templates() -> Jinja2Templates:
     env.globals["category_tone"] = category_tone
     env.globals["draft_state_tone"] = draft_state_tone
     env.globals["needs_person_states"] = NEEDS_A_PERSON
+    env.globals["reply_state_tone"] = reply_state_tone
     env.globals["target_names"] = {t.value: n for t, n in TARGET_NAMES.items()}
     env.globals["action_names"] = ACTION_NAMES
     return templates

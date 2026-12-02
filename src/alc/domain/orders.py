@@ -61,9 +61,27 @@ class ReplyKind(StrEnum):
 
 
 class ReplyState(StrEnum):
+    SENDING = "sending"  # recorded, handed to the provider; replaced by the outcome
     SENT = "sent"
     REFUSED = "refused"
     FAILED = "failed"
+    # Found still `sending` on a retry: the worker stopped between handing it to the
+    # provider and recording the outcome. It may or may not have left; never re-sent.
+    UNCONFIRMED = "unconfirmed"
+
+
+_REPLY_TONES = {
+    ReplyState.SENDING: "blue",
+    ReplyState.SENT: "green",
+    ReplyState.REFUSED: "amber",
+    ReplyState.FAILED: "red",
+    ReplyState.UNCONFIRMED: "amber",
+}
+
+
+def reply_state_tone(state: ReplyState | str) -> str:
+    """Chip tone for an Agent Reply's delivery state (docs/ui-guidelines.md)."""
+    return _REPLY_TONES.get(ReplyState(state), "neutral")
 
 
 class OutboundTarget(StrEnum):
