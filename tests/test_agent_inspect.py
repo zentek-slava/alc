@@ -157,6 +157,29 @@ def test_position_follows_the_last_step():
     assert position(done, step) == "Declined"
 
 
+def test_only_directory_values_and_fixed_vocabularies_are_shown():
+    from alc.agent.inspect import state_changes
+    from tests.test_web_agent import FREE_TEXT
+    from tests.test_web_agent import MARK as mark
+
+    hints = dict.fromkeys(FREE_TEXT, mark)
+    changes = {c.field: c.new for c in state_changes({}, {"hints": hints})}
+    assert mark not in " ".join(str(v) for v in changes.values())
+    assert all(v == f"hidden ({len(mark)} characters)" for v in changes.values())
+    good = {"action": "leeren", "requested_date": "2026-12-04", "quantity": 2}
+    shown = {c.field: c.new for c in state_changes({}, {"hints": good})}
+    assert shown == {
+        "Extracted action": "Empty the container",
+        "Extracted date": "04.12.2026",
+        "Extracted quantity": "2",
+    }
+    snap = {"action": mark, "quantity": mark, "requested_date": mark, "container": "AM 10"}
+    drafted = {c.field: c.new for c in draft_changes(None, snap)}
+    assert drafted["Action"] == drafted["Quantity"] == f"hidden ({len(mark)} characters)"
+    assert drafted["Requested date"] == f"hidden ({len(mark)} characters)"
+    assert drafted["Container"] == "AM 10"  # the service point's, from the directory
+
+
 def test_draft_changes_show_structured_values_only():
     before = {"state": "Collecting Details", "notes_length": 0}
     after = {

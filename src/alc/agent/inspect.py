@@ -13,9 +13,13 @@ They are shown as markers on that step, not as steps of their own, together with
 "Skip time" developer tool's simulated jumps and the stalled draft's Salesforce Case
 (`events`, read by the step log reader).
 
-Only structured values reach the page: Order Draft fields and resolution results. Mail
-text, extracted company and address hints, notes and reply bodies are shown as
-"hidden" with their length at most (checklist A1, A7).
+A value reaches the page only when it is one of the Order Draft's resolved values taken
+from the Location directory (Customer, Location, service point, its container and waste
+type) or comes from a fixed vocabulary (Draft State, the action list, dates, numbers,
+counters). Anything the extraction took from mail as free text (company, address, site
+name, container, waste type, notes, an action or date that is not one, any other string
+hint), mail text and reply bodies are shown as "hidden" with their length at most
+(checklist A1, A7).
 """
 
 from __future__ import annotations
@@ -83,11 +87,10 @@ DRAFT_FIELDS = (
     ("handed_over_reason", "Hand-over reason"),
     ("notes_length", "Notes"),
 )
-# Extracted hints: structured ones are shown, text taken from the mail only by length.
+# Extracted hints: shown when the value is from a fixed vocabulary (an action from the
+# list, a date, a number), else only by length; free text from the mail always by length.
 HINTS_SHOWN = (
     ("action", "Extracted action"),
-    ("container", "Extracted container"),
-    ("waste_type", "Extracted waste type"),
     ("quantity", "Extracted quantity"),
     ("requested_date", "Extracted date"),
 )
@@ -97,6 +100,8 @@ HINTS_HIDDEN = (
     ("postcode", "Extracted postcode"),
     ("city", "Extracted city"),
     ("site_name", "Extracted site name"),
+    ("container", "Extracted container"),
+    ("waste_type", "Extracted waste type"),
     ("notes", "Extracted notes"),
 )
 
@@ -235,11 +240,39 @@ def position(conversation: ConversationRef, last: StepRecord | None) -> str:
 _COUNTERS = {"clarification_attempts", "details_rounds", "confirmation_rounds"}
 
 
-def _day(value: Any) -> str:
+def _day(value: Any) -> str | None:
+    """A date as dd.mm.yyyy; anything that is not a date only by its length."""
+    if value in (None, ""):
+        return None
+    text = str(value)
     try:
-        return date.fromisoformat(str(value)[:10]).strftime("%d.%m.%Y")
+        day = date.fromisoformat(text)
     except ValueError:
+        try:
+            day = datetime.fromisoformat(text).date()
+        except ValueError:
+            return _hidden(value)
+    return day.strftime("%d.%m.%Y")
+
+
+def _action(value: Any) -> str | None:
+    """An action from the fixed list in plain words; anything else only by its length."""
+    if value in (None, ""):
+        return None
+    return (
+        ACTION_NAMES[value] if isinstance(value, str) and value in ACTION_NAMES else _hidden(value)
+    )
+
+
+def _number(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
+    return _hidden(value)
+
+
+_FIXED = {"action": _action, "requested_date": _day, "quantity": _number}
 
 
 def _draft_value(name: str, snap: dict[str, Any]) -> str | None:
@@ -253,10 +286,10 @@ def _draft_value(name: str, snap: dict[str, Any]) -> str | None:
     value = snap.get(name)
     if value in (None, "") or (name in _COUNTERS and not value):
         return None
-    if name == "action":
-        return ACTION_NAMES.get(value, value)
-    if name == "requested_date":
-        return _day(value)
+    if name in _FIXED:
+        return _FIXED[name](value)
+    if name in _COUNTERS:
+        return _number(value)
     if name == "handed_over_reason":
         return hand_over_words(value)
     if name == "notes_length":
@@ -283,13 +316,9 @@ def state_changes(before: dict[str, Any], after: dict[str, Any]) -> list[Change]
     out = []
     old_h, new_h = before.get("hints") or {}, after.get("hints") or {}
     for name, label in HINTS_SHOWN:
-        old, new = old_h.get(name), new_h.get(name)
-        if name == "action":
-            old, new = (ACTION_NAMES.get(v, v) if v else v for v in (old, new))
-        if name == "requested_date":
-            old, new = (_day(v) if v else v for v in (old, new))
+        old, new = _FIXED[name](old_h.get(name)), _FIXED[name](new_h.get(name))
         if old != new:
-            out.append(Change(label, _s(old), _s(new)))
+            out.append(Change(label, old, new))
     for name, label in HINTS_HIDDEN:
         if old_h.get(name) != new_h.get(name):
             out.append(Change(label, _hidden(old_h.get(name)), _hidden(new_h.get(name))))

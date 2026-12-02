@@ -247,3 +247,67 @@ async def test_a_stalled_run_shows_the_timer_transition_and_its_markers(client, 
         assert text in html, text
     assert html.count("stimeline__event stimeline__event--amber") >= 3
     assert " style=" not in html
+
+
+# --- only directory values and fixed vocabularies reach the page (A1, A7) -------------------
+
+MARK = "MARK Herr Max Mustermann 0171-5550000"
+MARK_PARTS = ("MARK", "Mustermann", "0171-5550000")
+FREE_TEXT = (
+    "company",
+    "street",
+    "postcode",
+    "city",
+    "site_name",
+    "container",
+    "waste_type",
+    "notes",
+    "action",
+    "requested_date",
+    "quantity",
+)
+
+
+def marked(**values) -> Hints:
+    """Every field the extraction fills, carrying a name and a phone number."""
+    text = {f: f"{MARK} {f}" for f in FREE_TEXT}
+    return Hints(**{**text, "order_numbers": [f"{MARK} order"], **values})
+
+
+async def test_no_mail_free_text_reaches_the_agent_page(client, a):
+    await a.h.known(entry("900001"))
+    # resolved to a directory service point; every other field carries the marker
+    resolved = marked(
+        company=CLEAR.company,
+        street=CLEAR.street,
+        postcode=CLEAR.postcode,
+        city=CLEAR.city,
+        action="tauschen",
+        requested_date=CLEAR.requested_date,
+        container=CLEAR.container,
+        waste_type=None,
+    )
+    confirmed, _, _ = await a.h.request(resolved)
+    await a.h.reply(confirmed, hints=marked(), intent="change")
+    unresolved, _, _ = await a.h.request(marked())  # nothing in the directory matches
+    await a.h.reply(unresolved, hints=marked())
+    login(client)
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    pages = {"/agent": client.get("/agent").text}
+    for conversation in (confirmed, unresolved):
+        cid = str(conversation.id)
+        run = client.get("/agent", params={"conversation": cid})
+        live = client.get("/agent/live", params={"conversation": cid, "since": since})
+        assert run.status_code == 200 and live.status_code in (200, 286)
+        assert "Extracted container" in run.text and "hidden (" in run.text
+        pages[f"run {cid}"], pages[f"live {cid}"] = run.text, live.text
+    for where, html in pages.items():
+        for part in MARK_PARTS:
+            assert part not in html, f"{part!r} from the mail reached {where}"
+    run = await a.env.services.agent.run(confirmed.id)
+    changed = {c.field: c.new for s in run.steps for c in s.changes}
+    assert changed["Customer"] == "Beispiel Bau GmbH (1000001)"  # directory values stay
+    assert changed["Service point"] == "900001"
+    assert changed["Action"] == "Exchange the container"  # the fixed vocabulary stays
+    hidden = f"hidden ({len(MARK + ' container')} characters)"
+    assert any(c.new == hidden for s in run.steps for c in s.changes)
