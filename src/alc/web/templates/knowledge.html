@@ -9,6 +9,7 @@
 {% from "components/confirm.html" import confirm_dialog %}
 {% from "components/diff.html" import diff_side %}
 {% from "components/field.html" import textarea_field %}
+{% from "components/icon.html" import icon %}
 {% block title %}Knowledge{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
@@ -17,7 +18,7 @@
     <h1>Knowledge</h1>
     <p class="muted">What the agent knows: definitions, rules and examples from Zentek staff that it consults while reading an Inbound Mail. Knowledge Proposals wait here for a person's approval.</p>
   </div>
-  {% if not (tab == "entries" and total == 0 and not q) %}{{ button("New Knowledge Entry", "primary", href="/knowledge/new") }}{% endif %}
+  {% if not (tab == "entries" and total == 0 and not q) %}<div class="panel__actions">{{ button("New Knowledge Entry", "primary", href="/knowledge/new", icon_name="plus") }}</div>{% endif %}
 </header>
 
 {{ filter_row(tabs, tab, "/knowledge", "tab", "Knowledge sections") }}
@@ -25,21 +26,17 @@
 {% if tab == "entries" %}
 {% call panel("Knowledge Entries", strong=True, id="entries") %}
 {% if total == 0 and not q %}
-<div class="empty">
-  <p class="empty__title">No Knowledge Entry yet</p>
-  <p class="empty__hint">Knowledge Entries teach the agent what Zentek staff know: what an abbreviation in a Customer's mail means, how a kind of request is meant, or an example of a tricky mail. The agent looks up the relevant entries for every mail it reads; they inform how it interprets the mail, never who receives a reply or whether the Sender must confirm.</p>
-  {{ button("Create the first entry", "primary", href="/knowledge/new") }}
-</div>
+{{ empty("No Knowledge Entry yet", "Knowledge Entries teach the agent what Zentek staff know: what an abbreviation in a Customer's mail means, how a kind of request is meant, or an example of a tricky mail. The agent looks up the relevant entries for every mail it reads; they inform how it interprets the mail, never who receives a reply or whether the Sender must confirm.", icon_name="knowledge", action_label="Create the first entry", action_href="/knowledge/new") }}
 {% else %}
 <form class="search" method="get" action="/knowledge" role="search">
   <input type="hidden" name="tab" value="entries">
   <label class="visually-hidden" for="knowledge-search">Search Knowledge Entries</label>
   <input class="field__input search__input" id="knowledge-search" type="search" name="q" value="{{ q }}" placeholder="Search title and text">
-  {{ button("Search", "secondary", type="submit") }}
+  {{ button("Search", "secondary", type="submit", icon_name="search") }}
   {% if q %}{{ button("Clear", "quiet", href="/knowledge") }}{% endif %}
 </form>
 {% if entries %}
-{% call table([("Title", ""), ("Kind", "nowrap"), ("Applies to", "hide-narrow"), ("Status", ""), ("Last changed", "nowrap hide-narrow"), ("Used (30 days)", "num")], caption="Knowledge Entries") %}
+{% call table([("Title", "col-k-title"), ("Kind", "col-k-kind nowrap"), ("Applies to", "col-k-applies hide-narrow"), ("Status", "col-k-status"), ("Last changed", "col-time nowrap hide-narrow"), ("Used (30 days)", "col-k-used num")], caption="Knowledge Entries", extra_class="table--fixed table--stack", sticky=True) %}
   {% for e in entries %}
   <tr>
     <td><a class="row-link" href="/knowledge/entries/{{ e.id }}"><span class="table__ellipsis">{{ e.title }}</span></a></td>
@@ -52,7 +49,7 @@
   {% endfor %}
 {% endcall %}
 {% else %}
-{{ empty("No Knowledge Entry matches", "Nothing in the titles or texts contains these words. Try a shorter search, or clear it to see every entry.") }}
+{{ empty("No Knowledge Entry matches", "Nothing in the titles or texts contains these words. Try a shorter search, or clear it to see every entry.", icon_name="search", action_label="Show every entry", action_href="/knowledge") }}
 {% endif %}
 {% endif %}
 {% endcall %}
@@ -60,12 +57,12 @@
 {% else %}
 {% call panel("Open Knowledge Proposals", strong=True, id="open-proposals") %}
 {% if open %}
-<ul class="stack">
+<ul class="stack stack--cards">
   {% for v in open %}
   {% set p = v.proposal %}
-  <li class="stack__item proposal">
+  <li class="stack__item card proposal">
     <div class="proposal__head">
-      <h3>{% if v.entry %}Change to “{{ v.entry.title }}”{% else %}New entry: “{{ p.title }}”{% endif %}</h3>
+      <h3 class="card__title">{{ icon("knowledge") }}{% if v.entry %}Change to “{{ v.entry.title }}”{% else %}New entry: “{{ p.title }}”{% endif %}</h3>
       <span class="chips">{{ chip("New entry" if not v.entry else "Change", "blue") }}{% if v.entry and v.entry.status.value == "archived" %} {{ chip("Entry archived", "neutral") }}{% endif %}</span>
     </div>
     <p class="proposal__meta muted">Proposed by {{ source_names[p.source] }}{% if p.source_ref %} · from <span class="tabular">{{ p.source_ref }}</span>{% endif %} · <span class="tabular">{{ p.created_at|local_time }}</span></p>
@@ -101,13 +98,13 @@
   {% endfor %}
 </ul>
 {% else %}
-{{ empty("No open Knowledge Proposal", "Proposed new or changed Knowledge Entries appear here for approval — for example from the improvement skill after a Feedback Case. Nothing reaches the agent before a person approves it.") }}
+{{ empty("No open Knowledge Proposal", "Proposed new or changed Knowledge Entries appear here for approval — for example from the improvement skill after a Feedback Case. Nothing reaches the agent before a person approves it.", icon_name="check") }}
 {% endif %}
 {% endcall %}
 
 {% call panel("Decided Knowledge Proposals", strong=True, id="decided-proposals") %}
 {% if decided %}
-{% call table([("Decided", "nowrap"), ("Proposal", ""), ("Source", "hide-narrow"), ("Decision", ""), ("By", "hide-narrow")], caption="Decided Knowledge Proposals") %}
+{% call table([("Decided", "col-time nowrap"), ("Proposal", "col-k-title"), ("Source", "col-k-source hide-narrow"), ("Decision", "col-k-decision"), ("By", "col-k-by hide-narrow")], caption="Decided Knowledge Proposals", extra_class="table--fixed table--stack") %}
   {% for p in decided %}
   <tr>
     <td class="nowrap tabular">{{ p.decided_at|local_time }}</td>
@@ -119,7 +116,7 @@
   {% endfor %}
 {% endcall %}
 {% else %}
-{{ empty("No decided Knowledge Proposal yet", "Approved and rejected proposals stay listed here, so you can see what changed the agent's knowledge and why.") }}
+{{ empty("No decided Knowledge Proposal yet", "Approved and rejected proposals stay listed here, so you can see what changed the agent's knowledge and why.", icon_name="clock") }}
 {% endif %}
 {% endcall %}
 {% endif %}

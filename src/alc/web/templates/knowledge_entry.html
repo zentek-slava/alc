@@ -10,11 +10,11 @@
 <header class="glass panel page-head">
   <div>
     <h1>{{ entry.title }}</h1>
-    <p class="muted">Knowledge Entry · version {{ entry.version }}</p>
+    <p class="muted">Knowledge Entry · version {{ entry.version }} · {{ kind_names[entry.kind] }} · applies to {{ applies_names[entry.applies_to]|lower }}</p>
   </div>
   <div class="panel__actions">
-    {{ button("Back to Knowledge", "quiet", href="/knowledge") }}
-    {{ button("Edit", "secondary", href="/knowledge/entries/" ~ entry.id ~ "/edit") }}
+    {{ button("Back to Knowledge", "quiet", href="/knowledge", icon_name="back") }}
+    {{ button("Edit", "secondary", href="/knowledge/entries/" ~ entry.id ~ "/edit", icon_name="edit") }}
   </div>
 </header>
 <div class="split">
@@ -36,13 +36,13 @@
     <dt>Last changed</dt>
     <dd class="tabular">{{ entry.updated_at|local_time }}</dd>
   </dl>
-  <form method="post" action="/knowledge/entries/{{ entry.id }}/{{ 'archive' if entry.status.value == 'active' else 'restore' }}">
+  <form class="entry-status" method="post" action="/knowledge/entries/{{ entry.id }}/{{ 'archive' if entry.status.value == 'active' else 'restore' }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if entry.status.value == "active" %}
-    {{ button("Archive", "secondary", type="submit") }}
+    {{ button("Archive", "secondary", type="submit", icon_name="archive") }}
     <p class="field__hint">The agent stops using an archived entry. You can restore it at any time.</p>
     {% else %}
-    {{ button("Restore", "secondary", type="submit") }}
+    {{ button("Restore", "secondary", type="submit", icon_name="check") }}
     {% endif %}
   </form>
   {% endcall %}
@@ -66,7 +66,7 @@
   {% endfor %}
 </ol>
 {% else %}
-{{ empty("No history yet", "Every change to this entry is kept here, newest first.") }}
+{{ empty("No history yet", "Every change to this entry is kept here, newest first.", icon_name="clock") }}
 {% endif %}
 {% endcall %}
 {% endblock %}

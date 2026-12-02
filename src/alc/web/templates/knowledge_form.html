@@ -9,7 +9,7 @@
     <h1>{% if entry %}Edit Knowledge Entry{% else %}New Knowledge Entry{% endif %}</h1>
     <p class="muted">Write it as you would explain it to a new colleague. The agent reads it as trusted guidance when it interprets a matching mail; it can never change who receives a reply or skip the Sender's confirmation.</p>
   </div>
-  {{ button("Cancel", "quiet", href=("/knowledge/entries/" ~ entry.id) if entry else "/knowledge") }}
+  <div class="panel__actions">{{ button("Cancel", "quiet", href=("/knowledge/entries/" ~ entry.id) if entry else "/knowledge", icon_name="back") }}</div>
 </header>
 {% call panel("Entry", strong=True, id="entry-form") %}
 {% if stale %}
