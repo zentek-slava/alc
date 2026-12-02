@@ -247,3 +247,33 @@ async def test_a_stalled_run_shows_the_timer_transition_and_its_markers(client, 
         assert text in html, text
     assert html.count("stimeline__event stimeline__event--amber") >= 3
     assert " style=" not in html
+
+
+class _FeedbackCases:
+    def __init__(self, cases=()):
+        self.cases = list(cases)
+
+    async def cases_for_conversation(self, conversation_id):
+        return [c for c in self.cases if c.conversation_id == conversation_id]
+
+
+async def test_a_run_links_mark_as_incorrect_and_shows_its_feedback_cases(client, a):
+    from types import SimpleNamespace
+
+    from alc.domain.feedback import CaseStatus
+
+    conversation = await confirmed(a)
+    case = SimpleNamespace(
+        id=uuid.uuid4(), short_id="abcd1234", status=CaseStatus.OPEN,
+        conversation_id=conversation.id,
+    )  # fmt: skip
+    a.env.services.feedback = _FeedbackCases()
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert f'href="/conversations/{conversation.id}/feedback"' in html
+    assert "Mark as incorrect" in html and "No Feedback Case" in html
+
+    a.env.services.feedback = _FeedbackCases([case])
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert f'href="/feedback/cases/{case.id}"' in html and "abcd1234" in html
+    assert "Feedback Case" in html

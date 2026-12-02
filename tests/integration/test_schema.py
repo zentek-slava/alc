@@ -132,10 +132,63 @@ async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
             ).one()
             assert tuple(row) == ("recorded", 0, None)
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-            assert version == "0011"
+            assert version == "0012"
         async with engine.begin() as conn:
             await conn.run_sync(migrate("0009", down=True))
             await conn.run_sync(migrate("head"))
             assert await conn.scalar(text("SELECT count(*) FROM outbound_request")) == 1
+    finally:
+        await engine.dispose()
+
+
+async def test_upgrade_from_0010_the_clusters_state_keeps_data_and_round_trips(postgres_url):
+    """The cluster runs 0010: 0011 (burst mail, scaling samples) and 0012 (Feedback
+    Cases, Benchmark, job purposes in llm_usage) keep existing rows and round-trip."""
+    from alembic import command
+
+    from alc.migrate import alembic_config
+
+    url = await _fresh_database(postgres_url, "from_0010")
+    engine = make_engine(url)
+
+    def migrate(target: str, down: bool = False):
+        def run(sync_conn):
+            cfg = alembic_config()
+            cfg.attributes["connection"] = sync_conn
+            (command.downgrade if down else command.upgrade)(cfg, target)
+
+        return run
+
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0010"))
+            await conn.execute(
+                text(
+                    "INSERT INTO inbound_mail (id, graph_id, internet_message_id, subject, "
+                    "body_text, received_at) VALUES ('00000000-0000-0000-0000-000000000011', "
+                    "'g', '<m@x.invalid>', 's', 'b', now())"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO llm_usage (purpose, model, outcome, estimated_cost_usd) "
+                    "VALUES ('classification', 'm', 'ok', 0.01)"
+                )
+            )
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("head"))
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0012"
+            assert await conn.scalar(text("SELECT load_test FROM inbound_mail")) is False
+            await conn.execute(
+                text(
+                    "INSERT INTO llm_usage (purpose, model, outcome) VALUES "
+                    "('benchmark', 'm', 'ok'), ('pseudonymisation', 'm', 'ok')"
+                )
+            )
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0010", down=True))
+            assert await conn.scalar(text("SELECT count(*) FROM llm_usage")) == 1
+            await conn.run_sync(migrate("head"))
+            assert await conn.scalar(text("SELECT count(*) FROM inbound_mail")) == 1
     finally:
         await engine.dispose()

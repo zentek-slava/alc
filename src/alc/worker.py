@@ -354,6 +354,7 @@ async def _run() -> None:
         health=SqlEmbeddingHealth(sessions),
     )
     embedding = asyncio.create_task(knowledge.run_embedding(stop))
+    jobs = None
     try:
         if not await queue.connect_with_retry(stop, on_waiting=lambda _: liveness.touch(alive)):
             return
@@ -364,12 +365,23 @@ async def _run() -> None:
                 await status.report(c.ZENTEK_CONNECT, "lookup", "degraded", why, ok=False)
         except Exception as exc:  # the status row is informational only
             log.warning("readiness_report_failed", error=type(exc).__name__)
+        # Feedback Case pseudonymisation and Benchmark runs (alc.jobs), beside the mail loop.
+        from alc.candidates import RecordingAgent, RecordingDirectory
+        from alc.db.feedback import SqlFeedbackStore
+        from alc.jobs import build_jobs
+
+        jobs = asyncio.create_task(
+            build_jobs(sessions=sessions, settings=settings, meter=meter).run(queue, stop)
+        )
         async with open_pooled_checkpointer(settings.database_url) as checkpointer:
             steps = OrderDraftSteps(
                 AgentDeps(
                     store=conversations,
                     mails=mails,
-                    directory=SqlLocationDirectory(sessions),
+                    # records the Customers and Locations the agent saw (Feedback Cases)
+                    directory=RecordingDirectory(
+                        SqlLocationDirectory(sessions), SqlFeedbackStore(sessions)
+                    ),
                     history=history,
                     model=OpenAIAgentModel.from_settings(settings, meter=meter),
                     sender=sender,
@@ -378,13 +390,16 @@ async def _run() -> None:
                     knowledge=knowledge,
                 )
             )
-            agent = ConversationAgent(
-                store=conversations,
-                mails=mails,
-                graph=build_graph(steps, checkpointer),
-                status=status,
-                max_attempts=settings.agent_max_attempts,
-                steps=steps,
+            agent = RecordingAgent(
+                ConversationAgent(
+                    store=conversations,
+                    mails=mails,
+                    graph=build_graph(steps, checkpointer),
+                    status=status,
+                    max_attempts=settings.agent_max_attempts,
+                    steps=steps,
+                ),
+                mails,
             )
             health.set("online", "Heartbeat")
             worker = Worker(
@@ -407,6 +422,10 @@ async def _run() -> None:
         await heartbeat
         await embedding
         await announcer
+        if jobs is not None:
+            jobs.cancel()  # a Benchmark run in progress is taken over by another worker
+            with contextlib.suppress(BaseException):
+                await jobs
         await queue.close()
         await history.aclose()
         await sender.aclose()

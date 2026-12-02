@@ -547,8 +547,9 @@ def test_navigation_has_only_built_pages(client):
     assert re.findall(r'href="([^"]+)"', nav) == [
         "/inbox",
         "/outbox",
-        "/agent",
         "/knowledge",
+        "/feedback",
+        "/agent",
         "/architecture",
     ]
     assert "admin" in nav

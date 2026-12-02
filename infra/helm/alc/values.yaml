@@ -159,6 +159,10 @@ worker:
   scaling:
     stream: ALC
     consumer: worker
+    # Background jobs (alc.jobs): one worker per this many waiting or running jobs. A
+    # Benchmark run (one at a time) never asks for more than one worker.
+    jobsConsumer: jobs
+    jobsLagThreshold: 1
     account: "$G"
     # One more worker per this many waiting messages.
     lagThreshold: 5

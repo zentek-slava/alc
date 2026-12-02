@@ -57,7 +57,7 @@ def test_default_floor_is_two_and_ceiling_six(default):
     spec = _one(default, "ScaledObject", "alc-worker")["spec"]
     assert (spec["minReplicaCount"], spec["maxReplicaCount"]) == (2, 6)
     assert spec["cooldownPeriod"] == 120 and spec["pollingInterval"] == 10
-    (trigger,) = spec["triggers"]
+    trigger, _jobs = spec["triggers"]
     assert trigger["metadata"]["lagThreshold"] == "5"
 
 
@@ -116,3 +116,18 @@ def test_demo_values_are_documented_for_the_demo():
     text = (CHART / "values.demo.yaml").read_text()
     assert "docs/demo-script.md" in text
     assert "minReplicas: 0" in text
+
+
+def test_the_worker_also_scales_for_waiting_and_running_jobs(default, demo):
+    """Feedback Case pseudonymisation and Benchmark runs (consumer `jobs`) wake a worker
+    from a floor of 0 and keep one while a job runs (KEDA's lag counts unacked ones)."""
+    from alc import jobs
+
+    for docs in (default, demo):
+        scaled = _one(docs, "ScaledObject", "alc-worker")
+        consumers = [t["metadata"]["consumer"] for t in scaled["spec"]["triggers"]]
+        assert consumers == [queue.CONSUMER, jobs.CONSUMER]
+        job_trigger = scaled["spec"]["triggers"][1]["metadata"]
+        assert job_trigger["stream"] == queue.STREAM
+        assert job_trigger["activationLagThreshold"] == "0"
+        assert job_trigger.get("lagStrategy", "all") == "all"  # unacked running jobs count
