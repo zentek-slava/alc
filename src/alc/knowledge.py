@@ -36,7 +36,7 @@ from typing import Any
 
 from alc.adapters.llm import LLMError
 from alc.domain import InboundMail
-from alc.domain.knowledge import AppliesTo, KnowledgeEntry, embedding_text, query_text
+from alc.domain.knowledge import AppliesTo, Kind, KnowledgeEntry, embedding_text, query_text
 from alc.llm_usage import BudgetExceeded
 from alc.logging import get_logger
 from alc.status import components as c
@@ -200,11 +200,18 @@ class KnowledgeBase:
         return found[:k]
 
     async def for_mail(
-        self, mail: InboundMail, applies_to: AppliesTo, k: int = 4
+        self,
+        mail: InboundMail,
+        applies_to: AppliesTo,
+        k: int = 4,
+        kinds: Sequence[Kind] | None = None,
     ) -> list[KnowledgeEntry]:
         """retrieve() for one LLM call about this mail, recording which entry versions
-        it uses (ids only, in knowledge_use)."""
+        it uses (ids only, in knowledge_use). With `kinds`, only entries of those kinds
+        are used (and recorded)."""
         entries = await self.retrieve(query_text(mail.subject, mail.body_text), applies_to, k)
+        if kinds is not None:
+            entries = [e for e in entries if e.kind in kinds]
         if entries:
             try:
                 await self._store.record_use(mail.id, applies_to, entries)

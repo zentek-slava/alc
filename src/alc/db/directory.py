@@ -15,14 +15,15 @@ from alc.domain.directory import (
     Candidate,
     DirectoryEntry,
     ScanCursor,
-    ScoredEntry,
-    company_agreement,
     group_by_location,
     rank_candidates,
+    score_found,
 )
 
 UPSERT_CHUNK = 500
-SEARCH_ROWS = 200
+# Locations (not rows) a search takes from PostgreSQL before they are scored and ranked
+# here; every matching service point of each comes along.
+SEARCH_LOCATIONS = 40
 SCAN_STATE_ID = 1
 _ENTRY_FIELDS = [f.name for f in fields(DirectoryEntry)]
 
@@ -97,7 +98,7 @@ class SqlLocationDirectory:
             "postcode": _clean(postcode),
             "city": _clean(city),
             "free": _clean(free_text),
-            "limit": SEARCH_ROWS,
+            "limit": SEARCH_LOCATIONS,
         }
         if not any(params[k] for k in ("company", "street", "postcode", "city", "free")):
             return []
@@ -121,7 +122,9 @@ class SqlLocationDirectory:
                 CASE WHEN q.postcode IS NULL THEN NULL
                   WHEN d.location_postcode = q.postcode THEN 1.0 ELSE 0.0 END AS s_postcode,
                 CASE WHEN q.city IS NULL THEN NULL
-                  ELSE similarity(q.city, coalesce(d.location_city, '')) END AS s_city
+                  ELSE similarity(q.city, coalesce(d.location_city, '')) END AS s_city,
+                coalesce(d.customer_number, '') AS k_customer,
+                coalesce(d.location_id, '') AS k_location
               FROM directory_entry d CROSS JOIN q
               WHERE q.company <% d.customer_name
                  OR q.company <% d.customer_name_2
@@ -130,30 +133,37 @@ class SqlLocationDirectory:
                  OR q.street <% d.location_street
                  OR d.location_postcode = q.postcode
                  OR q.city % d.location_city
+            ), locations AS (
+              -- grouped into Locations before the limit: a Location with many service
+              -- points must not crowd out another one
+              SELECT k_customer, k_location,
+                max(0.5 * coalesce(s_company, 0) + 0.25 * coalesce(s_street, 0)
+                    + 0.15 * coalesce(s_postcode, 0) + 0.1 * coalesce(s_city, 0)) AS best
+              FROM scored GROUP BY k_customer, k_location
+              ORDER BY best DESC, k_customer, k_location
+              LIMIT :limit
             )
-            SELECT * FROM scored
-            ORDER BY 0.5 * coalesce(s_company, 0) + 0.25 * coalesce(s_street, 0)
-                   + 0.15 * coalesce(s_postcode, 0) + 0.1 * coalesce(s_city, 0) DESC
-            LIMIT :limit
+            SELECT scored.* FROM scored
+            JOIN locations USING (k_customer, k_location)
             """
         )
         async with self._sessions() as s:
             rows = (await s.execute(sql, params)).mappings().all()
         # The trigram query finds the rows; the company field is then scored on its
         # distinctive words, so a generic word or part of a longer name never counts as
-        # agreement (alc.domain.directory.company_agreement).
-        scored = []
-        for r in rows:
-            entry = DirectoryEntry(**{name: r[name] for name in _ENTRY_FIELDS})
-            scored.append(
-                ScoredEntry(
-                    entry=entry,
-                    company=_company(params["company"], params["free"], entry),
-                    street=_f(r["s_street"]),
-                    postcode=_f(r["s_postcode"]),
-                    city=_f(r["s_city"]),
-                )
+        # agreement (alc.domain.directory.score_found).
+        scored = [
+            score_found(
+                DirectoryEntry(**{name: r[name] for name in _ENTRY_FIELDS}),
+                company=params["company"],
+                street=params["street"],
+                free=params["free"],
+                s_street=_f(r["s_street"]),
+                s_postcode=_f(r["s_postcode"]),
+                s_city=_f(r["s_city"]),
             )
+            for r in rows
+        ]
         return rank_candidates(scored)
 
     async def location_entries(
@@ -227,20 +237,6 @@ class SqlLocationDirectory:
         )
         async with self._sessions.begin() as s:
             await s.execute(stmt)
-
-
-def _company(company: str | None, free: str | None, e: DirectoryEntry) -> float | None:
-    """The company field's agreement: the company against the Customer's names and the
-    Location name, the site name against the Location and Customer name; the better."""
-    scores = [
-        s
-        for s in (
-            company_agreement(company, e.customer_name, e.customer_name_2, e.location_name),
-            company_agreement(free, e.location_name, e.customer_name),
-        )
-        if s is not None
-    ]
-    return max(scores) if scores else None
 
 
 def _f(value) -> float | None:

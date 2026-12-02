@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from alc.adapters.llm import load_named_prompt, render_mail
-from alc.job_usage import JobPurpose
+from alc.llm_usage import Purpose
 
 MAX_SPANS = 100
 
@@ -31,7 +31,8 @@ class _Spans(BaseModel):
 
 class OpenAISpanFinder:
     """Uses the agent model's client and error handling (alc.adapters.llm). The worker
-    gives it a model metered under the purpose `pseudonymisation` (alc.jobs)."""
+    gives it a model behind its meter; each call is guarded, capped and recorded under
+    the purpose `pseudonymisation` (alc.llm_usage)."""
 
     def __init__(self, model) -> None:
         self._model = model  # alc.adapters.llm.OpenAIAgentModel
@@ -42,7 +43,7 @@ class OpenAISpanFinder:
 
     async def find(self, text: str) -> list[tuple[str, str]]:
         out: _Spans = await self._model._parse(
-            JobPurpose.PSEUDONYMISATION,
+            Purpose.PSEUDONYMISATION,
             load_named_prompt("pseudonymise"),
             render_mail("", text),
             _Spans,

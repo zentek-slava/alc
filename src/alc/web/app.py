@@ -47,8 +47,7 @@ from alc.domain.orders import (
     reply_state_tone,
 )
 from alc.domain.timers import is_waiting
-from alc.job_usage import JOB_PURPOSE_NAMES
-from alc.llm_usage import PURPOSE_NAMES
+from alc.llm_usage import PURPOSE_NAMES, LimitError
 from alc.logging import get_logger
 from alc.queue import dedup_id
 from alc.status import components as c
@@ -275,7 +274,7 @@ class _PlainRow:
 
 AGENT_NOTICES = {
     "budget": (
-        "Daily limit changed. Every worker uses it within 10 seconds; the change is recorded.",
+        "Daily limits changed. Every worker uses them within 10 seconds; the change is recorded.",
         "green",
     ),
 }
@@ -508,16 +507,23 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     ) -> Response:
         view = _view_name(view)
         rows = await _inbox_rows(request, view)
-        cases = 0
+        cases = unconfirmed = 0
         conversations = svc(request).conversations
         if view == "needs-person" and conversations is not None:
             try:
                 counts = await conversations.salesforce_counts()
                 cases = counts.get("failed", 0) + counts.get("unconfirmed", 0)
+                unconfirmed = await conversations.unconfirmed_waits()
             except Exception as exc:  # a note only; the Inbox still opens
                 log.warning("salesforce_counts_unavailable", error=type(exc).__name__)
         return render(
-            request, "inbox.html", rows=rows, view=view, views=INBOX_VIEWS, cases_by_hand=cases
+            request,
+            "inbox.html",
+            rows=rows,
+            view=view,
+            views=INBOX_VIEWS,
+            cases_by_hand=cases,
+            unconfirmed_waits=unconfirmed,
         )
 
     @app.get("/inbox/rows", response_class=HTMLResponse)
@@ -915,9 +921,11 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         context = await _agent_context(request, conversation, None, full=True)
         context["cost_wired"] = svc(request).costs is not None and context["run"] is None
         context["costs"] = await _costs(request) if context["cost_wired"] else None
-        context["purpose_names"] = {**PURPOSE_NAMES, **JOB_PURPOSE_NAMES}
+        context["purpose_names"] = PURPOSE_NAMES
         context["limit_value"] = ""
         context["limit_error"] = None
+        context["token_cap_value"] = ""
+        context["token_cap_error"] = None
         return context
 
     @app.get("/agent", response_class=HTMLResponse)
@@ -934,19 +942,25 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
 
     @app.post("/agent/budget")
     async def change_budget(request: Request, user: str = Depends(require_user)) -> Response:
-        """The daily language-model limit (issue #12): audited, effective within seconds."""
+        """The daily language-model limits (issue #12, review 10d): the amount in USD and
+        the token cap, both validated before either is stored; each change audited and
+        effective within seconds."""
         form = await request.form()
         check_csrf(request, form)
         costs = svc(request).costs
         if costs is None:
             return Response(status_code=404)
         text = str(form.get("limit") or "")[:32]
+        cap_text = str(form.get("token_cap") or "")[:32]
         try:
-            await costs.set_limit(text, user)
-        except ValueError as exc:
+            await costs.set_limits(text, cap_text, user)
+        except LimitError as exc:
             context = await _agent_overview(request, None)
-            context["limit_error"] = str(exc)  # a fixed message, never the input
+            # Fixed messages, never the input.
+            context["limit_error"] = exc.errors.get("limit")
+            context["token_cap_error"] = exc.errors.get("token_cap")
             context["limit_value"] = text
+            context["token_cap_value"] = cap_text
             context["notice"] = None
             return render(request, "agent.html", status_code=400, **context)
         return RedirectResponse("/agent?done=budget", status_code=303)
@@ -965,7 +979,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         if not context["available"]:
             return Response(status_code=503)
         context["send_edges"] = layout != context["layout_key"]
-        return render(request, "_agent_live.html", **context)
+        # 286 tells htmx to stop polling: an ended Conversation does not change any more.
+        final = context["run"] is not None and context["run"].final
+        return render(request, "_agent_live.html", status_code=286 if final else 200, **context)
 
     skill_caller = add_knowledge_routes(app, settings=settings, render=render, svc=svc)
     add_feedback_routes(app, settings=settings, render=render, svc=svc, skill_caller=skill_caller)

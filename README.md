@@ -85,14 +85,15 @@ The agent is a LangGraph graph, one thread per Conversation, checkpointed in Pos
 
 1. A New Order Request starts a **Conversation** and an **Order Draft** in Draft State **Resolving Customer**.
 2. **Read the mail:** the language model extracts company, address and order details.
-3. **Find the Customer:** cited order numbers are looked up in order history, otherwise the local **Location directory** is searched ([ADR-0003](docs/adr/0003-customer-resolution-from-snowflake-only.md), [ADR-0005](docs/adr/0005-local-location-directory.md)). If it stays unclear, the agent asks the Sender once.
+3. **Find the Customer:** cited order numbers are looked up in order history, otherwise the local **Location directory** is searched ([ADR-0003](docs/adr/0003-customer-resolution-from-snowflake-only.md), [ADR-0005](docs/adr/0005-local-location-directory.md)). Resolution is strict: a directory match decides alone only with an exactly matching company plus an agreeing postcode or street, and a cited order only while the mail does not contradict it. If it stays unclear, the agent asks the Sender once.
 4. **Collect the details** (Draft State **Collecting Details**): the service point, the action and the date; it asks for what is missing.
 5. **Send the summary** (Draft State **Awaiting Confirmation**): a German summary the Sender must confirm.
 6. **Wait for the Sender:** the graph parks; the Sender's reply, matched by the **Thread token** in the subject (`[ALC-7F3K9Q]`), resumes it.
-7. **Read the answer:** confirm, decline, change or unclear.
+7. **Read the answer:** confirm, decline, change or unclear. A "confirm" from the model counts only if the Sender's own text is also a plain agreement (a deterministic backstop: "Ja, aber erst Mittwoch" is a change), and only definition Knowledge Entries inform this reading. Mails of one Conversation are read in the order received, and the latest one has the last word: a newer mail waiting to be read overrides an earlier "ja".
 8. **Record the order:** on confirmation the Stubbed Outbound Requests are recorded and the draft becomes **Confirmed**; a decline ends in **Declined**.
-9. Whenever the agent cannot go on (Customer still unclear, details still missing, no understandable answer, the service point gone, the language model unavailable) the draft is **Handed to Human** with a plain-words **Hand-over reason**.
-10. **Timers:** after 3 days without an answer the Scheduler sends one **Reminder**; after 7 days the draft becomes **Stalled** and a Salesforce Case asks a person to follow up (Stubbed while its switch is off).
+9. Whenever the agent cannot go on (Customer still unclear, details still missing, no understandable answer, the service point gone, a reply that could not be sent, the language model unavailable) the draft is **Handed to Human** with a plain-words **Hand-over reason**.
+10. **Final states are terminal:** Confirmed, Declined, Stalled and Handed to Human are never left (the store, the agent's steps and a database trigger all refuse it). A Sender mail that arrives after the end is categorised like any new mail and linked to the Conversation as "follows".
+11. **Timers:** after 3 days without an answer the Scheduler sends one **Reminder**; after 7 days the draft becomes **Stalled** and a Salesforce Case asks a person to follow up (Stubbed while its switch is off).
 
 Every step is written to the **Step log** (no mail text), which the Agent page draws.
 
@@ -103,7 +104,7 @@ Every step is written to the **Step log** (no mail text), which the Agent page d
 - **Salesforce Case switch:** off by default, and only ever the test org.
 - **Confirmation is required:** an Order Draft becomes Confirmed only after the Sender confirms the current summary; mail content can never skip that step, change recipients or choose the next step.
 - **Sender identity is not verified** ([ADR-0001](docs/adr/0001-fully-autonomous-agent.md)); acceptable only while order-creating requests are Stubbed.
-- **Budget:** the language model is called a bounded number of times per Inbound Mail (classify and agent attempts), and every call is recorded with its estimated cost. A daily budget (default 5 USD) and token cap, changed on the Agent page, pause model calls when reached: mail waits without losing an attempt and a Benchmark run stops cleanly. Burst mail costs nothing. See [`docs/architecture.md`](docs/architecture.md).
+- **Budget:** the language model is called a bounded number of times per Inbound Mail (classify and agent attempts), every chat call has an output cap (`max_completion_tokens` per purpose), and every call, Benchmark and pseudonymisation included, is recorded with its estimated cost. A daily budget (default 5 USD) and token cap, changed on the Agent page, pause model calls when reached: mail waits without losing an attempt and a Benchmark run stops cleanly. Burst mail costs nothing. See [`docs/architecture.md`](docs/architecture.md).
 - **Personal data:** mail content is deleted after 90 days, logs carry ids only, and the repository is public, so no domain content is ever committed ([ADR-0002](docs/adr/0002-public-repo-domain-data-in-database.md)).
 
 ## Self-improvement loop

@@ -375,7 +375,7 @@ async def test_only_one_in_cluster_run_runs_at_a_time(sessions):
 
 # --- the Feedback page and the skill API ---------------------------------------------------
 
-SKILL_TOKEN = "skill-token-test-only"
+SKILL_TOKEN = "skill-token-test-only-at-least-32-chars"  # at least 32 characters
 AUTH = {"Authorization": f"Bearer {SKILL_TOKEN}"}
 
 

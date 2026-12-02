@@ -33,15 +33,31 @@ def refused(exc: BaseException) -> bool:
 
 
 class OpenAIEmbedder:
-    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: AsyncOpenAI | None,
+        model: str,
+        meter=None,
+        recorded_as: Purpose | None = None,
+    ) -> None:
         self._client = client
         self._model = model
         self._meter = meter  # alc.llm_usage.LlmMeter, or None (not recorded)
+        # Recorded under this purpose instead of `embedding` (a Benchmark replay).
+        self._recorded_as = recorded_as
 
     @classmethod
-    def from_settings(cls, settings, meter=None) -> OpenAIEmbedder:
+    def from_settings(
+        cls, settings, meter=None, recorded_as: Purpose | None = None
+    ) -> OpenAIEmbedder:
         if not settings.openai_configured:
-            return cls(client=None, model=settings.openai_embedding_model, meter=meter)
+            return cls(
+                client=None,
+                model=settings.openai_embedding_model,
+                meter=meter,
+                recorded_as=recorded_as,
+            )
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             organization=settings.openai_org or None,
@@ -50,7 +66,12 @@ class OpenAIEmbedder:
             timeout=float(EMBED_TIMEOUT_SECONDS),
             max_retries=LLM_MAX_RETRIES,
         )
-        return cls(client=client, model=settings.openai_embedding_model, meter=meter)
+        return cls(
+            client=client,
+            model=settings.openai_embedding_model,
+            meter=meter,
+            recorded_as=recorded_as,
+        )
 
     @property
     def configured(self) -> bool:
@@ -64,7 +85,7 @@ class OpenAIEmbedder:
         try:
             response = await metered(
                 self._meter,
-                Purpose.EMBEDDING,
+                self._recorded_as or Purpose.EMBEDDING,
                 self._model,
                 lambda: self._client.embeddings.create(
                     model=self._model,

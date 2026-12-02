@@ -36,6 +36,7 @@ from alc.domain.orders import (
     TIMER_REPLY_KINDS,
     AgentReply,
     Conversation,
+    DraftIsFinal,
     DraftState,
     OrderDraft,
     OutboundMode,
@@ -305,6 +306,9 @@ class SqlConversationStore:
             raise ValueError(f"unknown Order Draft fields: {sorted(unknown)}")
         async with self._sessions.begin() as s:
             row = await s.get(OrderDraftRow, draft_id, with_for_update=True)
+            if row.state in _FINAL_VALUES and state is not None and state.value != row.state:
+                # No final Draft State is ever left; nothing is written or audited.
+                raise DraftIsFinal(row.state)
             for name, value in values.items():
                 setattr(row, name, value)
             changed = state is not None and row.state != state.value
@@ -450,6 +454,80 @@ class SqlConversationStore:
             )
             found = {sender, *redirected}
         return {a.strip().lower() for a in found if a}
+
+    @staticmethod
+    def _other_pending(conversation_id: uuid.UUID, mail_id: uuid.UUID):
+        """Other attached mails of the Conversation not handled yet, and this mail's
+        received time (a scalar subquery)."""
+        this = (
+            select(InboundMailRow.received_at).where(InboundMailRow.id == mail_id).scalar_subquery()
+        )
+        pending = and_(
+            InboundMailRow.conversation_id == conversation_id,
+            InboundMailRow.id != mail_id,
+            InboundMailRow.agent_handled_at.is_(None),
+        )
+        return this, pending
+
+    async def later_mail_pending(self, conversation_id: uuid.UUID, mail_id: uuid.UUID) -> bool:
+        """Whether a mail of this Conversation received after `mail_id` is attached and
+        not processed yet (it has the last word; alc.agent.graph)."""
+        this, pending = self._other_pending(conversation_id, mail_id)
+        async with self._sessions() as s:
+            return bool(
+                await s.scalar(select(exists().where(pending, InboundMailRow.received_at > this)))
+            )
+
+    async def earlier_mail_pending(
+        self, conversation_id: uuid.UUID, mail_id: uuid.UUID, max_attempts: int
+    ) -> bool:
+        """Whether a mail of this Conversation received before `mail_id` is still to be
+        processed (attempts left): mails are taken in received order."""
+        this, pending = self._other_pending(conversation_id, mail_id)
+        async with self._sessions() as s:
+            return bool(
+                await s.scalar(
+                    select(
+                        exists().where(
+                            pending,
+                            InboundMailRow.received_at < this,
+                            InboundMailRow.agent_attempts < max_attempts,
+                        )
+                    )
+                )
+            )
+
+    async def detach_follow_up(self, mail_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
+        """A Sender reply attached to a Conversation whose graph ended before taking it
+        in: detached and linked as "follows", so the worker classifies it like a new
+        mail. Only an uncategorised, unhandled reply of this Conversation (audited)."""
+        async with self._sessions.begin() as s:
+            result = await s.execute(
+                update(InboundMailRow)
+                .where(
+                    InboundMailRow.id == mail_id,
+                    InboundMailRow.conversation_id == conversation_id,
+                    InboundMailRow.category.is_(None),
+                    InboundMailRow.agent_handled_at.is_(None),
+                )
+                .values(
+                    conversation_id=None,
+                    follows_conversation_id=conversation_id,
+                    agent_claimed_at=None,
+                )
+            )
+            if not result.rowcount:
+                return False
+            s.add(
+                _audit(
+                    "agent",
+                    "mail_detached",
+                    "conversation",
+                    conversation_id,
+                    {"inbound_mail_id": str(mail_id)},
+                )
+            )
+            return True
 
     async def link_follow_up(self, mail_id: uuid.UUID, conversation_id: uuid.UUID) -> bool:
         """Link a new mail to the finished Conversation whose token it carries (once)."""
@@ -774,6 +852,32 @@ class SqlConversationStore:
 
     # --- the web's side ----------------------------------------------------------------
 
+    @staticmethod
+    def _unconfirmed_wait(conversation_id):
+        """The Order Draft is not final and waits on a reply that may not have left: the
+        Conversation's latest reply is `unconfirmed` (review 7). A person checks whether
+        the Sender got it."""
+        latest = (
+            select(AgentReplyRow.state)
+            .where(AgentReplyRow.conversation_id == conversation_id)
+            .order_by(AgentReplyRow.created_at.desc(), AgentReplyRow.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        return and_(
+            OrderDraftRow.state.not_in([s.value for s in FINAL_STATES]),
+            latest == ReplyState.UNCONFIRMED.value,
+        )
+
+    async def unconfirmed_waits(self) -> int:
+        """Conversations waiting on a reply that may not have left (Needs a person)."""
+        async with self._sessions() as s:
+            return await s.scalar(
+                select(func.count())
+                .select_from(OrderDraftRow)
+                .where(self._unconfirmed_wait(OrderDraftRow.conversation_id))
+            )
+
     async def inbox(self, view: str = "all", limit: int = 200) -> list[InboxRow]:
         followed = aliased(ConversationRow)
         stmt = (
@@ -790,7 +894,12 @@ class SqlConversationStore:
             .limit(limit)
         )
         if view == "needs-person":
-            stmt = stmt.where(OrderDraftRow.state.in_([s.value for s in NEEDS_A_PERSON]))
+            stmt = stmt.where(
+                or_(
+                    OrderDraftRow.state.in_([s.value for s in NEEDS_A_PERSON]),
+                    self._unconfirmed_wait(ConversationRow.id),
+                )
+            )
         elif view == "waiting":
             stmt = stmt.where(
                 OrderDraftRow.awaiting_since.is_not(None),
@@ -1024,7 +1133,8 @@ class SqlConversationStore:
     def _pending_mail(conversation_id):
         """A Sender mail the worker has not got to yet: attached but not handled (queued,
         being retried, paused by the daily budget), or not attached yet but carrying the
-        Conversation's thread token (not categorised, not linked as "follows")."""
+        Conversation's thread token (not categorised, not linked as "follows"). Burst
+        mail (`load_test`) never counts: it is never attached to a Conversation."""
         token = (
             select(ConversationRow.thread_token)
             .where(ConversationRow.id == conversation_id)
@@ -1040,6 +1150,7 @@ class SqlConversationStore:
                     InboundMailRow.conversation_id.is_(None),
                     InboundMailRow.category.is_(None),
                     InboundMailRow.follows_conversation_id.is_(None),
+                    InboundMailRow.load_test.is_(False),
                     InboundMailRow.subject.ilike(func.concat("%[", token, "]%")),
                 ),
             )

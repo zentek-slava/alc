@@ -129,7 +129,7 @@ async def test_changing_the_limit_is_audited_and_takes_effect_without_restart(cl
         await meter.guard(meter_purpose())
 
     html = client.get("/agent?done=budget").text
-    assert "Daily limit changed" in html
+    assert "Daily limits changed" in html
     p = panel(html)
     assert "Daily budget reached" in p
     assert re.search(r"admin.*?\$5\.00.*?\$0\.01", p, re.S)  # who, from, to
@@ -152,7 +152,9 @@ def test_an_invalid_limit_changes_nothing_and_explains(client, a, bad):
     assert response.status_code == 400
     assert a.settings.audit == [] and LIMIT_KEY not in a.settings.values
     assert "<script>" not in response.text
-    assert "more than $0 and at most $1,000" in response.text or "Enter an amount" in response.text
+    assert (
+        "at least $0.01 and at most $1,000" in response.text or "Enter an amount" in response.text
+    )
 
 
 def test_the_limit_needs_a_session_and_a_csrf_token(client, a):
@@ -187,3 +189,49 @@ def test_amounts_show_cents_unless_smaller_parts_matter():
     assert _usd(Decimal("0.004")) == "$0.0040"
     assert _usd(Decimal("1234.5")) == "$1,234.50"
     assert _usd(None) == "unknown"
+
+
+# --- review 10d: the token cap in the limit editor ------------------------------------------
+
+
+def change_both(client, limit: str, cap: str):
+    page = client.get("/agent").text
+    return client.post(
+        "/agent/budget",
+        data={"limit": limit, "token_cap": cap, "csrf_token": csrf_from(page)},
+        follow_redirects=False,
+    )
+
+
+def test_the_editor_offers_the_token_cap(client, a):
+    login(client)
+    p = panel(client.get("/agent").text)
+    assert 'name="token_cap"' in p and 'value="2000000"' in p
+    assert "within about 5 minutes after midnight" in p
+
+
+def test_the_token_cap_is_changed_and_audited_and_an_unchanged_limit_is_not(client, a):
+    from alc.llm_usage import TOKEN_CAP_KEY
+
+    login(client)
+    assert change_both(client, "5.00", "500,000").status_code == 303
+    (row,) = a.settings.audit  # the unchanged $5.00 is not stored or audited again
+    assert (row["key"], row["from"], row["to"]) == (TOKEN_CAP_KEY, 2_000_000, 500_000)
+    assert a.settings.values[TOKEN_CAP_KEY] == 500_000
+    assert LIMIT_KEY not in a.settings.values
+
+
+@pytest.mark.parametrize(
+    ("limit", "cap", "message"),
+    [
+        ("7.00", "999", "between 1,000 and 100,000,000"),
+        ("0.001", "5000", "at least $0.01"),
+        ("abc", "x", "Enter an amount"),
+    ],
+)
+def test_nothing_is_stored_when_either_value_is_refused(client, a, limit, cap, message):
+    login(client)
+    response = change_both(client, limit, cap)
+    assert response.status_code == 400
+    assert a.settings.audit == [] and a.settings.values == {}
+    assert message in response.text

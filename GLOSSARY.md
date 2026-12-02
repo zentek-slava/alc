@@ -59,11 +59,11 @@ The agent's evolving proposal for one order, built from an Inbound Mail and the 
 _Avoid_: Order, request, proposal
 
 **Draft State**:
-Where an Order Draft stands: Resolving Customer, Collecting Details, Awaiting Confirmation, then one of Confirmed, Declined, Stalled, or Handed to Human.
+Where an Order Draft stands: Resolving Customer, Collecting Details, Awaiting Confirmation, then one of Confirmed, Declined, Stalled, or Handed to Human. These four are final: an Order Draft never leaves them.
 _Avoid_: Status, phase, step
 
 **Hand-over reason**:
-Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, the language model was unavailable, processing failed repeatedly, or the Conversation reached its mail limit without a confirmed order.
+Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, the language model was unavailable, a reply could not be sent, the requested date passed before the order was recorded, processing failed repeatedly, or the Conversation reached its mail limit without a confirmed order.
 _Avoid_: Error, failure reason
 
 **Reminder**:
@@ -79,7 +79,7 @@ The record of each step the agent took in a Conversation (which step, when, what
 _Avoid_: Trace, audit trail (the audit log is separate)
 
 **Customer Resolution**:
-Determining which Customer and Location an Inbound Mail refers to.
+Determining which Customer and Location an Inbound Mail refers to. Strict: a match decides alone only with an exactly matching company plus an agreeing postcode or street, or a cited order the mail does not contradict; otherwise the tie-break or the Sender decides.
 _Avoid_: Matching, identification, lookup
 
 **Location directory**:

@@ -11,6 +11,8 @@ staff that informs interpretation only); the mail stays in the untrusted user me
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Sequence
 from datetime import datetime
 from functools import lru_cache
@@ -23,7 +25,7 @@ from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
 from alc.domain.directory import Candidate, is_order_number
-from alc.domain.knowledge import KnowledgeEntry, render_section
+from alc.domain.knowledge import Kind, KnowledgeEntry, defang_marks, render_section
 from alc.domain.orders import (
     BERLIN,
     Hints,
@@ -31,13 +33,15 @@ from alc.domain.orders import (
     plausible_requested_date,
     resolve_german_date,
 )
-from alc.llm_usage import Purpose, usage_numbers
+from alc.llm_usage import MAX_COMPLETION_TOKENS, Purpose, completion_caps, usage_numbers
 
 MAX_BODY_CHARS = 12_000
 # Worst-case time of one classify call is LLM_TIMEOUT_SECONDS * (1 + LLM_MAX_RETRIES);
 # alc.queue.ACK_WAIT_SECONDS must stay comfortably above it.
 LLM_TIMEOUT_SECONDS = 45
 LLM_MAX_RETRIES = 1
+# How long a cancelled call may take to leave its usage row before it gives up.
+RECORD_ON_CANCEL_SECONDS = 2.0
 OPEN_MARK = "<<<MAIL"
 CLOSE_MARK = "MAIL>>>"
 
@@ -100,7 +104,8 @@ def with_knowledge(system: str, knowledge: Sequence[KnowledgeEntry] = ()) -> str
 
 
 def _defang(text: str) -> str:
-    return text.replace(OPEN_MARK, "<<< MAIL").replace(CLOSE_MARK, "MAIL >>>")
+    """Mail text loses every section marker: MAIL, KNOWLEDGE and REQUEST alike."""
+    return defang_marks(text)
 
 
 def render_mail(subject: str, body_text: str) -> str:
@@ -114,12 +119,21 @@ async def metered(meter, purpose: Purpose, model: str, call, record_error=None):
     The guard raises BudgetExceeded before anything is sent. The usage row holds token
     counts only; a failed call is recorded as an error (with the tokens the provider
     reports for it, if any), unless `record_error(exc)` says it is not worth a row (a
-    request the provider refused outright: no work done, nothing billed)."""
+    request the provider refused outright: no work done, nothing billed).
+
+    A call cancelled or timed out from outside (asyncio.CancelledError) may already
+    have been billed: it leaves an error row too (no usage is known for it), written
+    within RECORD_ON_CANCEL_SECONDS, and the cancellation goes on."""
     if meter is None:
         return await call()
     await meter.guard(purpose)
     try:
         result = await call()
+    except asyncio.CancelledError:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(RECORD_ON_CANCEL_SECONDS):
+                await meter.record(purpose, model, outcome="error")
+        raise
     except Exception as exc:
         if record_error is not None and not record_error(exc):
             raise
@@ -145,15 +159,37 @@ async def metered(meter, purpose: Purpose, model: str, call, record_error=None):
 
 
 class OpenAIClassifier:
-    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: AsyncOpenAI | None,
+        model: str,
+        meter=None,
+        caps=None,
+        recorded_as: Purpose | None = None,
+    ) -> None:
         self._client = client
         self._model = model
         self._meter = meter  # alc.llm_usage.LlmMeter, or None (not recorded)
+        # Output cap per purpose (alc.llm_usage.MAX_COMPLETION_TOKENS): bounds each call.
+        self._caps = dict(caps or MAX_COMPLETION_TOKENS)
+        # Guarded and recorded under this purpose instead of the call's own (a Benchmark
+        # replay: Purpose.BENCHMARK); the output cap stays the call's own.
+        self._recorded_as = recorded_as
 
     @classmethod
-    def from_settings(cls, settings, meter=None) -> OpenAIClassifier:
+    def from_settings(
+        cls, settings, meter=None, recorded_as: Purpose | None = None
+    ) -> OpenAIClassifier:
+        caps = completion_caps(settings.llm_max_completion_tokens_json)
         if not settings.openai_configured:
-            return cls(client=None, model=settings.openai_model, meter=meter)
+            return cls(
+                client=None,
+                model=settings.openai_model,
+                meter=meter,
+                caps=caps,
+                recorded_as=recorded_as,
+            )
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             organization=settings.openai_org or None,
@@ -162,7 +198,13 @@ class OpenAIClassifier:
             timeout=float(LLM_TIMEOUT_SECONDS),
             max_retries=LLM_MAX_RETRIES,
         )
-        return cls(client=client, model=settings.openai_model, meter=meter)
+        return cls(
+            client=client,
+            model=settings.openai_model,
+            meter=meter,
+            caps=caps,
+            recorded_as=recorded_as,
+        )
 
     @property
     def configured(self) -> bool:
@@ -176,7 +218,7 @@ class OpenAIClassifier:
         try:
             completion = await metered(
                 self._meter,
-                Purpose.CLASSIFICATION,
+                self._recorded_as or Purpose.CLASSIFICATION,
                 self._model,
                 lambda: self._client.chat.completions.parse(
                     model=self._model,
@@ -185,6 +227,7 @@ class OpenAIClassifier:
                         {"role": "user", "content": render_mail(subject, body_text)},
                     ],
                     response_format=_CategoryOutput,
+                    max_completion_tokens=self._caps[Purpose.CLASSIFICATION],
                 ),
             )
         except _PER_MAIL_ERRORS as exc:
@@ -246,7 +289,7 @@ def _field(value: str | None) -> str | None:
 
 
 def _defang_request(text: str) -> str:
-    return _defang(text).replace(REQUEST_OPEN, "<<< REQUEST").replace(REQUEST_CLOSE, "REQUEST >>>")
+    return _defang(text)
 
 
 class OpenAIAgentModel:
@@ -258,15 +301,33 @@ class OpenAIAgentModel:
     Sender's address or name.
     """
 
-    def __init__(self, *, client: AsyncOpenAI | None, model: str, meter=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: AsyncOpenAI | None,
+        model: str,
+        meter=None,
+        caps=None,
+        recorded_as: Purpose | None = None,
+    ) -> None:
         self._client = client
         self._model = model
         self._meter = meter
+        self._caps = dict(caps or MAX_COMPLETION_TOKENS)
+        self._recorded_as = recorded_as  # as in OpenAIClassifier
 
     @classmethod
-    def from_settings(cls, settings, meter=None) -> OpenAIAgentModel:
+    def from_settings(
+        cls, settings, meter=None, recorded_as: Purpose | None = None
+    ) -> OpenAIAgentModel:
         classifier = OpenAIClassifier.from_settings(settings)
-        return cls(client=classifier._client, model=settings.openai_model, meter=meter)
+        return cls(
+            client=classifier._client,
+            model=settings.openai_model,
+            meter=meter,
+            caps=classifier._caps,
+            recorded_as=recorded_as,
+        )
 
     @property
     def configured(self) -> bool:
@@ -278,7 +339,7 @@ class OpenAIAgentModel:
         try:
             completion = await metered(
                 self._meter,
-                purpose,
+                self._recorded_as or purpose,
                 self._model,
                 lambda: self._client.chat.completions.parse(
                     model=self._model,
@@ -287,6 +348,7 @@ class OpenAIAgentModel:
                         {"role": "user", "content": user},
                     ],
                     response_format=response_format,
+                    max_completion_tokens=self._caps[purpose],
                 ),
             )
         except _PER_MAIL_ERRORS as exc:
@@ -382,9 +444,12 @@ class OpenAIAgentModel:
     async def classify_reply(
         self, subject: str, body_text: str, knowledge: Sequence[KnowledgeEntry] = ()
     ) -> str:
+        # Definitions (vocabulary) only: a rule or example must never be able to change
+        # what counts as agreement to an order (the graph filters too).
+        definitions = [e for e in knowledge if e.kind == Kind.DEFINITION]
         out: _IntentOutput = await self._parse(
             Purpose.REPLY_INTERPRETATION,
-            with_knowledge(load_named_prompt("reply"), knowledge),
+            with_knowledge(load_named_prompt("reply"), definitions),
             render_mail(subject, body_text),
             _IntentOutput,
         )

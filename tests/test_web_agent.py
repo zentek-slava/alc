@@ -277,3 +277,122 @@ async def test_a_run_links_mark_as_incorrect_and_shows_its_feedback_cases(client
     html = client.get(f"/agent?conversation={conversation.id}").text
     assert f'href="/feedback/cases/{case.id}"' in html and "abcd1234" in html
     assert "Feedback Case" in html
+
+
+# --- only directory values and fixed vocabularies reach the page (A1, A7) -------------------
+
+MARK = "MARK Herr Max Mustermann 0171-5550000"
+MARK_PARTS = ("MARK", "Mustermann", "0171-5550000")
+FREE_TEXT = (
+    "company",
+    "street",
+    "postcode",
+    "city",
+    "site_name",
+    "container",
+    "waste_type",
+    "notes",
+    "action",
+    "requested_date",
+    "quantity",
+)
+
+
+def marked(**values) -> Hints:
+    """Every field the extraction fills, carrying a name and a phone number."""
+    text = {f: f"{MARK} {f}" for f in FREE_TEXT}
+    return Hints(**{**text, "order_numbers": [f"{MARK} order"], **values})
+
+
+async def test_no_mail_free_text_reaches_the_agent_page(client, a):
+    await a.h.known(entry("900001"))
+    # resolved to a directory service point; every other field carries the marker
+    resolved = marked(
+        company=CLEAR.company,
+        street=CLEAR.street,
+        postcode=CLEAR.postcode,
+        city=CLEAR.city,
+        action="tauschen",
+        requested_date=CLEAR.requested_date,
+        container=CLEAR.container,
+        waste_type=None,
+    )
+    confirmed, _, _ = await a.h.request(resolved)
+    await a.h.reply(confirmed, hints=marked(), intent="change")
+    unresolved, _, _ = await a.h.request(marked())  # nothing in the directory matches
+    await a.h.reply(unresolved, hints=marked())
+    login(client)
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    pages = {"/agent": client.get("/agent").text}
+    for conversation in (confirmed, unresolved):
+        cid = str(conversation.id)
+        run = client.get("/agent", params={"conversation": cid})
+        live = client.get("/agent/live", params={"conversation": cid, "since": since})
+        assert run.status_code == 200 and live.status_code in (200, 286)
+        assert "Extracted container" in run.text and "hidden (" in run.text
+        pages[f"run {cid}"], pages[f"live {cid}"] = run.text, live.text
+    for where, html in pages.items():
+        for part in MARK_PARTS:
+            assert part not in html, f"{part!r} from the mail reached {where}"
+    run = await a.env.services.agent.run(confirmed.id)
+    changed = {c.field: c.new for s in run.steps for c in s.changes}
+    assert changed["Customer"] == "Beispiel Bau GmbH (1000001)"  # directory values stay
+    assert changed["Service point"] == "900001"
+    assert changed["Action"] == "Exchange the container"  # the fixed vocabulary stays
+    hidden = f"hidden ({len(MARK + ' container')} characters)"
+    assert any(c.new == hidden for s in run.steps for c in s.changes)
+
+
+# --- the run view: gaps, polling, history cap (review finding 14) ---------------------------
+
+
+async def test_a_missing_step_log_row_shows_a_gap_and_does_not_shift_the_timeline(a):
+    await a.h.known(entry("900001"))
+    conversation, _, _ = await a.h.request(CLEAR)
+    await a.h.reply(conversation, hints=Hints(requested_date="2026-12-11"), intent="change")
+    full = await a.env.services.agent.run(conversation.id)
+    first = next(r for r in a.h.store.steps if r["node"] == "extract")
+    a.h.store.steps.remove(first)
+
+    run = await a.env.services.agent.run(conversation.id)
+
+    assert [s.node for s in run.steps] == [s.node for s in full.steps]
+    assert [i for i, s in enumerate(run.steps) if s.gap] == [0]  # only the missing one
+    later = [s for s in run.steps if s.node == "extract"][1]
+    assert later.step_key == [s for s in full.steps if s.node == "extract"][1].step_key
+    assert not any(s.gap for s in full.steps)
+
+
+async def test_the_gap_is_visible_on_the_page(client, a):
+    await a.h.known(entry("900001"))
+    conversation, _, _ = await a.h.request(CLEAR)
+    a.h.store.steps.remove(next(r for r in a.h.store.steps if r["node"] == "collect"))
+    login(client)
+    html = client.get("/agent", params={"conversation": str(conversation.id)}).text
+    assert "Step log row missing" in html
+
+
+async def test_polling_stops_once_the_conversation_has_ended(client, a):
+    ended = await confirmed(a)
+    open_one, _, _ = await a.h.request(CLEAR)
+    login(client)
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    page = client.get("/agent", params={"conversation": str(ended.id)}).text
+    assert "data-final" in page and 'hx-trigger="every 5s"' not in page
+    live = client.get("/agent/live", params={"conversation": str(ended.id), "since": since})
+    assert live.status_code == 286  # htmx stops polling
+
+    page = client.get("/agent", params={"conversation": str(open_one.id)}).text
+    assert "data-final" not in page and 'hx-trigger="every 5s"' in page
+    live = client.get("/agent/live", params={"conversation": str(open_one.id), "since": since})
+    assert live.status_code == 200
+
+
+async def test_the_checkpoint_history_read_is_capped(a, monkeypatch):
+    import alc.agent.inspect as inspect
+
+    conversation = await confirmed(a)
+    monkeypatch.setattr(inspect, "HISTORY_LIMIT", 3)
+    run = await a.env.services.agent.run(conversation.id)
+    assert run.history_cut and len(run.steps) <= 3

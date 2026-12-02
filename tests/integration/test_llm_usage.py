@@ -78,8 +78,8 @@ async def test_every_total_equals_the_sum_of_its_rows(sessions):
     start = berlin_day_start(now)
     for spend, since in (
         (summary.today, start),
-        (summary.last_7_days, start - timedelta(days=6)),
-        (summary.last_30_days, start - timedelta(days=29)),
+        (summary.last_7_days, berlin_day_start(now, 6)),
+        (summary.last_30_days, berlin_day_start(now, 29)),
         (summary.total, datetime.min.replace(tzinfo=UTC)),
     ):
         chosen = [r for r in rows if r["at"] >= since]
@@ -90,7 +90,7 @@ async def test_every_total_equals_the_sum_of_its_rows(sessions):
     assert summary.since == min(r["at"] for r in rows)
     assert len(summary.days) == 14
     assert sum((d.spend.cost_usd for d in summary.days), Decimal(0)) == total(
-        [r for r in rows if r["at"] >= start - timedelta(days=13)]
+        [r for r in rows if r["at"] >= berlin_day_start(now, 13)]
     )
     assert sum((s.cost_usd for s in summary.by_purpose.values()), Decimal(0)) == (
         summary.last_30_days.cost_usd
@@ -274,3 +274,47 @@ async def test_cost_and_knowledge_per_step_and_rows_outlive_their_mail(sessions)
     assert {r.agent_step_key for r in left} == {key, None}
     summary = await usage.summary(datetime.now(UTC))
     assert summary.total.calls == 2 and summary.conversations == 0
+
+
+# --- review 18: Berlin calendar days, and old rows go --------------------------------------
+
+
+async def test_windows_are_berlin_calendar_days_across_a_clock_change(sessions):
+    """Summer time ended on 2026-10-25. Seven Berlin days before 2026-10-27 start at
+    2026-10-21 00:00 CEST (22:00 UTC the day before), not 24 hours after it."""
+    usage = SqlUsageStore(sessions)
+    now = datetime(2026, 10, 27, 12, 0, tzinfo=UTC)
+    inside = datetime(2026, 10, 20, 22, 30, tzinfo=UTC)  # 00:30 on 21 Oct in Berlin
+    outside = datetime(2026, 10, 20, 21, 30, tzinfo=UTC)  # 23:30 on 20 Oct in Berlin
+    await usage.record(**row(inside, "0.010000"))
+    await usage.record(**row(outside, "0.020000"))
+
+    summary = await usage.summary(now)
+
+    assert summary.last_7_days.cost_usd == Decimal("0.010000")
+    assert summary.last_30_days.cost_usd == Decimal("0.030000")
+    days = {d.day.isoformat(): d.spend.cost_usd for d in summary.days}
+    assert days["2026-10-21"] == Decimal("0.010000")
+    assert days["2026-10-20"] == Decimal("0.020000")
+
+
+async def test_the_retention_purge_removes_usage_rows_older_than_400_days(sessions):
+    from alc.db.repositories import SqlMaintenance
+
+    usage = SqlUsageStore(sessions)
+    now = datetime.now(UTC)
+    await usage.record(**row(now - timedelta(days=401), "0.010000"))
+    await usage.record(**row(now - timedelta(days=399), "0.020000"))
+
+    await SqlMaintenance(sessions).purge_inbound_mail(90)
+
+    async with sessions() as s:
+        kept = (await s.scalars(select(LlmUsageRow.estimated_cost_usd))).all()
+        audit = await s.scalar(
+            select(AuditLogRow.detail)
+            .where(AuditLogRow.action == "retention_purge")
+            .order_by(AuditLogRow.at.desc())
+        )
+    assert kept == [Decimal("0.020000")]
+    assert audit["llm_usage_deleted"] == 1
+    assert await SqlMaintenance(sessions).prune_llm_usage() == 0
