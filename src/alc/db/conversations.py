@@ -525,6 +525,8 @@ class SqlConversationStore:
                 .where(
                     InboundMailRow.category == Category.NEW_ORDER_REQUEST.value,
                     InboundMailRow.conversation_id.is_(None),
+                    # burst mail never starts a Conversation (alc.worker)
+                    InboundMailRow.load_test.is_(False),
                     InboundMailRow.received_at > func.now() - start_max_age,
                     InboundMailRow.classified_at < func.now() - min_age,
                 )

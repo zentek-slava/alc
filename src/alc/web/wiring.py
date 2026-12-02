@@ -21,6 +21,7 @@ from alc.db.repositories import (
     SqlUserStore,
     ping,
 )
+from alc.db.scaling import SqlBurstMail, SqlScalingSamples
 from alc.db.session import make_engine, make_sessionmaker
 from alc.runtime import instance_name, run_heartbeat
 from alc.status import components as c
@@ -76,6 +77,8 @@ async def production_services(settings: Settings) -> AsyncIterator[WebServices]:
                 conversations=conversations,
                 publisher=queue.get,
                 agent=agent,
+                burst=SqlBurstMail(sessions),
+                scaling_history=SqlScalingSamples(sessions).recent,
             )
     finally:
         stop.set()

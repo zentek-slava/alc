@@ -89,11 +89,11 @@ def test_each_fresh_heartbeat_is_one_instance():
     assert {i.state for i in v.instances} == {"online"}
 
 
-def test_replicas_without_heartbeat_are_not_ready_instances():
+def test_replicas_without_heartbeat_are_starting_instances_beside_running_ones():
     rows = [row("worker", instance="alc-worker-7d-aaaaa")]
     v = by_key(derive(inputs(rows, replicas={"worker": Replicas(1, 3)})))["worker"]
     assert v.state == "degraded"
-    assert [(i.state, i.label) for i in v.instances][1:] == [("degraded", "Not ready")] * 2
+    assert [(i.state, i.label) for i in v.instances][1:] == [("unknown", "Starting")] * 2
 
 
 def test_default_floor_of_two_workers_without_heartbeat_is_offline_not_scaled_to_zero():

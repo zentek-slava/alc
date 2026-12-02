@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% from "components/status.html" import status %}
+{% from "components/toast.html" import toast %}
 {% block title %}Architecture{% endblock %}
 {% block content %}
+{% if sent is not none %}{{ toast(sent ~ " test mails queued. Watch the Workers scale below.", "green") }}{% endif %}
+{% if removed is not none %}{{ toast(removed ~ " burst mails removed.", "green") }}{% endif %}
 <header class="glass panel page-head">
   <div>
     <h1>Architecture</h1>
@@ -13,6 +16,8 @@
      hx-target="#graph-nodes" hx-swap="outerHTML">
   <div class="stale-note glass glass--strong diagram__summary">{{ status("unknown", "Could not refresh. Showing the last known state; it will retry automatically.") }}</div>
   {% with oob = False %}{% include "_graph_summary.html" %}{% endwith %}
+  {% with oob = False %}{% include "_scaling_strip.html" %}{% endwith %}
+  {% if dev_tools %}{% include "_burst_tool.html" %}{% endif %}
 
   <section class="glass panel graph" aria-labelledby="graph-title">
     <div class="panel__head">

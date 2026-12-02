@@ -15,12 +15,22 @@ the mail (classified already, claimed by another worker, attempts used up) is ac
 without an LLM call. Mails whose messages were lost are republished by the scheduler's
 sweep (alc.scheduler).
 
+Burst mail (`load_test`, from the "Send a burst of test mail" developer tool) takes a
+short path: it is claimed and categorised by a stand-in classifier that pauses a few
+seconds instead of calling the language model (alc.domain.burst), and then acked. It
+never starts a Conversation, sends an Agent Reply or creates an Outbound Request.
+
+On SIGTERM (a scale-down) the queue lets the message in hand finish for a while and
+otherwise cancels it and hands it back (alc.queue); a cancelled classification gives its
+claim back at once, so another worker can take the redelivered message.
+
 Run with `python -m alc.worker`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -59,6 +69,7 @@ class Worker:
         conversations=None,
         agent=None,
         start_max_age: timedelta = timedelta(days=7),
+        stand_in: Classifier | None = None,
     ) -> None:
         self._store = store
         self._classifier = classifier
@@ -70,8 +81,13 @@ class Worker:
         self._conversations = conversations
         self._agent = agent
         self._start_max_age = start_max_age
+        self._stand_in = stand_in
 
     async def handle(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
+        if self._stand_in is not None:
+            mail = await self._store.get(mail_id)
+            if mail is not None and mail.load_test:
+                return await self._classify_burst(mail_id, delivery)
         if self._agent is not None:
             outcome = await self._conversation_step(mail_id)
             if outcome is not None:
@@ -124,8 +140,10 @@ class Worker:
             # The provider answered, but not usably for this mail: OpenAI stays online.
             await self._status.report(c.OPENAI, c.SINGLETON, "online", "Last call answered")
             return await self._retry_later(mail_id, attempt, exc)
-        except Exception:
-            await self._release(mail_id, timedelta(0))
+        except BaseException:
+            # Any other failure, or cancelled at shutdown: free the claim at once.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._release(mail_id, timedelta(0)))
             raise
         await self._status.report(c.OPENAI, c.SINGLETON, "online", "Last call succeeded")
         stored = await self._store.store_classification(mail_id, result, self._clock())
@@ -135,6 +153,30 @@ class Worker:
             category=result.category.value,
             confidence=result.confidence,
             attempt=attempt,
+            stored=stored,
+        )
+        return Ack()
+
+    async def _classify_burst(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
+        """Burst mail: the stand-in decides the Category; nothing else happens."""
+        assert self._stand_in is not None
+        mail = await self._store.claim(mail_id, self._max_attempts, self._claim_ttl)
+        if mail is None:
+            log.info("claim_skipped", inbound_mail_id=str(mail_id), delivery=delivery)
+            return Ack()
+        try:
+            result = await self._stand_in.classify(mail.subject, mail.body_text)
+        except BaseException:
+            # Cancelled (shutdown) or failed: free the claim for the redelivery.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._release(mail_id, timedelta(0)))
+            raise
+        stored = await self._store.store_classification(mail_id, result, self._clock())
+        log.info(
+            "classified",
+            inbound_mail_id=str(mail_id),
+            category=result.category.value,
+            load_test=True,
             stored=stored,
         )
         return Ack()
@@ -184,8 +226,17 @@ async def _run() -> None:
     from alc.db.directory import SqlLocationDirectory
     from alc.db.repositories import SqlMailStore, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
+    from alc.domain.burst import StandInClassifier
     from alc.queue import JetStreamQueue
-    from alc.runtime import WAITING_FOR_QUEUE, Health, instance_name, run_heartbeat, stop_event
+    from alc.runtime import (
+        STOPPED,
+        STOPPING,
+        WAITING_FOR_QUEUE,
+        Health,
+        instance_name,
+        run_heartbeat,
+        stop_event,
+    )
 
     settings = get_settings()
     stop = stop_event()
@@ -198,6 +249,16 @@ async def _run() -> None:
 
     health = Health("degraded", WAITING_FOR_QUEUE)
     heartbeat = asyncio.create_task(run_heartbeat(status, c.WORKER, instance, stop, health=health))
+
+    async def announce_stopping() -> None:
+        await stop.wait()
+        health.set("unknown", STOPPING)
+        try:
+            await status.report(c.WORKER, instance, "unknown", STOPPING, ok=False)
+        except Exception as exc:  # informational only
+            log.warning("stopping_report_failed", error=type(exc).__name__)
+
+    announcer = asyncio.create_task(announce_stopping())
     queue = JetStreamQueue(settings.nats_url)
     mails = SqlMailStore(sessions)
     conversations = SqlConversationStore(sessions)
@@ -254,15 +315,23 @@ async def _run() -> None:
                 conversations=conversations,
                 agent=agent,
                 start_max_age=timedelta(days=settings.conversation_start_max_age_days),
+                stand_in=StandInClassifier(
+                    settings.burst_stand_in_min_seconds, settings.burst_stand_in_max_seconds
+                ),
             )
             await queue.consume(worker.handle, stop, on_tick=lambda: liveness.touch(alive))
     finally:
         stop.set()
         await heartbeat
+        await announcer
         await queue.close()
         await history.aclose()
         await sender.aclose()
         await zentek.aclose()
+        try:
+            await status.report(c.WORKER, instance, "offline", STOPPED, ok=False)
+        except Exception as exc:  # informational only
+            log.warning("stopped_report_failed", error=type(exc).__name__)
         await engine.dispose()
         log.info("worker_stopped")
 

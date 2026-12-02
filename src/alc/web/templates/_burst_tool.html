@@ -1,0 +1,40 @@
+{# Developer tool (DEV_TOOLS_ENABLED): send a burst of synthetic test mail, or remove it.
+   Each action is confirmed inline first, stating exactly what will happen. #}
+{% from "components/panel.html" import panel %}
+{% from "components/button.html" import button %}
+{% from "components/chip.html" import chip %}
+{% call panel("Send a burst of test mail", strong=True, id="burst", extra_class="devtool") %}
+<p class="muted devtool__note">{{ chip("Developer tool", "amber") }} adds synthetic Inbound Mails (invented German texts across the five Categories, marked Simulated) and queues them, so you can watch the Workers scale. {{ stand_in_note }} Burst mail never starts a Conversation, sends an Agent Reply or creates an Outbound Request.</p>
+{% if confirm_burst %}
+<div class="confirm" role="group" aria-labelledby="confirm-burst-title">
+  <h3 id="confirm-burst-title" class="confirm__title">Send {{ confirm_burst }} test mails?</h3>
+  <p class="confirm__text">This adds {{ confirm_burst }} synthetic Inbound Mails to the Inbox and puts them in the queue. A stand-in categorises each one in 2 to 4 seconds; they never start a Conversation, and nothing is sent to anyone.</p>
+  <form class="confirm__actions" method="post" action="/architecture/burst" data-busy-on-submit>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="count" value="{{ confirm_burst }}">
+    {{ button("Send " ~ confirm_burst ~ " test mails", "primary", type="submit", icon_name="mail") }}
+    {{ button("Cancel", "quiet", href="/architecture#burst") }}
+  </form>
+</div>
+{% elif confirm_remove %}
+<div class="confirm" role="group" aria-labelledby="confirm-remove-title">
+  <h3 id="confirm-remove-title" class="confirm__title">Remove {{ burst_count }} burst {{ "mail" if burst_count == 1 else "mails" }}?</h3>
+  <p class="confirm__text">This deletes every Inbound Mail made by this tool, including any still waiting in the queue (their queue messages are then skipped). Real Inbound Mails are not touched.</p>
+  <form class="confirm__actions" method="post" action="/architecture/burst/remove" data-busy-on-submit>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ button("Remove burst mail", "danger", type="submit") }}
+    {{ button("Cancel", "quiet", href="/architecture#burst") }}
+  </form>
+</div>
+{% else %}
+<div class="burst__choices">
+  {%- for n in burst_choices %}
+  {{ button(n ~ " test mails", "secondary", href="/architecture?burst=" ~ n ~ "#burst") }}
+  {%- endfor %}
+  {%- if burst_count %}
+  <span class="burst__count muted"><strong class="tabular">{{ burst_count }}</strong> burst {{ "mail" if burst_count == 1 else "mails" }} in the Inbox</span>
+  {{ button("Remove burst mail", "quiet", href="/architecture?remove=1#burst") }}
+  {%- endif %}
+</div>
+{% endif %}
+{% endcall %}

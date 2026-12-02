@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 
 from alc.status import components as c
 from alc.status.derive import NOT_BUILT
-from alc.status.graph import BUSY, FLOWING, GraphEdge, GraphNode, SystemGraph
+from alc.status.graph import BUSY, FLOWING, RUSH, GraphEdge, GraphNode, SystemGraph
 
 WIDTH = 1340
 GRID = 10
@@ -82,8 +82,8 @@ STATUS_LINE = 25
 TILE_PAD = 16 + 6 + 8  # padding, the gap under the name, a margin of safety
 TILE_STEP = 20  # heights are multiples of this, so a tile's centre stays on the grid
 
-# Dots per edge and seconds per trip.
-DOTS = {FLOWING: (2, 3.0), BUSY: (3, 1.5)}
+# Dots per edge and seconds per trip: calm, mail waiting, a backlog (e.g. a burst).
+DOTS = {FLOWING: (2, 3.0), BUSY: (3, 1.5), RUSH: (4, 0.8)}
 
 # Rows of tiles that share one height.
 ROWS = (

@@ -77,6 +77,7 @@ class InboundMail:
     agent_attempts: int = 0  # Order Draft loop attempts (bounded, see alc.agent)
     agent_handled_at: datetime | None = None
     simulated: bool = False  # created by the "Simulate Sender reply" dev tool
+    load_test: bool = False  # burst mail from the "Send a burst of test mail" dev tool
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")

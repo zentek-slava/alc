@@ -1,0 +1,48 @@
+{# The "Worker scaling" strip on the Architecture page, refreshed out of band with the
+   diagram every 5 seconds. Numbers from Kubernetes and the queue; the 10-minute history
+   from the Scheduler's samples (one every 10 s). SVG polylines, no inline style. #}
+{% from "components/status.html" import status %}
+{% macro stat(label, value, hint=None) -%}
+<div class="scaling__stat">
+  <dt>{{ label }}</dt>
+  <dd class="tabular">{{ value if value is not none else "–" }}</dd>
+  {%- if hint %}<dd class="scaling__hint">{{ hint }}</dd>{% endif %}
+</div>
+{%- endmacro %}
+{% macro spark(title, line, peak, kind) -%}
+<figure class="spark">
+  <figcaption class="spark__caption">{{ title }}<span class="spark__peak tabular">peak {{ peak }}</span></figcaption>
+  <svg class="spark__svg" viewBox="0 0 240 48" preserveAspectRatio="none" role="img" aria-label="{{ title }} over the last 10 minutes, peak {{ peak }}" focusable="false">
+    <line class="spark__base" x1="0" y1="45" x2="240" y2="45"/>
+    {%- if line %}<polyline class="spark__line spark__line--{{ kind }}" points="{{ line }}"/>{% endif %}
+  </svg>
+</figure>
+{%- endmacro %}
+<section id="scaling" class="glass panel glass--strong scaling" aria-labelledby="scaling-title"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="panel__head">
+    <h2 id="scaling-title">Worker scaling</h2>
+    <p class="muted scaling__intro">KEDA adds Workers while Inbound Mails wait in the queue and removes them again once it has stayed empty for a while.</p>
+  </div>
+  {%- if scaling %}
+  <div class="scaling__body">
+    <p class="scaling__phrase" aria-live="polite">{{ status(scaling.tone, scaling.phrase) }}</p>
+    <dl class="scaling__stats">
+      {{ stat("Running", scaling.ready) }}
+      {{ stat("Wanted", scaling.desired) }}
+      {{ stat("Floor", scaling.floor) }}
+      {{ stat("Ceiling", scaling.ceiling) }}
+      {{ stat("Waiting", scaling.queue_depth) }}
+    </dl>
+    {%- if scaling.has_history %}
+    <div class="scaling__sparks">
+      {{ spark("Waiting in the queue", scaling.queue_line, scaling.peak_depth, "queue") }}
+      {{ spark("Running Workers", scaling.workers_line, scaling.peak_workers, "workers") }}
+    </div>
+    {%- else %}
+    <p class="muted scaling__empty">No history yet: the Scheduler records the queue and the running Workers every 10 seconds.</p>
+    {%- endif %}
+  </div>
+  {%- else %}
+  <p class="muted scaling__empty">Scaling is not available right now; this page retries every 5 seconds.</p>
+  {%- endif %}
+</section>

@@ -55,6 +55,43 @@
     document.querySelectorAll(".button.is-busy").forEach(function (b) { b.classList.remove("is-busy"); });
   });
 
+  // Architecture page: graph tiles that appear with a refresh fade in; tiles that are gone
+  // fade out where they stood (a copy, hidden from assistive technology). Tiles that stay
+  // keep their element id, so htmx settles their position and CSS lets them glide.
+  var tilesBefore = null;
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    var target = event.detail && event.detail.target;
+    if (!target || target.id !== "graph-nodes") return;
+    tilesBefore = {};
+    target.querySelectorAll(".gnode[id]").forEach(function (tile) { tilesBefore[tile.id] = tile; });
+  });
+  document.addEventListener("htmx:afterSettle", function () {
+    var before = tilesBefore;
+    tilesBefore = null;
+    var nodes = document.getElementById("graph-nodes");
+    if (!before || !nodes || !Object.keys(before).length) return;
+    var seen = {};
+    nodes.querySelectorAll(".gnode[id]").forEach(function (tile) {
+      seen[tile.id] = true;
+      if (before[tile.id]) return;
+      tile.classList.add("is-entering");
+      setTimeout(function () { tile.classList.remove("is-entering"); }, 300);
+    });
+    Object.keys(before).forEach(function (id) {
+      if (seen[id]) return;
+      var ghost = before[id].cloneNode(true);
+      ghost.removeAttribute("id");
+      ghost.removeAttribute("tabindex");
+      ghost.removeAttribute("role");
+      ghost.removeAttribute("aria-labelledby");
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.querySelectorAll("[id]").forEach(function (el) { el.removeAttribute("id"); });
+      ghost.classList.add("is-leaving");
+      nodes.appendChild(ghost);
+      setTimeout(function () { ghost.remove(); }, 300);
+    });
+  });
+
   // Toasts dismiss themselves after 4 s.
   function scheduleToasts(root) {
     root.querySelectorAll(".toast:not([data-scheduled])").forEach(function (toast) {

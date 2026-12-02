@@ -45,6 +45,7 @@ def _to_domain(row: InboundMailRow) -> InboundMail:
         agent_attempts=row.agent_attempts,
         agent_handled_at=row.agent_handled_at,
         simulated=row.simulated,
+        load_test=row.load_test,
     )
 
 

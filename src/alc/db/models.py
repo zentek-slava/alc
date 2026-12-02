@@ -56,6 +56,7 @@ class InboundMailRow(Base):
             postgresql_where=text("category IS NULL"),
         ),
         Index("ix_inbound_mail_conversation", "conversation_id"),
+        Index("ix_inbound_mail_load_test", "received_at", postgresql_where=text("load_test")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -93,6 +94,11 @@ class InboundMailRow(Base):
     agent_handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Created by the "Simulate Sender reply" dev tool, not read from the mailbox.
     simulated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Burst mail from the "Send a burst of test mail" dev tool (also simulated): categorised
+    # by a stand-in, never part of a Conversation (alc.worker, alc.domain.burst).
+    load_test: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
 
@@ -396,3 +402,15 @@ class AgentStepRow(Base):
     draft: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
+
+
+class ScalingSampleRow(Base):
+    """The Architecture page's scaling history: every 10 s the scheduler records the
+    queue depth (None while the queue is unreachable) and how many workers are running.
+    No personal data. Rows older than 24 hours are deleted."""
+
+    __tablename__ = "scaling_sample"
+
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    queue_depth: Mapped[int | None] = mapped_column(Integer)
+    workers: Mapped[int] = mapped_column(Integer, nullable=False)

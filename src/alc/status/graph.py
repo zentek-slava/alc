@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from alc.runtime import STOPPING
 from alc.status import components as c
-from alc.status.derive import EXTERNAL, NOT_BUILT, ComponentView
+from alc.status.derive import EXTERNAL, NOT_BUILT, STARTING, ComponentView
 
 # Edge kinds: what travels along an edge, which decides the colour of its traffic dots.
 MAIL = "mail"  # mail moving forward (green dots)
@@ -22,6 +23,8 @@ STUBBED = "stubbed"  # recorded only, never sent (dashed, still)
 # Edge traffic: whether dots run along it.
 FLOWING = "flowing"  # both ends online
 BUSY = "busy"  # both ends online and mail is waiting in the queue
+RUSH = "rush"  # both ends online and at least RUSH_DEPTH mails are waiting (a burst)
+RUSH_DEPTH = 20
 STILL = "still"  # an end is degraded or unknown
 OFF = "off"  # an end is offline, scaled to zero or not connected yet (dashed)
 
@@ -173,19 +176,22 @@ def _service_nodes(view: ComponentView) -> list[GraphNode]:
     numbered = view.key in REPLICATED or len(view.instances) > 1
     nodes = []
     for i, inst in enumerate(view.instances, start=1):
-        detail = f"Pod {_pod_suffix(inst.name)}" if inst.name else inst.label
+        moving = inst.label in (STARTING, STOPPING)
+        detail = f"Pod {_pod_suffix(inst.name)}" if inst.name and not moving else inst.label
         node_id = f"{view.key}-{i}" if numbered else view.key
         name = f"{view.name} {i}" if numbered else view.name
         nodes.append(GraphNode(node_id, view.key, name, inst.state, detail))
     return nodes
 
 
-def _traffic(a: GraphNode, b: GraphNode, busy: bool) -> str:
+def _traffic(a: GraphNode, b: GraphNode, waiting: int) -> str:
     states = {a.state, b.state}
     if a.placeholder or b.placeholder or "offline" in states:
         return OFF
     if states == {"online"}:
-        return BUSY if busy else FLOWING
+        if waiting >= RUSH_DEPTH:
+            return RUSH
+        return BUSY if waiting else FLOWING
     return STILL
 
 
@@ -217,12 +223,14 @@ def build_graph(components: Sequence[ComponentView]) -> SystemGraph:
     snowflake, sendgrid, mynature, zentek = (add_single(key) for key in EXTERNAL)
     later = [add_single(key) for key in NOT_BUILT]
 
-    busy = bool(views[c.NATS].queue_depth)
+    waiting = views[c.NATS].queue_depth or 0
     edges: list[GraphEdge] = []
 
     def edge(a: GraphNode, b: GraphNode, kind: str, label: str, shape: str):
-        traffic = OFF if kind in (LATER, STUBBED) else _traffic(a, b, busy and kind == MAIL)
-        if kind == STATUS and traffic in (FLOWING, BUSY):
+        traffic = (
+            OFF if kind in (LATER, STUBBED) else _traffic(a, b, waiting if kind == MAIL else 0)
+        )
+        if kind == STATUS and traffic in (FLOWING, BUSY, RUSH):
             traffic = STILL
         edges.append(GraphEdge(f"{a.id}--{b.id}", a.id, b.id, kind, label, shape, traffic))
 

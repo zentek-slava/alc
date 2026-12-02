@@ -59,3 +59,7 @@ class WebServices:
     publisher: Callable[[], Awaitable[Publisher | None]] = _no_publisher
     # The Agent page's reader (alc.agent.inspect.AgentInspector); None: not available.
     agent: Any = None
+    # Burst mail for the scaling proof (alc.db.scaling.SqlBurstMail); None: not available.
+    burst: Any = None
+    # The scaling history for the Architecture page: (window) -> [ScalingSample].
+    scaling_history: Callable[[Any], Awaitable[list]] | None = None

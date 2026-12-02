@@ -29,6 +29,7 @@ from alc.agent.graph import build_graph as build_agent_graph
 from alc.agent.inspect import Activity
 from alc.config import Settings, get_settings
 from alc.domain import category_tone
+from alc.domain.burst import BURST_CHOICES, STAND_IN_NOTE, burst_mails
 from alc.domain.orders import (
     ACTION_NAMES,
     NEEDS_A_PERSON,
@@ -44,6 +45,8 @@ from alc.queue import dedup_id
 from alc.status import components as c
 from alc.status.derive import DESCRIPTIONS, NAMES, ORDER, ComponentView
 from alc.status.graph import build_graph
+from alc.status.scaling import WINDOW as SCALING_WINDOW
+from alc.status.scaling import ScalingView, scaling_view
 from alc.web import throttle
 from alc.web.agent_layout import AgentPicture, agent_picture
 from alc.web.graph_layout import GraphLayout, layout_graph
@@ -534,9 +537,45 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             log.warning("components_failed", error=type(exc).__name__)
             return None
 
+    async def _scaling(request: Request, components) -> ScalingView | None:
+        if components is None:
+            return None
+        samples: list = []
+        history = svc(request).scaling_history
+        if history is not None:
+            try:
+                async with asyncio.timeout(3):
+                    samples = await history(SCALING_WINDOW)
+            except Exception as exc:
+                log.warning("scaling_history_failed", error=type(exc).__name__)
+        return scaling_view(
+            components,
+            samples,
+            settings.worker_min_replicas,
+            settings.worker_max_replicas,
+            datetime.now(UTC),
+        )
+
+    async def _burst_count(request: Request) -> int | None:
+        burst = svc(request).burst
+        if not settings.dev_tools_enabled or burst is None:
+            return None
+        try:
+            async with asyncio.timeout(3):
+                return await burst.count()
+        except Exception as exc:
+            log.warning("burst_count_failed", error=type(exc).__name__)
+            return None
+
+    def _int_param(request: Request, name: str) -> int | None:
+        value = request.query_params.get(name, "")
+        return int(value) if value.isdigit() else None
+
     @app.get("/architecture", response_class=HTMLResponse)
     async def architecture(request: Request, user: str = Depends(require_user)) -> Response:
         components = await _components(request)
+        burst_count = await _burst_count(request)
+        confirm_burst = _int_param(request, "burst")
         return render(
             request,
             "architecture.html",
@@ -544,7 +583,66 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             graph=_graph(components),
             replica_summary=_replica_summary(components),
             roles=ROLES,
+            scaling=await _scaling(request, components),
+            dev_tools=settings.dev_tools_enabled and svc(request).burst is not None,
+            burst_choices=BURST_CHOICES,
+            stand_in_note=STAND_IN_NOTE,
+            burst_count=burst_count,
+            confirm_burst=confirm_burst if confirm_burst in BURST_CHOICES else None,
+            confirm_remove=request.query_params.get("remove") == "1" and bool(burst_count),
+            sent=_int_param(request, "sent"),
+            removed=_int_param(request, "removed"),
         )
+
+    async def _burst_form(request: Request):
+        """The form of a burst action, or a 404 page while dev tools are off."""
+        form = await request.form()
+        check_csrf(request, form)
+        if not settings.dev_tools_enabled or svc(request).burst is None:
+            return form, _not_found(
+                request, "Not available", "Developer tools are switched off in this environment."
+            )
+        return form, None
+
+    @app.post("/architecture/burst", response_class=HTMLResponse)
+    async def send_burst(request: Request, user: str = Depends(require_user)) -> Response:
+        """Dev tool: synthetic burst mail, categorised by a stand-in, for the scaling proof."""
+        form, refused = await _burst_form(request)
+        if refused is not None:
+            return refused
+        count = str(form.get("count") or "")
+        if not count.isdigit() or int(count) not in BURST_CHOICES:
+            return render(
+                request,
+                "error.html",
+                status_code=400,
+                title="Choose a burst size",
+                message="Choose 20, 50 or 100 test mails on the Architecture page.",
+            )
+        services = svc(request)
+        mails = [m for m, _ in burst_mails(int(count), datetime.now(UTC))]
+        ids = await services.burst.insert(mails, actor=user)
+        queued = 0
+        publisher = await services.publisher()
+        if publisher is not None:
+            for mail_id in ids:
+                try:
+                    await publisher.publish_mail(mail_id, dedup_id=dedup_id(mail_id, 0))
+                except Exception as exc:  # the scheduler's sweep queues the rest
+                    log.warning("burst_publish_failed", error=type(exc).__name__)
+                    break
+                queued += 1
+        log.info("burst_mail_sent", count=len(ids), queued=queued)
+        return RedirectResponse(f"/architecture?sent={len(ids)}#scaling", status_code=303)
+
+    @app.post("/architecture/burst/remove", response_class=HTMLResponse)
+    async def remove_burst(request: Request, user: str = Depends(require_user)) -> Response:
+        _, refused = await _burst_form(request)
+        if refused is not None:
+            return refused
+        deleted = await svc(request).burst.remove(actor=user)
+        log.info("burst_mail_removed", deleted=deleted)
+        return RedirectResponse(f"/architecture?removed={deleted}#scaling", status_code=303)
 
     @app.get("/architecture/diagram", response_class=HTMLResponse)
     async def architecture_diagram(
@@ -561,6 +659,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             components=components,
             graph=graph,
             replica_summary=_replica_summary(components),
+            scaling=await _scaling(request, components),
             # the edge layer (and its running dots) is only replaced when it would change
             send_edges=graph is None or layout != graph.key,
         )

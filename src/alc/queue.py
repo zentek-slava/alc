@@ -47,8 +47,15 @@ DUPLICATE_WINDOW_SECONDS = 120.0
 MAX_AGE_SECONDS = 7 * 24 * 3600.0
 CONNECT_TIMEOUT_SECONDS = 5.0
 CONNECT_BACKOFF_SECONDS = (1, 2, 5, 10, 30)
-# Shutdown must finish well inside the pod's termination grace period (30 s).
+# Shutdown must finish well inside the pod's termination grace period.
 DRAIN_TIMEOUT_SECONDS = 5
+# On SIGTERM (a scale-down, a rollout) the message in hand may finish for this long;
+# then its handler is cancelled and the message nak'ed, so another worker takes it at
+# once instead of after ack_wait. WORKER_TERMINATION_GRACE_SECONDS is the minimum the
+# chart gives the worker pod (worker.terminationGracePeriodSeconds, tests/test_infra_scaling).
+SHUTDOWN_GRACE_SECONDS = 25.0
+SHUTDOWN_NAK_DELAY_SECONDS = 1.0
+WORKER_TERMINATION_GRACE_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -247,6 +254,11 @@ class JetStreamQueue:
         info = await self._jetstream().consumer_info(STREAM, CONSUMER)
         return QueueDepth(pending=info.num_pending or 0, ack_pending=info.num_ack_pending or 0)
 
+    async def redelivered(self) -> int:
+        """Messages the consumer has delivered more than once so far (for the scaling proof)."""
+        info = await self._jetstream().consumer_info(STREAM, CONSUMER)
+        return info.num_redelivered or 0
+
     async def consume(
         self, handler: Handler, stop: asyncio.Event, on_tick: Callable[[], None] | None = None
     ) -> None:
@@ -269,11 +281,39 @@ class JetStreamQueue:
                     await asyncio.sleep(1)
                     continue
                 for msg in msgs:
-                    await _settle(msg, handler, self._max_deliver)
+                    await _settle_or_hand_back(msg, handler, stop, max_deliver=self._max_deliver)
         finally:
             # An open pull subscription makes drain() wait for its full timeout.
             with contextlib.suppress(Exception):
                 await sub.unsubscribe()
+
+
+async def _settle_or_hand_back(
+    msg: Msg,
+    handler: Handler,
+    stop: asyncio.Event,
+    grace: float = SHUTDOWN_GRACE_SECONDS,
+    max_deliver: int = MAX_DELIVER,
+) -> None:
+    """Settle `msg` from its handler; if `stop` is set meanwhile, wait at most `grace`
+    seconds for the handler, then cancel it and nak the message for prompt redelivery."""
+    settling = asyncio.ensure_future(_settle(msg, handler, max_deliver))
+    stopping = asyncio.ensure_future(stop.wait())
+    try:
+        done, _ = await asyncio.wait({settling, stopping}, return_when="FIRST_COMPLETED")
+        if settling not in done:
+            done, _ = await asyncio.wait({settling}, timeout=grace)
+        if settling in done:
+            settling.result()
+            return
+        settling.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await settling
+        log.warning("shutdown_handed_back", grace=grace, delivery=msg.metadata.num_delivered)
+        with contextlib.suppress(Exception):
+            await msg.nak(delay=SHUTDOWN_NAK_DELAY_SECONDS)
+    finally:
+        stopping.cancel()
 
 
 async def _settle(msg: Msg, handler: Handler, max_deliver: int = MAX_DELIVER) -> None:
