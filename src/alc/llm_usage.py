@@ -244,7 +244,6 @@ class LlmMeter:
         except Exception as exc:
             log.warning("llm_usage_not_recorded", purpose=purpose.value, error=type(exc).__name__)
 
-
     def _cost(self, model: str, *tokens: int) -> Decimal | None:
         """The estimate, or None (unpriced: the token cap bounds it) when the configured
         price cannot produce a finite amount."""
