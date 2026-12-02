@@ -124,9 +124,24 @@ def test_long_prompts_cost_more_for_the_whole_call():
     assert cost == Decimal("1.522500")  # 300k x 5.00 + 1k x 22.50, per million
 
 
-def test_unknown_model_has_no_price_and_snapshots_use_their_base_price():
+def test_unknown_model_has_no_price_and_listed_snapshots_use_their_base_price():
     assert estimate_cost(price_for(DEFAULT_PRICES, "other-model"), 100, 0, 100) is None
     assert price_for(DEFAULT_PRICES, "gpt-5.4-2026-03-05") is DEFAULT_PRICES["gpt-5.4"]
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    ["gpt-5.4-pro", "gpt-5.4o", "gpt-5.4-mini", "gpt-5.4-2027-01-01", "GPT-5.4",
+     "text-embedding-3-small-x", "gpt-5"],
+)  # fmt: skip
+def test_a_sibling_model_is_unpriced_not_priced_as_its_base(sibling):
+    assert price_for(DEFAULT_PRICES, sibling) is None
+
+
+def test_aliases_can_be_added_by_json():
+    prices = load_prices(json.dumps({"gpt-5.4": {"aliases": ["gpt-5.4-2027-01-01"]}}))
+    assert price_for(prices, "gpt-5.4-2027-01-01") is prices["gpt-5.4"]
+    assert price_for(prices, "gpt-5.4-2026-03-05") is prices["gpt-5.4"]  # kept
 
 
 def test_prices_can_be_overridden_or_extended_by_json():

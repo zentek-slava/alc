@@ -6,8 +6,14 @@ Prices are checked by hand against the provider's official pricing page; `source
 still count tokens, their cost shows as "unknown", and the daily token cap
 (alc.llm_usage) bounds them.
 
+A model's name must match a configured name exactly, or one of that price's `aliases`
+(other names for the same model at the same price, such as a dated snapshot; listed only
+after checking the pricing page). A sibling such as "gpt-5.4-pro" or "gpt-5.4o" is never
+priced as "gpt-5.4": it is unpriced until it is listed.
+
 Override or extend with LLM_PRICES_JSON, e.g.
-`{"gpt-5.4": {"input": 2.5, "cached_input": 0.25, "output": 15, "source": "…", "as_of": "…"}}`.
+`{"gpt-5.4": {"input": 2.5, "cached_input": 0.25, "output": 15, "source": "…", "as_of": "…",
+"aliases": ["gpt-5.4-2026-03-05"]}}` (aliases given there are added to the listed ones).
 """
 
 from __future__ import annotations
@@ -36,6 +42,8 @@ class Price:
     long_context_threshold: int | None = None
     long_context_input_factor: Decimal = Decimal(1)
     long_context_output_factor: Decimal = Decimal(1)
+    # Other names of exactly this model at this price (dated snapshots).
+    aliases: tuple[str, ...] = ()
 
 
 DEFAULT_PRICES: dict[str, Price] = {
@@ -49,6 +57,7 @@ DEFAULT_PRICES: dict[str, Price] = {
         long_context_threshold=272_000,
         long_context_input_factor=Decimal(2),
         long_context_output_factor=Decimal("1.5"),
+        aliases=("gpt-5.4-2026-03-05",),
     ),
     # Embeddings: input only.
     "text-embedding-3-small": Price(input=Decimal("0.02"), source=PRICING_PAGE, as_of="2026-12-02"),
@@ -64,6 +73,12 @@ def _decimal(value) -> Decimal | None:
     if number < 0:
         raise ValueError("a price cannot be negative")
     return number
+
+
+def _aliases(current: tuple[str, ...], value) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(a, str) and a for a in value):
+        raise ValueError("aliases must be a list of model names")
+    return tuple(dict.fromkeys([*current, *(a[:100] for a in value)]))
 
 
 def load_prices(override_json: str = "") -> dict[str, Price]:
@@ -82,6 +97,8 @@ def load_prices(override_json: str = "") -> dict[str, Price]:
             for name in ("source", "as_of"):
                 if name in fields:
                     changes[name] = str(fields[name])[:300]
+            if "aliases" in fields:
+                changes["aliases"] = _aliases(base.aliases, fields["aliases"])
             if model not in prices and "input" not in fields:
                 continue  # a new model needs at least its input price
             prices[model] = replace(base, **changes)
@@ -92,12 +109,14 @@ def load_prices(override_json: str = "") -> dict[str, Price]:
 
 
 def price_for(prices: dict[str, Price], model: str) -> Price | None:
-    """The price of `model`, or of the longest configured name it starts with (dated
-    snapshots such as "gpt-5.4-2026-03-05")."""
+    """The price of `model`: its exact name, or a price that lists it as an alias.
+    Anything else is unpriced (None), however similar its name."""
     if model in prices:
         return prices[model]
-    matches = [name for name in prices if model.startswith(f"{name}-")]
-    return prices[max(matches, key=len)] if matches else None
+    for price in prices.values():
+        if model in price.aliases:
+            return price
+    return None
 
 
 def estimate_cost(
