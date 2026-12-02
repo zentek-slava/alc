@@ -14,7 +14,7 @@ Customers write free-text German mails: "Bitte den 7 m³ Container Bauschutt am 
 4. confirm the order with the Sender, and
 5. enter it in the order systems.
 
-ALC does all five for New Order Requests. People only look at Order Drafts that were **Handed to Human** (or, once timers exist, **Stalled**), and review the rest after the fact ([ADR-0001](docs/adr/0001-fully-autonomous-agent.md)).
+ALC does all five for New Order Requests. People only look at Order Drafts that were **Handed to Human** or **Stalled**, and review the rest after the fact ([ADR-0001](docs/adr/0001-fully-autonomous-agent.md)).
 
 ## How it fits together
 
@@ -35,7 +35,7 @@ flowchart LR
     queue[("NATS JetStream<br/>queue of mail ids")]
     workers["Workers + agent<br/>2..6 pods, KEDA"]
     db[("PostgreSQL")]
-    web["Web UI<br/>2..5 pods"]
+    web["Web UI and skill API<br/>2..5 pods"]
     scheduler["Scheduler<br/>1 pod"]
   end
 
@@ -43,7 +43,7 @@ flowchart LR
   poller -- "Inbound Mail" --> db
   poller -- "mail id" --> queue
   queue -- "one at a time" --> workers
-  workers -- "subject, body" --> openai
+  workers -- "subject, body,<br/>pseudonymised case text" --> openai
   workers -- "Category, Order Draft,<br/>Agent Reply, step log" --> db
   workers -- "cited orders" --> snowflake
   workers -- "Agent Reply" --> sendgrid
@@ -52,8 +52,10 @@ flowchart LR
   workers -. "recorded only" .-> zentek
   scheduler -- "Location directory refresh" --> snowflake
   scheduler -- "re-queue, retention purge" --> db
-  scheduler -. "later" .-> salesforce
-  web -- "reads" --> db
+  scheduler -- "Reminders" --> sendgrid
+  scheduler -. "Case, while switched on" .-> salesforce
+  web -- "reads, decisions" --> db
+  web -- "job ids" --> queue
 ```
 
 - **Read-only:** the mailbox is never modified (no moving, no marking as read); order history and Zentek Connect lookups are reads.
@@ -68,12 +70,14 @@ The Poller, Workers and Scheduler are stateless; everything lives in PostgreSQL,
 |---|---|
 | **Inbox** | What came in? Every Inbound Mail with its Category, its Order Draft's Draft State and the model's confidence; filters for "Needs a person", "Waiting for Sender" and "Confirmed". |
 | **Inbound Mail** | What exactly did this mail say, and why did it get its Category? |
-| **Conversation** | What is this Order Draft? Its fields and Draft State, its Outbound Requests and the timeline of Inbound Mails and Agent Replies. With developer tools on: "Simulate Sender reply". |
+| **Conversation** | What is this Order Draft? Its fields and Draft State, its Outbound Requests and the timeline of Inbound Mails and Agent Replies; "Mark as incorrect". With developer tools on: "Simulate Sender reply" and "Skip time". |
 | **Outbox** | What would have been sent? Every Stubbed Outbound Request with its payload, and every Agent Reply with its intended and actual recipient. |
-| **Agent** | How does the agent work, and where is each Conversation? The Order Draft loop drawn live, and the step-by-step run of one Conversation. |
+| **Knowledge** | What does the agent know? Knowledge Entries to create, edit and archive, Knowledge Proposals to approve or reject, and whether entries are searchable yet. |
+| **Feedback** | Where did the agent go wrong, and is it getting better? Feedback Cases (pseudonymised) with their status, and the Benchmark with its runs, scores, Regressions and cost. |
+| **Agent** | How does the agent work, what does it cost, and where is each Conversation? The Order Draft loop drawn live, the daily budget and cost by purpose, and the step-by-step run of one Conversation with its cost and Feedback Cases. |
 | **Architecture** | Is every part working right now? A live system graph with one tile per running replica, the "Worker scaling" strip and, with developer tools on, "Send a burst of test mail". |
 
-Pages for Knowledge Entries, Knowledge Proposals and Feedback Cases are being built on other branches (see "Self-improvement" below). The look and behaviour of every page follow [`docs/ui-guidelines.md`](docs/ui-guidelines.md).
+The look and behaviour of every page follow [`docs/ui-guidelines.md`](docs/ui-guidelines.md).
 
 ## How the agent loop works
 
@@ -87,7 +91,8 @@ The agent is a LangGraph graph, one thread per Conversation, checkpointed in Pos
 6. **Wait for the Sender:** the graph parks; the Sender's reply, matched by the **Thread token** in the subject (`[ALC-7F3K9Q]`), resumes it.
 7. **Read the answer:** confirm, decline, change or unclear.
 8. **Record the order:** on confirmation the Stubbed Outbound Requests are recorded and the draft becomes **Confirmed**; a decline ends in **Declined**.
-9. Whenever the agent cannot go on (Customer still unclear, details still missing, no understandable answer, the service point gone, the language model unavailable) the draft is **Handed to Human** with a plain-words **Hand-over reason**. **Stalled** (no answer for days) comes with the timers work.
+9. Whenever the agent cannot go on (Customer still unclear, details still missing, no understandable answer, the service point gone, the language model unavailable) the draft is **Handed to Human** with a plain-words **Hand-over reason**.
+10. **Timers:** after 3 days without an answer the Scheduler sends one **Reminder**; after 7 days the draft becomes **Stalled** and a Salesforce Case asks a person to follow up (Stubbed while its switch is off).
 
 Every step is written to the **Step log** (no mail text), which the Agent page draws.
 
@@ -98,12 +103,17 @@ Every step is written to the **Step log** (no mail text), which the Agent page d
 - **Salesforce Case switch:** off by default, and only ever the test org.
 - **Confirmation is required:** an Order Draft becomes Confirmed only after the Sender confirms the current summary; mail content can never skip that step, change recipients or choose the next step.
 - **Sender identity is not verified** ([ADR-0001](docs/adr/0001-fully-autonomous-agent.md)); acceptable only while order-creating requests are Stubbed.
-- **Budget:** the language model is called a bounded number of times per Inbound Mail (classify and agent attempts). A daily cost budget for the language model is being added on another branch; see the placeholder in `docs/architecture.md`.
+- **Budget:** the language model is called a bounded number of times per Inbound Mail (classify and agent attempts), and every call is recorded with its estimated cost. A daily budget (default 5 USD) and token cap, changed on the Agent page, pause model calls when reached: mail waits without losing an attempt and a Benchmark run stops cleanly. Burst mail costs nothing. See [`docs/architecture.md`](docs/architecture.md).
 - **Personal data:** mail content is deleted after 90 days, logs carry ids only, and the repository is public, so no domain content is ever committed ([ADR-0002](docs/adr/0002-public-repo-domain-data-in-database.md)).
 
 ## Self-improvement loop
 
-When a person marks an Inbound Mail as wrongly handled it becomes a **Feedback Case** (stored pseudonymised). The full set of Feedback Cases is the **Benchmark**, re-run to score the agent. An improvement skill reads Feedback Cases through the local backend, proposes knowledge changes as **Knowledge Proposals** that a person approves in the UI, and puts only prompt and code changes into pull requests ([ADR-0002](docs/adr/0002-public-repo-domain-data-in-database.md)). Knowledge Entries, Feedback Cases and the Benchmark live only in the database, never in this repository. These parts are being built on other branches.
+When a person marks an Inbound Mail as wrongly handled it becomes a **Feedback Case** (stored pseudonymised). The full set of Feedback Cases is the **Benchmark**, re-run to score the agent. An improvement skill reads Feedback Cases through the local backend, proposes knowledge changes as **Knowledge Proposals** that a person approves in the UI, and puts only prompt and code changes into pull requests ([ADR-0002](docs/adr/0002-public-repo-domain-data-in-database.md)). Knowledge Entries, Feedback Cases and the Benchmark live only in the database, never in this repository.
+
+- **Knowledge:** the worker embeds each entry; the closest active entries go into the prompt of each model call that reads a mail.
+- **Feedback Cases:** "Mark as incorrect" on an Inbound Mail, Conversation or agent run; a worker pseudonymises the case and a fail-closed verifier decides whether it is kept. Cases are exempt from the 90-day mail purge because they hold no raw mail text.
+- **Benchmark:** "Run Benchmark" on the Feedback page replays every open and addressed case through the current agent steps in a dry run and scores it; the run's cost counts toward the daily budget.
+- **Improvement skill:** `.claude/skills/improve-interpretation`, run on a developer machine with `eval "$(make skill-env)"`, talks to the cluster through the token-protected skill API.
 
 ## Quick start
 
@@ -117,7 +127,7 @@ open http://localhost:8080
 ```
 
 - `secrets/local.env` is git-ignored and the only source of external credentials. A service whose keys are empty reports itself "not configured" on the Architecture page and keeps running.
-- **Developer tools** are on in the local cluster (`config.devToolsEnabled`): "Simulate Sender reply" on the Conversation page and "Send a burst of test mail" on the Architecture page. Neither sends anything. The application default is off.
+- **Developer tools** are on in the local cluster (`config.devToolsEnabled`): "Simulate Sender reply" and "Skip time" on the Conversation page and "Send a burst of test mail" on the Architecture page. None of them sends anything to a real Sender. The application default is off.
 - **Demo values:** `make demo-scaling` lets the Workers scale to zero and back within minutes (`infra/helm/alc/values.demo.yaml`); `make default-scaling` restores the floor of 2. `make scaling-proof` records a burst and writes a report.
 - `make status`, `make logs-worker` (or any service) and `make down` do what they say; see [`infra/README.md`](infra/README.md).
 
@@ -129,8 +139,9 @@ Local development without the cluster: `docker compose -f docker-compose.dev.yml
 |---|---|
 | `src/alc/poller.py`, `worker.py`, `scheduler.py` | The three background services |
 | `src/alc/agent/` | The Order Draft loop (LangGraph graph, the service that advances it, the Agent page's reader) |
-| `src/alc/domain/` | Pure domain logic: Categories, orders and Draft States, the Location directory, replies, burst mail |
-| `src/alc/adapters/` | Microsoft Graph, OpenAI, order history, SendGrid (with the allowlist guard), Zentek Connect |
+| `src/alc/domain/` | Pure domain logic: Categories, orders and Draft States, the Location directory, replies, timers, Knowledge, Feedback Cases and pseudonymisation, burst mail |
+| `src/alc/knowledge.py`, `feedback.py`, `jobs.py`, `benchmark/`, `timers.py`, `llm_usage.py` | Knowledge retrieval, building Feedback Cases, the worker's background jobs, the Benchmark, the timer pass, cost and budget |
+| `src/alc/adapters/` | Microsoft Graph, OpenAI, order history, SendGrid (with the allowlist guard), Zentek Connect, Salesforce |
 | `src/alc/db/` | SQLAlchemy models, Alembic migrations and repositories |
 | `src/alc/web/` | FastAPI app, templates, CSS tokens and components, graph layouts |
 | `src/alc/status/` | Component states for the Architecture page (heartbeats, queue, Kubernetes) |
