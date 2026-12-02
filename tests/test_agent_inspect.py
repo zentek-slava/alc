@@ -195,6 +195,9 @@ class FakeLog:
     async def recent(self, limit):
         return [self.c]
 
+    async def events(self, conversation_id):
+        return []
+
 
 async def test_the_inspector_counts_and_reads_runs():
     h = Harness()
@@ -239,3 +242,117 @@ async def test_an_old_hand_over_without_a_reason_is_explained_from_its_path():
     )
     triggers = [(s.node, s.trigger) for s in run.steps if s.trigger]
     assert triggers == [("extract", "New Inbound Mail"), ("wait", "Sender reply")]
+
+
+# --- the scheduler's timer pass in a run ---------------------------------------------------
+
+
+async def stalled_run(switch_on=False):
+    """A summary sent and waited on; the timer pass reminds on day 3, stalls on day 7."""
+    from alc.domain.timers import TimerPolicy
+    from alc.timers import Timers
+    from tests.fakes import FakeCaseCreator
+
+    h = Harness()
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    now = [BASE_TIME]
+    timers = Timers(
+        store=h.store,
+        sender=h.sender,
+        cases=FakeCaseCreator(enabled=switch_on),
+        policy=TimerPolicy(),
+        clock=lambda: now[0],
+    )
+    now[0] = BASE_TIME + timedelta(days=3)
+    await timers.run_once()
+    waiting = records(h)
+    now[0] = BASE_TIME + timedelta(days=7)
+    await timers.run_once()
+    return h, conversation, await h.store.draft(conversation.id), waiting
+
+
+def events_of(step):
+    return [(e.kind, e.label) for e in step.events]
+
+
+async def test_a_reminder_marks_the_waiting_step_and_it_keeps_waiting():
+    h, conversation, _, waiting = await stalled_run()
+    draft = dataclasses.replace(
+        await h.store.draft(conversation.id), state=DraftState.AWAITING_CONFIRMATION
+    )
+    run = build_run(ref(conversation, draft), await history(h, conversation), waiting, BASE_TIME)
+    last = run.steps[-1]
+    assert last.node == "wait" and last.waiting_now
+    assert events_of(last) == [("reminded", "Reminder sent to the Sender")]
+    assert run.current == "wait"
+    assert position(ref(conversation, draft), waiting[-1]) == "wait"  # not "extract"
+
+
+async def test_a_stalled_run_ends_in_stalled_from_checkpoints_and_from_the_step_log():
+    h, conversation, draft, _ = await stalled_run()
+    assert draft.state == DraftState.STALLED
+    for source, past in (("checkpoints", await history(h, conversation)), ("step log", [])):
+        run = build_run(ref(conversation, draft), past, records(h), BASE_TIME)
+        assert run.source == source
+        last = run.steps[-1]
+        assert last.node == "wait" and not last.waiting_now and last.next == "Stalled"
+        assert [k for k, _ in events_of(last)] == ["reminded", "stalled"]
+        assert run.current == "Stalled" and ("wait", "Stalled") in run.path
+        assert "Stalled" in run.visited
+
+
+async def test_the_inspector_adds_skip_time_and_the_case_to_the_run():
+    from alc.agent.inspect import RunEvent, skip_event
+
+    h, conversation, draft, _ = await stalled_run()
+
+    class Log(FakeLog):
+        async def events(self, conversation_id):
+            return [
+                skip_event(BASE_TIME, 7),
+                RunEvent(BASE_TIME, "case", "Salesforce Case recorded (Stubbed, not sent)"),
+            ]
+
+    run = await AgentInspector(Log(ref(conversation, draft), records(h)), h.graph).run(
+        conversation.id
+    )
+    kinds = [e.kind for s in run.steps for e in s.events]
+    assert kinds.count("time_skipped") == 1 and kinds.count("case") == 1
+    assert next(e for s in run.steps for e in s.events if e.simulated).tone == "amber"
+
+    class Broken(FakeLog):
+        async def events(self, conversation_id):
+            raise RuntimeError("database gone")
+
+    run = await AgentInspector(Broken(ref(conversation, draft), records(h)), h.graph).run(
+        conversation.id
+    )
+    assert run is not None and run.current == "Stalled"
+
+
+def test_case_events_say_plainly_what_happened():
+    from alc.agent.inspect import case_event
+    from alc.domain.orders import OutboundMode, OutboundState
+
+    def label(**values):
+        base = {"mode": OutboundMode.REAL, "state": OutboundState.SENT, "external_id": None}
+        base.update(values)
+        return case_event(BASE_TIME, **base, attempts=1, last_error=None, next_attempt_at=None)
+
+    stubbed = label(mode=OutboundMode.STUBBED, state=OutboundState.RECORDED)
+    assert stubbed.label == "Salesforce Case recorded (Stubbed, not sent)"
+    assert label(external_id="500TEST1").label == "Salesforce Case created: 500TEST1"
+    assert "check in Salesforce" in label(state=OutboundState.UNCONFIRMED).label
+    assert label(state=OutboundState.UNCONFIRMED).tone == "amber"
+    failed = case_event(
+        BASE_TIME,
+        mode=OutboundMode.REAL,
+        state=OutboundState.FAILED,
+        external_id=None,
+        attempts=6,
+        last_error="HTTP 503",
+        next_attempt_at=None,
+    )
+    assert failed.label == "Salesforce Case failed after 6 attempts (HTTP 503): check by hand"
+    assert failed.tone == "red"

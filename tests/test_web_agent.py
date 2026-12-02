@@ -208,3 +208,42 @@ async def test_a_run_without_recorded_usage_shows_no_cost(client, a):
     login(client)
     html = client.get(f"/agent?conversation={conversation.id}").text
     assert "Language-model cost" not in html and not re.search(r"\d tokens", html)
+
+
+async def test_a_stalled_run_shows_the_timer_transition_and_its_markers(client, a):
+    from alc.domain.timers import TimerPolicy
+    from alc.timers import Timers
+    from tests.fakes import FakeCaseCreator
+
+    conversation = await waiting(a)
+    now = [datetime.now(UTC)]
+    timers = Timers(
+        store=a.h.store,
+        sender=a.h.sender,
+        cases=FakeCaseCreator(enabled=False),
+        policy=TimerPolicy(),
+        clock=lambda: now[0],
+    )
+    assert await a.h.store.skip_time(conversation.id, 3, "admin") == "skipped"
+    await timers.run_once()
+    assert await a.h.store.skip_time(conversation.id, 4, "admin") == "skipped"
+    await timers.run_once()
+    assert (await a.h.store.draft(conversation.id)).state == DraftState.STALLED
+    login(client)
+    html = client.get(f"/agent?conversation={conversation.id}").text
+    assert "Ended: Stalled" in html
+    assert re.search(
+        r'id="ae-wait--stalled" class="aedge aedge--handover aedge--timer aedge--taken"', html
+    )
+    assert "Timer: the scheduler, no mail needed" in html and "not built yet" not in html
+    assert "no answer for 7 days" in html
+    for text in (
+        "Reminder sent to the Sender",
+        "Stalled: the Sender did not answer",
+        "Salesforce Case recorded (Stubbed, not sent)",
+        "Skipped 3 days (simulated)",
+        "Skipped 4 days (simulated)",
+    ):
+        assert text in html, text
+    assert html.count("stimeline__event stimeline__event--amber") >= 3
+    assert " style=" not in html

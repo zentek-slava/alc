@@ -7,6 +7,12 @@ triggered each run and the Order Draft's structured fields after each step). Eit
 alone is enough for a timeline; with neither (a purged Conversation's checkpoints, or
 one from before the step log) the page says so.
 
+The scheduler's timer pass (alc.timers) adds its own step log rows on the waiting step
+(trigger "timer"): a reminder or the summary sent again on day 3, and Stalled on day 7.
+They are shown as markers on that step, not as steps of their own, together with the
+"Skip time" developer tool's simulated jumps and the stalled draft's Salesforce Case
+(`events`, read by the step log reader).
+
 Only structured values reach the page: Order Draft fields and resolution results. Mail
 text, extracted company and address hints, notes and reply bodies are shown as
 "hidden" with their length at most (checklist A1, A7).
@@ -16,6 +22,7 @@ from __future__ import annotations
 
 import itertools
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -28,6 +35,8 @@ from alc.domain.orders import (
     ACTION_NAMES,
     FINAL_STATES,
     DraftState,
+    OutboundMode,
+    OutboundState,
     hand_over_words,
 )
 from alc.logging import get_logger
@@ -47,6 +56,7 @@ TRIGGERS = {
     "sender_reply": "Sender reply",
     "simulated_reply": "Sender reply (simulated)",
     "retry": "Retry: re-queued by the scheduler or the queue",
+    "timer": "Timer: the scheduler's pass",
     "unknown": "Unknown",
 }
 
@@ -98,7 +108,7 @@ class StepRecord:
     conversation_id: uuid.UUID
     run_id: uuid.UUID
     node: str
-    outcome: str  # done | parked
+    outcome: str  # done | parked | reminded | summary_resent (the last two: timer pass)
     next: str | None
     trigger: str
     started_at: datetime
@@ -126,6 +136,18 @@ class Change:
 
 
 @dataclass(frozen=True)
+class RunEvent:
+    """A marker on a step: something the timer pass, the developer tools or the Salesforce
+    Case did while the agent waited. `tone`: neutral | green | amber | red."""
+
+    at: datetime
+    kind: str  # reminded | summary_resent | stalled | time_skipped | case
+    label: str
+    simulated: bool = False
+    tone: str = "neutral"
+
+
+@dataclass(frozen=True)
 class TimelineStep:
     node: str
     label: str
@@ -140,6 +162,7 @@ class TimelineStep:
     step_key: uuid.UUID | None = None
     cost: StepUsage | None = None  # language-model calls made in this step
     knowledge: tuple[KnowledgeUsed, ...] = ()  # entries given to those calls
+    events: tuple[RunEvent, ...] = ()  # markers while waiting here
 
 
 @dataclass(frozen=True)
@@ -190,13 +213,17 @@ class Activity:
 _END_KEYS = {s.value for s in (*FINAL_STATES, DraftState.STALLED)}
 
 
+_WAITING_OUTCOMES = {"parked", "reminded", "summary_resent"}
+TIMER_TRIGGER = "timer"
+
+
 def position(conversation: ConversationRef, last: StepRecord | None) -> str:
     """The node a Conversation is at (or the end state it reached)."""
     if conversation.state in FINAL_STATES or conversation.state == DraftState.STALLED:
         return conversation.state.value
     if last is None:
         return "wait" if conversation.awaiting_since else "extract"
-    if last.outcome == "parked":
+    if last.outcome in _WAITING_OUTCOMES:
         return "wait"
     return last.next or "extract"
 
@@ -310,8 +337,13 @@ def build_run(
     history: list[Any],
     records: list[StepRecord],
     now: datetime,
+    events: Sequence[RunEvent] = (),
 ) -> AgentRun:
-    """`history`: checkpoint snapshots oldest first; `records`: step log rows in order."""
+    """`history`: checkpoint snapshots oldest first; `records`: step log rows in order;
+    `events`: markers from outside the step log (Skip time, the Salesforce Case)."""
+    timer = [r for r in records if r.trigger == TIMER_TRIGGER]
+    last_any = records[-1] if records else None
+    records = [r for r in records if r.trigger != TIMER_TRIGGER]
     done = [r for r in records if r.outcome == "done"]
     steps: list[TimelineStep] = []
     nodes: list[str] = []
@@ -425,12 +457,18 @@ def build_run(
     else:
         source = "none"
 
-    last = records[-1] if records else None
-    current = position(conversation, last)
-    if source == "checkpoints" and steps and conversation.state not in FINAL_STATES:
+    ended = conversation.state in FINAL_STATES or conversation.state == DraftState.STALLED
+    stall = next((r for r in timer if r.next == DraftState.STALLED.value), None)
+    if conversation.state == DraftState.STALLED:
+        steps = _stalled(steps, stall)
+    marks = [m for m in (_timer_event(r) for r in timer) if m is not None]
+    steps = _with_events(steps, [*marks, *events])
+
+    current = position(conversation, last_any)
+    if source == "checkpoints" and steps and not ended:
         current = "wait" if steps[-1].waiting_now else steps[-1].node
     sequence = [START, *nodes] if nodes else []
-    if sequence and conversation.state in FINAL_STATES:
+    if sequence and ended:
         sequence.append(conversation.state.value)
     path = tuple(dict.fromkeys(itertools.pairwise(sequence)))
     hand_over = None
@@ -448,6 +486,101 @@ def build_run(
         source,
         hand_over,
     )
+
+
+def _stalled(steps: list[TimelineStep], stall: StepRecord | None) -> list[TimelineStep]:
+    """The last wait ended in Stalled (the timer pass), not in an answer."""
+    if not steps or steps[-1].node != "wait":
+        return steps
+    last = steps[-1]
+    waited = (stall.started_at - last.at) if stall is not None else last.waited
+    if waited is not None and waited < timedelta(0):
+        waited = None  # clocks that disagree (checkpoints vs. a test or skipped clock)
+    return [
+        *steps[:-1],
+        replace(
+            last,
+            duration=waited,
+            waited=waited,
+            waiting_now=False,
+            in_progress=False,
+            next=DraftState.STALLED.value,
+        ),
+    ]
+
+
+def _with_events(steps: list[TimelineStep], events: list[RunEvent]) -> list[TimelineStep]:
+    """Each marker goes on the last wait step that began before it (else the first)."""
+    waits = [i for i, s in enumerate(steps) if s.node == "wait"]
+    if not waits or not events:
+        return steps
+    out = list(steps)
+    for event in sorted(events, key=lambda e: e.at):
+        target = waits[0]
+        for i in waits:
+            if steps[i].at <= event.at:
+                target = i
+        out[target] = replace(out[target], events=(*out[target].events, event))
+    return out
+
+
+_REPLY_WORDS = {
+    "sending": ("handed over, not confirmed sent", "amber"),
+    "unconfirmed": ("handed over, not confirmed sent", "amber"),
+    "failed": ("not sent: the mail provider failed", "red"),
+    "refused": ("not sent: refused by the allowlist", "amber"),
+}
+
+
+def _timer_event(r: StepRecord) -> RunEvent | None:
+    if r.next == DraftState.STALLED.value:
+        return RunEvent(r.started_at, "stalled", "Stalled: the Sender did not answer", tone="amber")
+    if r.outcome not in ("reminded", "summary_resent"):
+        return None
+    what = "Reminder" if r.outcome == "reminded" else "Summary"
+    state = r.draft.get("timer_reply") or "sent"
+    if state in _REPLY_WORDS:
+        words, tone = _REPLY_WORDS[state]
+        return RunEvent(r.started_at, r.outcome, f"{what} {words}", tone=tone)
+    sent = "Reminder sent to the Sender" if what == "Reminder" else "Summary sent again"
+    return RunEvent(r.started_at, r.outcome, sent)
+
+
+def skip_event(at: datetime, days: Any) -> RunEvent:
+    """A "Skip time" developer tool use: simulated, never real waiting."""
+    return RunEvent(
+        at, "time_skipped", f"Skipped {days} days (simulated)", simulated=True, tone="amber"
+    )
+
+
+def case_event(
+    at: datetime,
+    *,
+    mode: OutboundMode,
+    state: OutboundState,
+    external_id: str | None,
+    attempts: int,
+    last_error: str | None,
+    next_attempt_at: datetime | None,
+) -> RunEvent:
+    """The stalled draft's Salesforce Case, in plain words (ADR-0004)."""
+    if mode == OutboundMode.STUBBED:
+        return RunEvent(at, "case", "Salesforce Case recorded (Stubbed, not sent)")
+    if state == OutboundState.SENT:
+        return RunEvent(at, "case", f"Salesforce Case created: {external_id}", tone="green")
+    if state == OutboundState.UNCONFIRMED:
+        label = "Salesforce Case handed over, not confirmed: check in Salesforce"
+        return RunEvent(at, "case", label, tone="amber")
+    if state == OutboundState.FAILED:
+        why = f" ({last_error})" if last_error else ""
+        if next_attempt_at is None:
+            tries = f"{attempts} attempt{'s' if attempts != 1 else ''}"
+            return RunEvent(
+                at, "case", f"Salesforce Case failed after {tries}{why}: check by hand", tone="red"
+            )
+        label = f"Salesforce Case failed{why}: tried again from {next_attempt_at:%d.%m. %H:%M}"
+        return RunEvent(at, "case", label, tone="amber")
+    return RunEvent(at, "case", "Salesforce Case being created")
 
 
 def _label(node: str) -> str:
@@ -505,7 +638,12 @@ class AgentInspector:
             except Exception:  # the checkpoints are optional for this page
                 history = []
         history.reverse()
-        run = build_run(conversation, history, records, self._clock())
+        try:
+            events = await self._log.events(conversation_id)
+        except Exception as exc:  # markers are optional for this page
+            log.warning("agent_run_events_unavailable", error=type(exc).__name__)
+            events = []
+        run = build_run(conversation, history, records, self._clock(), events)
         return await self._with_usage(run)
 
     async def _with_usage(self, run: AgentRun) -> AgentRun:

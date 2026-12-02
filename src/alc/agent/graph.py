@@ -109,6 +109,7 @@ class StepInfo:
     reads: tuple[str, ...] = ()  # external systems it reads
     sends_reply: bool = False  # may send an Agent Reply
     waits: bool = False  # a waiting point: parked until the Sender answers
+    reminds: bool = False  # the scheduler's timer pass reminds the Sender here
     may_hand_over: bool = False  # may hand the Order Draft to a person
 
 
@@ -140,8 +141,10 @@ STEPS: dict[str, StepInfo] = {
     ),
     "wait": StepInfo(
         "Wait for the Sender",
-        "Parked until the Sender answers; the next mail in the Conversation resumes here.",
+        "Parked until the Sender answers; the next mail resumes here. The scheduler "
+        "reminds the Sender after 3 days and marks the draft Stalled after 7.",
         waits=True,
+        reminds=True,
     ),
     "interpret": StepInfo(
         "Read the answer",
@@ -189,6 +192,13 @@ TRANSITIONS: dict[tuple[str, str], str] = {
     ("interpret", DraftState.HANDED_TO_HUMAN.value): "unclear twice, too many mails",
     ("finalise", DraftState.CONFIRMED.value): "recorded",
     ("finalise", DraftState.HANDED_TO_HUMAN.value): "service point gone",
+}
+
+# Transitions made outside the compiled graph by the scheduler's timer pass (alc.timers):
+# a draft that waited too long leaves the waiting step for Stalled. Logged in the step
+# log like the graph's own (trigger "timer") and drawn on the Agent page with them.
+TIMER_TRANSITIONS: dict[tuple[str, str], str] = {
+    ("wait", DraftState.STALLED.value): "no answer for {stall_days} days",
 }
 
 

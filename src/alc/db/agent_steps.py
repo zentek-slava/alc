@@ -8,16 +8,32 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from alc.agent.inspect import ConversationRef, KnowledgeUsed, StepRecord, StepUsage
+from alc.agent.inspect import (
+    ConversationRef,
+    KnowledgeUsed,
+    RunEvent,
+    StepRecord,
+    StepUsage,
+    case_event,
+    skip_event,
+)
 from alc.db.llm_usage import SqlUsageStore
 from alc.db.models import (
     AgentStepRow,
+    AuditLogRow,
     ConversationRow,
     KnowledgeEntryVersionRow,
     KnowledgeUseRow,
     OrderDraftRow,
+    OutboundRequestRow,
 )
-from alc.domain.orders import FINAL_STATES, DraftState
+from alc.domain.orders import (
+    FINAL_STATES,
+    DraftState,
+    OutboundMode,
+    OutboundState,
+    OutboundTarget,
+)
 
 _ENDED = [s.value for s in (*FINAL_STATES, DraftState.STALLED)]
 
@@ -112,6 +128,41 @@ class SqlAgentLog:
                 item = KnowledgeUsed(title, version)
                 if item not in out.setdefault(key, []):
                     out[key].append(item)
+            return out
+
+    async def events(self, conversation_id: uuid.UUID) -> list[RunEvent]:
+        """Markers for the run: "Skip time" uses (audit log) and the Salesforce Case."""
+        async with self._sessions() as s:
+            skips = await s.scalars(
+                select(AuditLogRow)
+                .where(
+                    AuditLogRow.subject_type == "conversation",
+                    AuditLogRow.subject_id == str(conversation_id),
+                    AuditLogRow.action == "time_skipped",
+                )
+                .order_by(AuditLogRow.at, AuditLogRow.id)
+            )
+            out = [skip_event(a.at, (a.detail or {}).get("days", "?")) for a in skips]
+            cases = await s.scalars(
+                select(OutboundRequestRow)
+                .join(OrderDraftRow, OrderDraftRow.id == OutboundRequestRow.order_draft_id)
+                .where(
+                    OrderDraftRow.conversation_id == conversation_id,
+                    OutboundRequestRow.target == OutboundTarget.SALESFORCE.value,
+                )
+            )
+            out += [
+                case_event(
+                    c.created_at,
+                    mode=OutboundMode(c.mode),
+                    state=OutboundState(c.state),
+                    external_id=c.external_id,
+                    attempts=c.attempts,
+                    last_error=c.last_error,
+                    next_attempt_at=c.next_attempt_at,
+                )
+                for c in cases
+            ]
             return out
 
     async def end_state_counts(self) -> dict[str, int]:

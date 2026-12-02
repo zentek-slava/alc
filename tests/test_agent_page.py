@@ -67,7 +67,12 @@ def test_marks_waiting_and_hand_over_points():
         "Handed to Human",
         "Stalled",
     }
-    assert picture.node("Stalled").planned
+    stalled = picture.node("Stalled")
+    assert stalled.kind == "end" and not stalled.planned and stalled.tone == "red"
+    timer = picture.edge("wait", "Stalled")
+    assert timer.kind == "handover" and timer.timer and timer.label == "no answer for 7 days"
+    assert ("mail", "Reminds the Sender after 3 days") in wait.marks
+    assert not [e for e in picture.edges if e.kind == "planned"]
     assert STEPS["extract"].uses_model and STEPS["interpret"].uses_model
     assert STEPS["resolve"].reads == ("Order history",)
     assert STEPS["finalise"].reads == ("Zentek Connect",)
@@ -109,3 +114,9 @@ def test_edges_start_and_end_on_a_tile_rim():
         numbers = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", e.d)]
         assert on_rim(numbers[0], numbers[1], placed[e.source]), (e.key, "start")
         assert on_rim(numbers[-2], numbers[-1], placed[e.target]), (e.key, "end")
+
+
+def test_the_timer_labels_follow_the_configured_days():
+    picture = agent_picture(compiled(), reminder_days=2, stall_days=5)
+    assert picture.edge("wait", "Stalled").label == "no answer for 5 days"
+    assert ("mail", "Reminds the Sender after 2 days") in picture.node("wait").marks

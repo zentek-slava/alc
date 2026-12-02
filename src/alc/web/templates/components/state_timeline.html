@@ -3,15 +3,18 @@
    ran, what started the run, how long it took or waited, and what changed (field: old →
    new). Only structured values reach it; mail text is shown as "hidden" with a length.
    Where the step called the language model: its tokens and estimated cost, and the
-   Knowledge Entries (title and version) given to those calls. #}
+   Knowledge Entries (title and version) given to those calls. A wait step lists its
+   markers (RunEvent): reminder or summary sent again, Stalled, a Salesforce Case, and
+   "Skip time" jumps with a Simulated chip. #}
 {% from "components/chip.html" import chip %}
 {% from "components/icon.html" import icon %}
+{% set EVENT_ICONS = {"reminded": "mail", "summary_resent": "mail", "stalled": "alert", "time_skipped": "skip", "case": "external"} %}
 {% macro state_timeline(steps, labels) -%}
 <ol class="stimeline">
   {%- for s in steps %}
   {%- set tone = "amber" if s.node == "wait" else "blue" %}
   <li class="stimeline__item stimeline__item--{{ tone }}{% if s.waiting_now or s.in_progress %} stimeline__item--now{% endif %}">
-    <span class="stimeline__marker" aria-hidden="true">{{ icon("clock" if s.node == "wait" else "dot") }}</span>
+    <span class="stimeline__marker" aria-hidden="true">{{ icon(("alert" if s.next == "Stalled" else "clock") if s.node == "wait" else "dot") }}</span>
     <article class="stimeline__card" aria-label="{{ s.label }}, {{ s.at|local_time_s }}">
       <header class="stimeline__head">
         <span class="stimeline__step">{{ s.label }}</span>
@@ -25,6 +28,13 @@
         {%- else %}Took {{ s.duration|duration }}{% endif %}
         {%- if s.next %} · then {{ labels.get(s.next, s.next) }}{% endif %}
       </p>
+      {%- if s.events %}
+      <ul class="stimeline__events">
+        {%- for e in s.events %}
+        <li class="stimeline__event stimeline__event--{{ e.tone }}">{{ icon(EVENT_ICONS.get(e.kind, "dot")) }}<span>{{ e.label }}</span>{% if e.simulated %} {{ chip("Simulated", "amber") }}{% endif %}<time class="stimeline__time tabular" datetime="{{ e.at.isoformat() }}">{{ e.at|local_time_s }}</time></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
       {%- if s.cost %}
       <p class="stimeline__usage tabular">{{ icon("coins") }} {{ s.cost.tokens|thousands }} tokens · ≈ {{ s.cost.cost_usd|usd }}{% if s.cost.calls > 1 %} · {{ s.cost.calls }} calls{% endif %}{% if s.cost.unpriced_calls %} <span class="muted">({{ s.cost.unpriced_calls }} without a price)</span>{% endif %}</p>
       {%- endif %}

@@ -225,9 +225,14 @@ AGENT_MAX_DOTS = 40
 AGENT_DOT_GAP = 0.3  # seconds between dots that start in the same refresh
 
 
-def _agent_picture() -> AgentPicture:
-    """The Agent page's picture, from the compiled graph (no checkpointer, never run)."""
-    return agent_picture(build_agent_graph(OrderDraftSteps(None), None))
+def _agent_picture(settings: Settings) -> AgentPicture:
+    """The Agent page's picture, from the compiled graph (no checkpointer, never run),
+    with the timer pass's days."""
+    return agent_picture(
+        build_agent_graph(OrderDraftSteps(None), None),
+        reminder_days=settings.reminder_after_days,
+        stall_days=settings.stall_after_days,
+    )
 
 
 def _dots(picture: AgentPicture, moves: list[tuple[str, str]]) -> list[tuple[object, float]]:
@@ -271,7 +276,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     if not secret:
         raise RuntimeError("SESSION_SECRET must be set")
     templates = make_templates()
-    picture = _agent_picture()
+    picture = _agent_picture(settings)
     node_labels = {n.key: n.label for n in picture.nodes}
     hash_slots = asyncio.Semaphore(auth.HASH_SLOTS)
 

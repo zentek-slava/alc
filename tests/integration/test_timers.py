@@ -318,6 +318,7 @@ async def test_a_case_is_recorded_before_the_call_and_settled_once(sessions):
 
 
 async def test_the_timer_pass_logs_reminder_and_stall_in_the_step_log(sessions):
+    from alc.agent.inspect import AgentInspector
     from alc.db.agent_steps import SqlAgentLog
 
     store, _, conversation = await waiting(
@@ -333,3 +334,13 @@ async def test_the_timer_pass_logs_reminder_and_stall_in_the_step_log(sessions):
     ]
     moved = await SqlAgentLog(sessions).finished_since(datetime.now(UTC) - timedelta(hours=1))
     assert [(r.node, r.next) for r in moved] == [("wait", "Stalled")]
+    assert steps[0].draft["timer_reply"] == "sent"
+
+    events = await SqlAgentLog(sessions).events(conversation.id)
+    assert [(e.kind, e.label, e.simulated) for e in events] == [
+        ("time_skipped", "Skipped 7 days (simulated)", True),
+        ("case", "Salesforce Case recorded (Stubbed, not sent)", False),
+    ]
+    # Only timer rows (this draft never ran the graph): no steps to put markers on.
+    run = await AgentInspector(SqlAgentLog(sessions)).run(conversation.id)
+    assert run.current == "Stalled" and run.source == "none"

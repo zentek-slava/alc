@@ -977,6 +977,31 @@ class FakeAgentLog:
     async def finished_since(self, since, limit=200):
         return [r for r in self._records() if r.outcome == "done" and r.finished_at > since][:limit]
 
+    async def events(self, conversation_id):
+        from alc.agent.inspect import case_event, skip_event
+        from alc.domain.orders import OutboundMode, OutboundState
+
+        out = [
+            skip_event(e["at"], e["detail"].get("days", "?"))
+            for e in getattr(self.store, "events", [])
+            if e.get("kind") == "time_skipped" and e.get("conversation_id") == conversation_id
+        ]
+        draft = self.store.drafts.get(conversation_id)
+        for o in self.store.outbound:
+            if draft is not None and o["draft_id"] == draft.id and o["target"] == "salesforce":
+                out.append(
+                    case_event(
+                        o["created_at"],
+                        mode=OutboundMode(o["mode"]),
+                        state=OutboundState(o["state"]),
+                        external_id=o.get("external_id"),
+                        attempts=o.get("attempts", 0),
+                        last_error=o.get("last_error"),
+                        next_attempt_at=o.get("next_attempt_at"),
+                    )
+                )
+        return out
+
     async def recent(self, limit=20):
         refs = [self._ref(cid) for cid in self.store.conversations]
         return sorted(refs, key=lambda r: r.last_activity_at, reverse=True)[:limit]

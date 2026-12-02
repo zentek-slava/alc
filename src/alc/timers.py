@@ -225,6 +225,7 @@ class Timers:
             conversation_id, draft, conversation.thread_token
         )
         outcome = "reminded" if reply.kind == ReplyKind.REMINDER.value else "summary_resent"
+        state = ReplyState.SENDING  # until the provider answers
         try:
             state = await send_reply_once(
                 self._store,
@@ -237,15 +238,24 @@ class Timers:
                 actor=ACTOR,
             )
         finally:  # also when the send was cut off: the reply row exists either way
-            await self._step(conversation_id, draft, outcome, None)
+            await self._step(conversation_id, draft, outcome, None, reply_state=state)
         log.info("reminder", conversation_id=str(conversation_id), kind=reply.kind, state=state)
         return True
 
     async def _step(
-        self, conversation_id: uuid.UUID, draft: OrderDraft, outcome: str, nxt: str | None
+        self,
+        conversation_id: uuid.UUID,
+        draft: OrderDraft,
+        outcome: str,
+        nxt: str | None,
+        reply_state: ReplyState | None = None,
     ) -> None:
-        """A step log row for the Agent page. Best effort, like the graph's own rows."""
-        at = datetime.now(UTC)
+        """A step log row for the Agent page (node "wait", trigger "timer"). Best effort,
+        like the graph's own rows. A reminder's row carries the reply's state."""
+        at = self._clock()
+        snapshot = draft_snapshot(draft)
+        if reply_state is not None:
+            snapshot["timer_reply"] = reply_state.value
         try:
             await self._store.record_step(
                 conversation_id,
@@ -256,7 +266,7 @@ class Timers:
                 trigger=TRIGGER,
                 started_at=at,
                 finished_at=at,
-                draft=draft_snapshot(draft),
+                draft=snapshot,
                 step_key=None,
             )
         except Exception as exc:

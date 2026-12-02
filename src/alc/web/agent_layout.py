@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from langgraph.graph import END, START
 
-from alc.agent.graph import END_STATES, STEPS, TRANSITIONS, StepInfo
+from alc.agent.graph import END_STATES, STEPS, TIMER_TRANSITIONS, TRANSITIONS, StepInfo
 from alc.domain.orders import DraftState
 
 WIDTH = 1400
@@ -54,8 +54,9 @@ POSITIONS: dict[str, tuple[int, int]] = {
     CONFIRMED: (COL[5], ROW_C),
 }
 
-# Transitions that are not in the graph yet (dashed): Stalled is set by a later step.
-PLANNED: dict[tuple[str, str], str] = {("wait", STALLED): "no answer"}
+# Transitions that are not in the graph yet (dashed). None at the moment: Stalled is
+# reached by the scheduler's timer pass (TIMER_TRANSITIONS).
+PLANNED: dict[tuple[str, str], str] = {}
 
 
 def _h(x0, y0, x1, y1) -> str:
@@ -148,6 +149,7 @@ class AgentNode:
     y: int
     info: StepInfo | None = None
     planned: bool = False  # not reached by the graph yet (dashed)
+    reminder_days: float | None = None  # the timer pass's reminder (waiting step)
 
     @property
     def position(self) -> str:
@@ -174,6 +176,8 @@ class AgentNode:
             out.append(("user", "May hand over to a person"))
         if info.waits:
             out.append(("clock", "Waits for the Sender"))
+        if info.reminds and self.reminder_days:
+            out.append(("mail", f"Reminds the Sender after {_days(self.reminder_days)}"))
         return tuple(out)
 
     @property
@@ -194,8 +198,10 @@ class AgentNode:
             return "mail"
         if self.kind == "wait":
             return "clock"
-        if self.key in (HANDED, STALLED):
+        if self.key == HANDED:
             return "user"
+        if self.key == STALLED:
+            return "alert"
         if self.key == CONFIRMED:
             return "check"
         if self.key == DECLINED:
@@ -219,6 +225,7 @@ class AgentEdge:
     kind: str  # flow | wait | handover | end | planned
     compiled: tuple[str, str]  # the transition in the compiled graph (END for end states)
     wide: bool = False  # on a long run: the label may be WIDE_LABEL_W wide
+    timer: bool = False  # made by the scheduler's timer pass, outside the compiled graph
 
     @property
     def label_w(self) -> int:
@@ -247,6 +254,11 @@ class AgentPicture:
         return next((e for e in self.edges if (e.source, e.target) == (source, target)), None)
 
 
+def _days(n: float) -> str:
+    n = int(n) if float(n).is_integer() else n
+    return f"{n} day" if n == 1 else f"{n} days"
+
+
 def _slug(key: str) -> str:
     return key.strip("_").lower().replace(" ", "-")
 
@@ -261,8 +273,10 @@ def _kind(target: str) -> str:
     return "flow"
 
 
-def agent_picture(compiled) -> AgentPicture:
-    """Nodes and edges of the compiled graph, placed and labelled for people."""
+def agent_picture(compiled, reminder_days: float = 3, stall_days: float = 7) -> AgentPicture:
+    """Nodes and edges of the compiled graph, placed and labelled for people, plus the
+    timer pass's transitions (alc.agent.graph.TIMER_TRANSITIONS) with the configured
+    days."""
     g = compiled.get_graph()
     names = [n for n in g.nodes if n != END]
     transitions: list[tuple[str, str, tuple[str, str]]] = []
@@ -281,11 +295,12 @@ def agent_picture(compiled) -> AgentPicture:
         if key == START:
             nodes.append(AgentNode(key, "New Order Request", "start", x, y))
         elif key in END_KEYS:
-            nodes.append(AgentNode(key, key, "end", x, y, planned=key == STALLED))
+            nodes.append(AgentNode(key, key, "end", x, y))
         else:
             info = STEPS.get(key)
             kind = "wait" if info and info.waits else "step"
-            nodes.append(AgentNode(key, info.label if info else key, kind, x, y, info))
+            label = info.label if info else key
+            nodes.append(AgentNode(key, label, kind, x, y, info, reminder_days=reminder_days))
 
     edges = []
     placed = {n.key: n for n in nodes}
@@ -298,6 +313,16 @@ def agent_picture(compiled) -> AgentPicture:
         lx, ly = label_at if label_at and label else (None, None)
         kind = _kind(target)
         edges.append(AgentEdge(source, target, d, label, lx, ly, kind, compiled_edge, any(wide)))
+    for (source, target), label in TIMER_TRANSITIONS.items():
+        d, (lx, ly), *wide = ROUTES[(source, target)]
+        text = label.format(
+            stall_days=int(stall_days) if float(stall_days).is_integer() else stall_days
+        )
+        edges.append(
+            AgentEdge(
+                source, target, d, text, lx, ly, _kind(target), (source, target), any(wide), True
+            )
+        )
     for (source, target), label in PLANNED.items():
         d, (lx, ly), *wide = ROUTES[(source, target)]
         edges.append(
