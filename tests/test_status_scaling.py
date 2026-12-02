@@ -1,7 +1,7 @@
 """Worker tiles while KEDA scales: Starting, Stopping, and a clean exit that disappears."""
 
 from alc.queue import QueueDepth
-from alc.runtime import STOPPED, STOPPING
+from alc.runtime import STOPPED, STOPPING, WAITING_FOR_QUEUE
 from alc.status.derive import Replicas, derive
 from alc.status.graph import build_graph
 from tests.test_status import EMPTY_QUEUE as EMPTY
@@ -27,6 +27,18 @@ def test_scale_from_zero_shows_starting_while_mail_waits():
     assert v.state == "degraded"
     assert v.label == "Starting for 20 waiting"
     assert [(i.state, i.label) for i in v.instances] == [("unknown", "Starting")]
+
+
+def test_a_new_worker_still_connecting_to_the_queue_shows_as_starting_not_degraded():
+    """A pod's first heartbeat comes before it has connected to the queue ("Waiting for
+    the queue"); during a scale-up that is starting, not a fault."""
+    rows = [
+        row("worker", instance="alc-worker-7d-aaaaa"),
+        row("worker", instance="alc-worker-7d-bbbbb", state="degraded", detail=WAITING_FOR_QUEUE),
+    ]
+    v = worker(rows, Replicas(2, 2))
+    assert [(i.state, i.label) for i in v.instances][1] == ("unknown", "Starting")
+    assert v.state == "online" and v.label == "2 instances running"
 
 
 def test_a_stopping_worker_keeps_its_tile_without_alarming_the_component():
