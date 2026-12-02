@@ -315,11 +315,21 @@ class SqlMaintenance:
         self._sessions = sessions
 
     async def purge_inbound_mail(self, retention_days: int) -> int:
-        """Delete Inbound Mails received before the retention window; audit the count only."""
+        """Delete what holds mail or Sender data past the retention window; audit counts.
+
+        Conversations without activity for the window go first, with their Inbound
+        Mails, Order Draft, Agent Replies, Outbound Requests and checkpoint thread; then
+        Inbound Mails outside any Conversation received before the window.
+        """
+        # Imported here: alc.db.conversations imports this module.
+        from alc.db.conversations import purge_conversations
+
         async with self._sessions.begin() as s:
+            conversations = await purge_conversations(s, retention_days)
             result = await s.execute(
                 delete(InboundMailRow).where(
-                    InboundMailRow.received_at < func.now() - timedelta(days=retention_days)
+                    InboundMailRow.conversation_id.is_(None),
+                    InboundMailRow.received_at < func.now() - timedelta(days=retention_days),
                 )
             )
             deleted = result.rowcount or 0
@@ -328,7 +338,11 @@ class SqlMaintenance:
                     actor="scheduler",
                     action="retention_purge",
                     subject_type="inbound_mail",
-                    detail={"deleted": deleted, "retention_days": retention_days},
+                    detail={
+                        "deleted": deleted,
+                        "conversations_deleted": len(conversations),
+                        "retention_days": retention_days,
+                    },
                 )
             )
             return deleted

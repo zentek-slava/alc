@@ -10,6 +10,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 CHECKPOINT_TABLES = (
     "checkpoints",
@@ -31,6 +33,25 @@ def psycopg_url(database_url: str) -> str:
 async def open_checkpointer(database_url: str):
     async with AsyncPostgresSaver.from_conn_string(psycopg_url(database_url)) as saver:
         yield saver
+
+
+@asynccontextmanager
+async def open_pooled_checkpointer(database_url: str, max_size: int = 4):
+    """For the worker: a small pool that replaces broken connections (a database
+    restart does not leave the agent with a dead connection)."""
+    pool = AsyncConnectionPool(
+        psycopg_url(database_url),
+        min_size=1,
+        max_size=max_size,
+        open=False,
+        check=AsyncConnectionPool.check_connection,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    await pool.open()
+    try:
+        yield AsyncPostgresSaver(conn=pool)
+    finally:
+        await pool.close()
 
 
 async def setup_checkpointer(database_url: str) -> None:

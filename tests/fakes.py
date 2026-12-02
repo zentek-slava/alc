@@ -394,3 +394,228 @@ class FakeDirectory:
             self.last_success_at = success_at
         if error is not None:
             self.last_error = error
+
+
+class FakeConversationStore:
+    """Mirrors SqlConversationStore over a FakeMailStore's rows."""
+
+    def __init__(self, mails: FakeMailStore) -> None:
+        self.mails = mails
+        self.conversations: dict[uuid.UUID, Any] = {}
+        self.drafts: dict[uuid.UUID, Any] = {}  # by conversation id
+        self.replies: list[Any] = []
+        self.outbound: list[Any] = []
+        self.audit: list[dict[str, Any]] = []
+        self.agent_claimed: dict[uuid.UUID, datetime | None] = {}
+        self.locked: set[uuid.UUID] = set()
+
+    async def by_token(self, token):
+        return next((c for c in self.conversations.values() if c.thread_token == token), None)
+
+    async def get(self, conversation_id):
+        return self.conversations.get(conversation_id)
+
+    async def attach_mail(self, mail_id, conversation_id):
+        row = self.mails.rows.get(mail_id)
+        if row is None or row.conversation_id is not None or row.category is not None:
+            return False
+        self.mails.rows[mail_id] = replace(row, conversation_id=conversation_id)
+        self.audit.append({"action": "mail_attached", "subject_id": str(conversation_id)})
+        return True
+
+    async def start_for_mail(self, mail_id):
+        from alc.domain.orders import Conversation, DraftState, OrderDraft, new_thread_token
+
+        row = self.mails.rows.get(mail_id)
+        if row is None:
+            return None
+        if row.conversation_id is not None:
+            return self.conversations[row.conversation_id]
+        now = datetime.now(UTC)
+        conversation = Conversation(uuid.uuid4(), new_thread_token(), now, now)
+        self.conversations[conversation.id] = conversation
+        self.drafts[conversation.id] = OrderDraft(
+            id=uuid.uuid4(), conversation_id=conversation.id, state=DraftState.RESOLVING_CUSTOMER
+        )
+        self.mails.rows[mail_id] = replace(row, conversation_id=conversation.id)
+        self.audit.append({"action": "conversation_started", "subject_id": str(conversation.id)})
+        self.audit.append(
+            {"action": "draft_state", "detail": {"from": None, "to": "Resolving Customer"}}
+        )
+        return conversation
+
+    async def draft(self, conversation_id):
+        return self.drafts[conversation_id]
+
+    async def sender_address(self, conversation_id):
+        mails = sorted(
+            (
+                m
+                for m in self.mails.rows.values()
+                if m.conversation_id == conversation_id and not m.simulated
+            ),
+            key=lambda m: m.received_at,
+        )
+        return mails[0].sender_address if mails else None
+
+    async def update_draft(self, draft_id, *, state=None, actor="agent", **values):
+        (cid,) = [k for k, d in self.drafts.items() if d.id == draft_id]
+        draft = self.drafts[cid]
+        if state is not None and draft.state != state:
+            self.audit.append(
+                {
+                    "action": "draft_state",
+                    "subject_id": str(draft_id),
+                    "detail": {"from": draft.state.value, "to": state.value},
+                }
+            )
+            values["state"] = state
+        self.drafts[cid] = replace(draft, **values)
+        return self.drafts[cid]
+
+    async def reply_exists(self, inbound_mail_id, kind):
+        return any(r.inbound_mail_id == inbound_mail_id and r.kind == kind for r in self.replies)
+
+    async def record_reply(self, conversation_id, inbound_mail_id, kind, **values):
+        from alc.domain.orders import AgentReply
+
+        if await self.reply_exists(inbound_mail_id, kind):
+            return None
+        reply = AgentReply(
+            id=uuid.uuid4(),
+            conversation_id=conversation_id,
+            inbound_mail_id=inbound_mail_id,
+            kind=kind,
+            created_at=datetime.now(UTC),
+            **values,
+        )
+        self.replies.append(reply)
+        self.audit.append({"action": "agent_reply", "detail": {"kind": kind.value}})
+        return reply
+
+    async def record_outbound(self, draft_id, target, mode, payload):
+        if any(o["draft_id"] == draft_id and o["target"] == target for o in self.outbound):
+            return False
+        self.outbound.append(
+            {"draft_id": draft_id, "target": target, "mode": mode, "payload": payload}
+        )
+        self.audit.append({"action": "outbound_request", "detail": {"target": target.value}})
+        return True
+
+    async def claim_agent(self, mail_id, max_attempts, stale_after):
+        row = self.mails.rows.get(mail_id)
+        if row is None or row.conversation_id is None or row.agent_handled_at is not None:
+            return None
+        claimed = self.agent_claimed.get(mail_id)
+        if row.agent_attempts >= max_attempts:
+            return None
+        if claimed is not None and claimed > datetime.now(UTC) - stale_after:
+            return None
+        row = replace(row, agent_attempts=row.agent_attempts + 1)
+        self.mails.rows[mail_id] = row
+        self.agent_claimed[mail_id] = datetime.now(UTC)
+        return row
+
+    async def release_agent(self, mail_id, claim_ttl, retry_in):
+        self.agent_claimed[mail_id] = None
+
+    async def mark_handled(self, mail_id):
+        self.mails.rows[mail_id] = replace(
+            self.mails.rows[mail_id], agent_handled_at=datetime.now(UTC)
+        )
+        self.agent_claimed[mail_id] = None
+
+    def lock(self, conversation_id):
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def held():
+            if conversation_id in self.locked:
+                yield False
+                return
+            self.locked.add(conversation_id)
+            try:
+                yield True
+            finally:
+                self.locked.discard(conversation_id)
+
+        return held()
+
+    async def recoverable_agent_work(
+        self, max_attempts, min_age, stale_after, start_max_age, limit=200
+    ):
+        pending = [
+            (m.id, f"a{m.agent_attempts}")
+            for m in self.mails.rows.values()
+            if m.conversation_id is not None
+            and m.agent_handled_at is None
+            and m.agent_attempts < max_attempts
+        ]
+        unstarted = [
+            (m.id, "start")
+            for m in self.mails.rows.values()
+            if m.category == Category.NEW_ORDER_REQUEST and m.conversation_id is None
+        ]
+        return (pending + unstarted)[:limit]
+
+
+class FakeMailSender:
+    """Records what the agent asked to send; mirrors the guard's redirect."""
+
+    def __init__(self, state: str = "sent", allowlisted: str = "allowed@example.test"):
+        self.sent: list[Any] = []
+        self.state = state
+        self.allowlisted = allowlisted
+
+    async def send(self, reply):
+        from alc.adapters.sendgrid import SendResult
+        from alc.domain.replies import banner
+
+        self.sent.append(reply)
+        body = f"{banner(reply.intended_recipient or 'unknown')}\n\n{reply.body}"
+        actual = self.allowlisted if self.state != "refused" else None
+        return SendResult(
+            self.state, reply.intended_recipient, actual, reply.subject, body, "msg-1", 202
+        )
+
+
+class FakeZentekConnect:
+    def __init__(self, known: set[str] | None = None, fail: Exception | None = None):
+        self.known = known or set()
+        self.fail = fail
+        self.lookups: list[str] = []
+        self.configured = True
+
+    async def has_order(self, order_number):
+        self.lookups.append(order_number)
+        if self.fail:
+            raise self.fail
+        return order_number in self.known
+
+
+class FakeAgentModel:
+    """Scripted extraction per mail subject; classification and tie-break by attribute."""
+
+    def __init__(self) -> None:
+        from alc.domain.orders import Hints
+
+        self.extractions: dict[str, Any] = {}
+        self.default = Hints()
+        self.intents: list[str] = []
+        self.choice: int | None = None
+        self.tie_breaks = 0
+        self.fail: Exception | None = None
+
+    async def extract(self, subject, body_text, received_at):
+        if self.fail:
+            raise self.fail
+        return self.extractions.get(subject, self.default)
+
+    async def choose_candidate(self, hints, candidates):
+        self.tie_breaks += 1
+        return self.choice
+
+    async def classify_reply(self, subject, body_text):
+        if self.fail:
+            raise self.fail
+        return self.intents.pop(0) if self.intents else "unclear"

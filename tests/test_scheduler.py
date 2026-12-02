@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from alc.domain import Category
 from alc.scheduler import (
     AUDIT_RETENTION,
     CLAIM_TTL,
@@ -220,3 +221,35 @@ async def test_a_failing_directory_refresh_is_logged_and_retried_on_schedule():
     await scheduler.run_due()
     await scheduler.wait_for_background()
     assert refresher.runs == 2
+
+
+async def test_sweep_republishes_agent_work_and_starts_missing_conversations():
+    from alc.scheduler import Scheduler
+    from tests.fakes import FakeConversationStore
+
+    store = FakeMailStore()
+    conversations = FakeConversationStore(store)
+    (request, pending, other) = await store.insert_new(
+        [fetched_mail(1), fetched_mail(2), fetched_mail(3)]
+    )
+    for mail_id in (request, pending, other):
+        store.set_category(mail_id, Category.NEW_ORDER_REQUEST)
+    await conversations.start_for_mail(pending)  # in a Conversation, not handled yet
+    await conversations.start_for_mail(other)
+    await conversations.mark_handled(other)
+    publisher = FakePublisher()
+
+    async def get_publisher():
+        return publisher
+
+    scheduler = Scheduler(
+        store=store,
+        maintenance=FakeMaintenance(),
+        publisher=get_publisher,
+        max_attempts=5,
+        retention_days=90,
+        clock=Clock(),
+        conversations=conversations,
+    )
+    assert await scheduler.sweep() == 2
+    assert dict(publisher.published) == {pending: f"{pending}:a0", request: f"{request}:start"}

@@ -2,7 +2,11 @@
 
 - Sweep (every 2 minutes): republishes Unclassified Inbound Mails that nobody is working
   on, so a mail whose queue message was lost (publish failure, max_deliver reached, a
-  killed worker) is retried, at most `classify_max_attempts` times in total.
+  killed worker) is retried, at most `classify_max_attempts` times in total. The same
+  pass republishes Order Draft loop work nobody is doing (a Sender reply or a request in
+  a Conversation not handled yet, at most `agent_max_attempts` times) and starts
+  Conversations for New Order Requests received within CONVERSATION_START_MAX_AGE_DAYS
+  that have none (for example mail classified before the agent existed).
 - Retention (on start, then daily; checklist A3): deletes Inbound Mails received more
   than RETENTION_DAYS ago, old audit rows, stale component status rows and old login
   attempts.
@@ -21,6 +25,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
+from alc.agent.service import CLAIM_TTL as AGENT_CLAIM_TTL
 from alc.logging import get_logger
 from alc.ports import MailStore, Maintenance, Publisher
 from alc.queue import dedup_id
@@ -50,8 +55,14 @@ class Scheduler:
         max_attempts: int,
         retention_days: int,
         clock: Callable[[], float] = time.monotonic,
+        conversations=None,
+        agent_max_attempts: int = 5,
+        start_max_age: timedelta = timedelta(days=7),
     ) -> None:
         self._store = store
+        self._conversations = conversations
+        self._agent_max_attempts = agent_max_attempts
+        self._start_max_age = start_max_age
         self._maintenance = maintenance
         self._publisher = publisher
         self._max_attempts = max_attempts
@@ -98,13 +109,27 @@ class Scheduler:
         if publisher is None:
             log.warning("sweep_skipped", reason="queue unreachable")
             return 0
-        rows = await self._store.recoverable(
-            self._max_attempts, SWEEP_MIN_AGE, CLAIM_TTL, SWEEP_BATCH
-        )
+        rows = [
+            (mail_id, dedup_id(mail_id, attempts))
+            for mail_id, attempts in await self._store.recoverable(
+                self._max_attempts, SWEEP_MIN_AGE, CLAIM_TTL, SWEEP_BATCH
+            )
+        ]
+        if self._conversations is not None:
+            rows += [
+                (mail_id, f"{mail_id}:{suffix}")
+                for mail_id, suffix in await self._conversations.recoverable_agent_work(
+                    self._agent_max_attempts,
+                    SWEEP_MIN_AGE,
+                    AGENT_CLAIM_TTL,
+                    self._start_max_age,
+                    SWEEP_BATCH,
+                )
+            ]
         published = 0
-        for mail_id, attempts in rows:
+        for mail_id, message_id in rows:
             try:
-                await publisher.publish_mail(mail_id, dedup_id=dedup_id(mail_id, attempts))
+                await publisher.publish_mail(mail_id, dedup_id=message_id)
             except Exception as exc:
                 log.warning(
                     "sweep_publish_failed", inbound_mail_id=str(mail_id), error=type(exc).__name__
@@ -153,6 +178,7 @@ async def _run() -> None:
     from alc import liveness
     from alc.adapters.order_history import HttpOrderHistory
     from alc.config import get_settings
+    from alc.db.conversations import SqlConversationStore
     from alc.db.directory import SqlLocationDirectory
     from alc.db.repositories import SqlMailStore, SqlMaintenance, SqlStatusStore
     from alc.db.session import make_engine, make_sessionmaker
@@ -175,6 +201,9 @@ async def _run() -> None:
         publisher=queue.get,
         max_attempts=settings.classify_max_attempts,
         retention_days=settings.retention_days,
+        conversations=SqlConversationStore(sessions),
+        agent_max_attempts=settings.agent_max_attempts,
+        start_max_age=timedelta(days=settings.conversation_start_max_age_days),
     )
     history = HttpOrderHistory(
         url=settings.snowflake_api_url,

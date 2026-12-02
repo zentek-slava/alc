@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from alc.adapters.graph import GraphError
+from alc.domain.orders import is_own_agent_reply
 from alc.logging import get_logger
 from alc.ports import MailSource, MailStore, Publisher, StatusStore
 from alc.queue import dedup_id
@@ -36,6 +37,7 @@ class Poller:
         status: StatusStore,
         instance: str,
         lookback_days: int = 3,
+        mail_from: str = "",
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._source = source
@@ -45,6 +47,7 @@ class Poller:
         self._instance = instance
         self._lookback = timedelta(days=lookback_days)
         self._clock = clock
+        self._mail_from = mail_from
         self._unpublished: list[uuid.UUID] = []
         self._cycle = 0
 
@@ -80,6 +83,14 @@ class Poller:
             await self._status.report(
                 c.GRAPH, c.SINGLETON, "online", f"Last read returned {len(mails)} mail(s)"
             )
+
+        # Loop prevention: ALC's own Agent Replies are never stored or processed.
+        own = [
+            m for m in mails if is_own_agent_reply(m.sender_address, m.body_text, self._mail_from)
+        ]
+        if own:
+            log.info("own_replies_ignored", count=len(own))
+            mails = [m for m in mails if m not in own]
 
         # Commit first; only then publish (a crash in between is healed by the
         # scheduler's sweep, and JetStream de-duplicates by mail id and attempt count).
@@ -162,6 +173,7 @@ async def _run() -> None:
             status=status,
             instance=instance,
             lookback_days=settings.poll_lookback_days,
+            mail_from=settings.mail_from,
         )
         while not stop.is_set():
             liveness.touch(alive)

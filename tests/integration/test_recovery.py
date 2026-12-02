@@ -141,7 +141,7 @@ async def test_retention_purge_deletes_old_mail_and_audits_the_count_only(sessio
     assert row.actor == "scheduler"
     assert row.subject_type == "inbound_mail"
     assert row.subject_id is None
-    assert row.detail == {"deleted": 1, "retention_days": 90}
+    assert row.detail == {"deleted": 1, "conversations_deleted": 0, "retention_days": 90}
 
 
 async def test_prunes_old_audit_rows_stale_status_and_old_login_attempts(sessions):
