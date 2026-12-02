@@ -118,6 +118,9 @@ class Harness:
         if intent is not None:
             self.model.intents.append(intent)
         values = {"minutes": self.n, "subject": subject, "sender_address": SENDER, **mail}
+        if intent == "confirm" and "body_text" not in mail:
+            # A confirmation reads as one (alc.domain.answers checks the model's answer).
+            values["body_text"] = "Ja, passt so. Danke!"
         (mail_id,) = await self.mails.insert_new([fetched_mail(self.n, **values)])
         assert await self.store.attach_mail(mail_id, conversation.id)
         outcome = await self.agent.advance(mail_id)
@@ -336,7 +339,9 @@ async def test_a_busy_conversation_is_retried_later(h):
     conversation, _, _ = await h.request(CLEAR)
     h.store.locked.add(conversation.id)
     h.model.intents.append("confirm")
-    (mail_id,) = await h.mails.insert_new([fetched_mail(99, minutes=99, subject="AW: x")])
+    (mail_id,) = await h.mails.insert_new(
+        [fetched_mail(99, minutes=99, subject="AW: x", body_text="Ja, passt.")]
+    )
     await h.store.attach_mail(mail_id, conversation.id)
     assert isinstance(await h.agent.advance(mail_id), Nak)
     h.store.locked.clear()
@@ -405,7 +410,8 @@ async def test_a_summary_refused_every_time_goes_to_a_person_without_a_reply(h):
     assert outcome == Ack()
     draft = await h.store.draft(conversation.id)
     assert draft.state == DraftState.HANDED_TO_HUMAN
-    assert draft.handed_over_reason == HandOverReason.PROCESSING_FAILED.value
+    assert draft.handed_over_reason == HandOverReason.REPLY_NOT_SENT.value
+    assert hand_over_words(draft.handed_over_reason) == "Could not send the reply"
     assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST]  # no hand-over reply attempted
     assert (await h.mails.get(mail_id)).agent_handled_at is not None
 
@@ -617,6 +623,7 @@ async def test_crash_after_confirmed_before_the_final_reply_still_sends_it(h):
                 minutes=70,
                 subject=f"AW: [{conversation.thread_token}] ok",
                 sender_address=SENDER,
+                body_text="Ok, einverstanden.",
             )
         ]
     )

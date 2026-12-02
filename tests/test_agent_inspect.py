@@ -94,7 +94,7 @@ async def test_a_confirmed_run_from_checkpoints_and_step_log():
     assert changed["Requested date"] == "04.12.2026"
     assert changed["Draft State"] == "Confirmed"
     assert changed["Candidates found"] == "1"
-    assert changed["Notes"].startswith("hidden (")
+    assert "Notes" not in changed  # notes are not kept on the Order Draft (review 12)
     assert changed["Extracted notes"] == f"hidden ({len(SECRET_NOTE)} characters)"
     assert changed["Extracted street"].startswith("hidden (")
     text = all_text(run)

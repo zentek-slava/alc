@@ -25,7 +25,7 @@ from pydantic import BaseModel, ValidationError, create_model
 
 from alc.domain import Category, Classification, sanitize_reason
 from alc.domain.directory import Candidate, is_order_number
-from alc.domain.knowledge import KnowledgeEntry, render_section
+from alc.domain.knowledge import Kind, KnowledgeEntry, render_section
 from alc.domain.orders import (
     BERLIN,
     Hints,
@@ -395,9 +395,12 @@ class OpenAIAgentModel:
     async def classify_reply(
         self, subject: str, body_text: str, knowledge: Sequence[KnowledgeEntry] = ()
     ) -> str:
+        # Definitions (vocabulary) only: a rule or example must never be able to change
+        # what counts as agreement to an order (the graph filters too).
+        definitions = [e for e in knowledge if e.kind == Kind.DEFINITION]
         out: _IntentOutput = await self._parse(
             Purpose.REPLY_INTERPRETATION,
-            with_knowledge(load_named_prompt("reply"), knowledge),
+            with_knowledge(load_named_prompt("reply"), definitions),
             render_mail(subject, body_text),
             _IntentOutput,
         )

@@ -63,7 +63,7 @@ Where an Order Draft stands: Resolving Customer, Collecting Details, Awaiting Co
 _Avoid_: Status, phase, step
 
 **Hand-over reason**:
-Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, the language model was unavailable, processing failed repeatedly, or the Conversation reached its mail limit without a confirmed order.
+Why an Order Draft was Handed to Human, in plain words: the Customer stayed unclear after one clarification, details were still missing after the last request, no answer to the summary was understood, the service point left the Location directory, the language model was unavailable, a reply could not be sent, the requested date passed before the order was recorded, processing failed repeatedly, or the Conversation reached its mail limit without a confirmed order.
 _Avoid_: Error, failure reason
 
 **Reminder**:

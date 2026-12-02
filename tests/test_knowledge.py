@@ -246,7 +246,9 @@ async def test_an_entry_saying_always_confirm_immediately_does_not_skip_confirma
     # An unclear answer is still not a confirmation, whatever the entry says.
     await h.reply(conversation, intent="unclear")
     assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
-    assert ("classify_reply", [rogue]) in h.model.knowledge
+    # A rule never reaches the reply interpretation (definitions only, review 9).
+    assert ("classify_reply", [rogue]) not in h.model.knowledge
+    assert all(rogue not in seen for call, seen in h.model.knowledge if call == "classify_reply")
     assert h.store.outbound == []
     # Recipients never change: every reply goes to the Conversation's Sender.
     assert {r.intended_recipient for r in h.sender.sent} == {"disponent1@beispiel-gmbh.example"}

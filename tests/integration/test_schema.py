@@ -132,7 +132,7 @@ async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
             ).one()
             assert tuple(row) == ("recorded", 0, None)
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-            assert version == "0010"
+            assert version == "2aab5c6840fd"  # review fixes: final Draft States kept
         async with engine.begin() as conn:
             await conn.run_sync(migrate("0009", down=True))
             await conn.run_sync(migrate("head"))

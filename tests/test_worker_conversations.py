@@ -64,7 +64,11 @@ async def test_a_reply_with_a_known_token_is_attached_not_classified():
     classifier = FakeClassifier()
     subject = f"AW: [{conversation.thread_token.lower()}] Bitte bestätigen"
     (reply_id,) = await h.mails.insert_new(
-        [fetched_mail(50, minutes=50, subject=subject, sender_address=SENDER.upper())]
+        [
+            fetched_mail(
+                50, minutes=50, subject=subject, sender_address=SENDER.upper(), body_text="Ja"
+            )
+        ]
     )
 
     assert await worker_for(h, classifier).handle(reply_id, 1) == Ack()
@@ -171,7 +175,15 @@ async def test_a_reply_from_the_redirected_test_address_is_attached():
     h.model.intents.append("confirm")
     subject = f"AW: [{conversation.thread_token}] Ja"
     (mail_id,) = await h.mails.insert_new(
-        [fetched_mail(61, minutes=61, subject=subject, sender_address="Allowed@Example.test")]
+        [
+            fetched_mail(
+                61,
+                minutes=61,
+                subject=subject,
+                sender_address="Allowed@Example.test",
+                body_text="Ja, bitte so ausführen.",
+            )
+        ]
     )
     assert await worker_for(h).handle(mail_id, 1) == Ack()
     assert (await h.mails.get(mail_id)).conversation_id == conversation.id

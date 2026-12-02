@@ -39,6 +39,12 @@ FINAL_STATES = (
 )
 NEEDS_A_PERSON = (DraftState.HANDED_TO_HUMAN, DraftState.STALLED)
 
+
+class DraftIsFinal(Exception):
+    """An Order Draft in a final Draft State was asked to change its state: refused.
+    No final state is ever left (the database enforces the same with a trigger)."""
+
+
 _DRAFT_TONES = {
     DraftState.RESOLVING_CUSTOMER: "blue",
     DraftState.COLLECTING_DETAILS: "blue",
@@ -67,6 +73,8 @@ class HandOverReason(StrEnum):
     MODEL_UNAVAILABLE = "model_unavailable"
     PROCESSING_FAILED = "processing_failed"
     TOO_MANY_MAILS = "too_many_mails"
+    REPLY_NOT_SENT = "reply_not_sent"  # an Agent Reply kept failing to leave
+    DATE_PASSED = "date_passed"  # the confirmed date passed before the order was recorded
 
 
 # Inbound Mails in one Conversation before change/confirm cycles stop (Handed to Human).
@@ -91,6 +99,8 @@ def hand_over_words(reason: str | None, *, details_rounds: int = 3, confirmation
         HandOverReason.TOO_MANY_MAILS: (
             f"More than {MAX_CONVERSATION_MAILS} mails without a confirmed order"
         ),
+        HandOverReason.REPLY_NOT_SENT: "Could not send the reply",
+        HandOverReason.DATE_PASSED: "The requested date passed before the order was recorded",
     }
     if reason is None:
         return "Reason not recorded"

@@ -490,8 +490,12 @@ class FakeConversationStore:
         return mails[0].sender_address if mails else None
 
     async def update_draft(self, draft_id, *, state=None, actor="agent", **values):
+        from alc.domain.orders import FINAL_STATES, DraftIsFinal
+
         (cid,) = [k for k, d in self.drafts.items() if d.id == draft_id]
         draft = self.drafts[cid]
+        if draft.state in FINAL_STATES and state is not None and state != draft.state:
+            raise DraftIsFinal(draft.state.value)
         if state is not None and draft.state != state:
             self.audit.append(
                 {
@@ -577,6 +581,38 @@ class FakeConversationStore:
             r.actual_recipient for r in self.replies if r.conversation_id == conversation_id
         }
         return {a.strip().lower() for a in found if a}
+
+    def _in_conversation(self, conversation_id, mail_id):
+        this = self.mails.rows[mail_id]
+        others = [
+            m
+            for m in self.mails.rows.values()
+            if m.conversation_id == conversation_id
+            and m.id != mail_id
+            and m.agent_handled_at is None
+        ]
+        return this, others
+
+    async def later_mail_pending(self, conversation_id, mail_id):
+        this, others = self._in_conversation(conversation_id, mail_id)
+        return any(m.received_at > this.received_at for m in others)
+
+    async def earlier_mail_pending(self, conversation_id, mail_id, max_attempts):
+        this, others = self._in_conversation(conversation_id, mail_id)
+        return any(
+            m.received_at < this.received_at and m.agent_attempts < max_attempts for m in others
+        )
+
+    async def detach_follow_up(self, mail_id, conversation_id):
+        row = self.mails.rows.get(mail_id)
+        if row is None or row.conversation_id != conversation_id or row.category is not None:
+            return False
+        self.mails.rows[mail_id] = replace(
+            row, conversation_id=None, follows_conversation_id=conversation_id
+        )
+        self.agent_claimed[mail_id] = None
+        self.audit.append({"action": "mail_detached", "subject_id": str(conversation_id)})
+        return True
 
     async def link_follow_up(self, mail_id, conversation_id):
         row = self.mails.rows.get(mail_id)
@@ -1122,8 +1158,10 @@ class FakeKnowledge:
         self.entries = list(entries or [])
         self.uses: list[tuple[uuid.UUID, str, list[tuple[uuid.UUID, int]]]] = []
 
-    async def for_mail(self, mail, applies_to, k: int = 4):
+    async def for_mail(self, mail, applies_to, k: int = 4, kinds=None):
         chosen = [e for e in self.entries if e.applies_to.value in (applies_to.value, "all")][:k]
+        if kinds is not None:
+            chosen = [e for e in chosen if e.kind in kinds]
         if chosen:
             self.uses.append((mail.id, applies_to.value, [(e.id, e.version) for e in chosen]))
         return chosen

@@ -4,7 +4,9 @@ the LangGraph Postgres checkpointer. All data is invented."""
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from alc.agent.checkpoint import open_pooled_checkpointer
 from alc.agent.graph import AgentDeps, OrderDraftSteps, build_graph
@@ -13,10 +15,12 @@ from alc.agent.service import ConversationAgent
 from alc.db.agent_steps import SqlAgentLog
 from alc.db.conversations import SqlConversationStore
 from alc.db.directory import SqlLocationDirectory
-from alc.db.models import AuditLogRow, ConversationRow, InboundMailRow
+from alc.db.models import AuditLogRow, ConversationRow, InboundMailRow, OrderDraftRow
 from alc.db.repositories import SqlMailStore, SqlMaintenance, SqlStatusStore
 from alc.domain import Category, Classification
 from alc.domain.orders import (
+    FINAL_STATES,
+    DraftIsFinal,
     DraftState,
     OutboundMode,
     OutboundTarget,
@@ -261,7 +265,7 @@ async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
         assert await agent.advance(mail_id) == Ack()  # redelivered: nothing more
 
         (reply_id,) = await mails.insert_new(
-            [fetched_mail(2, subject="AW: ja", received_at=datetime.now(UTC))]
+            [fetched_mail(2, subject="AW: ja", received_at=datetime.now(UTC), body_text="Ja.")]
         )
         await store.attach_mail(reply_id, conversation.id)
         model.intents.append("confirm")
@@ -411,3 +415,74 @@ async def test_a_finished_conversation_does_not_stay_alive_and_old_ones_go(sessi
     await SqlMaintenance(sessions).purge_inbound_mail(90, conversation_max_age_days=180)
     assert await store.get(busy.id) is None  # active, but older than the cap
     assert await store.get(conversation.id) is not None
+
+
+# --- review findings 1 and 2: final states kept, replies taken in received order ----------
+
+
+async def _audit_count(sessions) -> int:
+    async with sessions() as s:
+        return await s.scalar(select(func.count()).select_from(AuditLogRow))
+
+
+async def test_no_final_draft_state_is_ever_left(sessions):
+    for n, final in enumerate(FINAL_STATES, start=60):
+        store, _, conversation = await started(sessions, n=n)
+        draft = await store.draft(conversation.id)
+        await store.update_draft(draft.id, state=final)
+        audits = await _audit_count(sessions)
+        for target in DraftState:
+            if target == final:
+                continue
+            with pytest.raises(DraftIsFinal):
+                await store.update_draft(draft.id, state=target)
+            # The database refuses it too, whatever writes it.
+            with pytest.raises(DBAPIError, match="final"):
+                async with sessions.begin() as s:
+                    await s.execute(
+                        update(OrderDraftRow)
+                        .where(OrderDraftRow.id == draft.id)
+                        .values(state=target.value)
+                    )
+        assert (await store.draft(conversation.id)).state == final
+        assert await _audit_count(sessions) == audits  # nothing audited
+        # Other fields of a final draft can still be written.
+        await store.update_draft(draft.id, state=final, handed_over_reason="processing_failed")
+        assert (await store.draft(conversation.id)).handed_over_reason == "processing_failed"
+
+
+async def test_pending_mails_are_seen_in_received_order_and_detached_once(sessions):
+    store, first, conversation = await started(sessions, n=70)
+    mails = SqlMailStore(sessions)
+    async with sessions.begin() as s:  # the request itself was taken in
+        await s.execute(
+            update(InboundMailRow)
+            .where(InboundMailRow.id == first)
+            .values(agent_handled_at=func.now())
+        )
+    (b,) = await mails.insert_new([fetched_mail(71, minutes=10, subject="AW: ja")])
+    (c,) = await mails.insert_new([fetched_mail(72, minutes=20, subject="AW: doch nicht")])
+    await store.attach_mail(b, conversation.id)
+    await store.attach_mail(c, conversation.id)
+
+    assert await store.later_mail_pending(conversation.id, b)
+    assert not await store.later_mail_pending(conversation.id, c)
+    assert await store.earlier_mail_pending(conversation.id, c, 3)
+    assert not await store.earlier_mail_pending(conversation.id, b, 3)
+    # An earlier mail out of attempts no longer holds the later one back.
+    async with sessions.begin() as s:
+        await s.execute(
+            update(InboundMailRow).where(InboundMailRow.id == b).values(agent_attempts=3)
+        )
+    assert not await store.earlier_mail_pending(conversation.id, c, 3)
+
+    assert await store.detach_follow_up(c, conversation.id)
+    assert not await store.detach_follow_up(c, conversation.id)  # once
+    row = await mails.get(c)
+    assert row.conversation_id is None and row.follows_conversation_id == conversation.id
+    assert not await store.later_mail_pending(conversation.id, b)
+    async with sessions() as s:
+        detached = (
+            await s.scalars(select(AuditLogRow).where(AuditLogRow.action == "mail_detached"))
+        ).all()
+    assert [a.detail for a in detached] == [{"inbound_mail_id": str(c)}]

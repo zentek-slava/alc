@@ -22,7 +22,7 @@ import re
 import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
@@ -31,6 +31,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from alc.directory_refresh import reason_of
+from alc.domain.answers import checked_intent
 from alc.domain.directory import (
     Candidate,
     DirectoryEntry,
@@ -38,10 +39,11 @@ from alc.domain.directory import (
     entries_from_rows,
     group_by_location,
 )
-from alc.domain.knowledge import AppliesTo
+from alc.domain.knowledge import AppliesTo, Kind
 from alc.domain.orders import (
     FINAL_STATES,
     MAX_CONVERSATION_MAILS,
+    DraftIsFinal,
     DraftState,
     HandOverReason,
     Hints,
@@ -84,8 +86,43 @@ CITED_LOOKUP_SECONDS = 20.0
 
 
 class ReplyNotSent(Exception):
-    """The summary did not leave (failed or refused). The run fails, so the worker tries
-    again later instead of waiting for an answer to a mail the Sender never got."""
+    """An Agent Reply that asks the Sender something (summary, clarification, details)
+    did not leave (failed or refused). The run fails, so the worker tries again later
+    instead of waiting for an answer to a mail the Sender never got; after the last
+    attempt the draft is Handed to Human ("Could not send the reply")."""
+
+
+class DraftEnded(Exception):
+    """A node was entered for an Order Draft that is already final and was not ended by
+    this node itself (given up, Stalled, or ended by another step). Nothing is done; the
+    service ends the graph (alc.agent.service)."""
+
+
+# The ends each node makes itself, as (Draft State, hand-over reason). Entered again for
+# a draft it ended (a crash before its last reply), a node only finishes that reply.
+OWN_ENDS: dict[str, frozenset[tuple[DraftState, str | None]]] = {
+    "resolve": frozenset({(DraftState.HANDED_TO_HUMAN, HandOverReason.CUSTOMER_UNCLEAR.value)}),
+    "collect": frozenset({(DraftState.HANDED_TO_HUMAN, HandOverReason.DETAILS_INCOMPLETE.value)}),
+    "interpret": frozenset(
+        {
+            (DraftState.DECLINED, None),
+            (DraftState.HANDED_TO_HUMAN, HandOverReason.CONFIRMATION_UNCLEAR.value),
+            (DraftState.HANDED_TO_HUMAN, HandOverReason.TOO_MANY_MAILS.value),
+        }
+    ),
+    "finalise": frozenset(
+        {
+            (DraftState.CONFIRMED, None),
+            (DraftState.HANDED_TO_HUMAN, HandOverReason.SERVICE_POINT_GONE.value),
+            (DraftState.HANDED_TO_HUMAN, HandOverReason.DATE_PASSED.value),
+        }
+    ),
+}
+
+
+def ended_by(node: str, draft: OrderDraft) -> bool:
+    """Whether `node` itself ended this (final) Order Draft."""
+    return (draft.state, draft.handed_over_reason) in OWN_ENDS.get(node, frozenset())
 
 
 class AgentState(TypedDict, total=False):
@@ -279,6 +316,15 @@ class OrderDraftSteps:
             summary_hash=summary_hash,
         )
 
+    async def _ask(self, state: AgentState, draft: ReplyDraft, summary_hash: str | None = None):
+        """Send a reply that asks the Sender something; one that did not leave fails the
+        run (ReplyNotSent). `unconfirmed` (may have left) is waited on and shown in the
+        Inbox's "Needs a person" view."""
+        sent = await self._reply(state, draft, summary_hash)
+        if sent in (ReplyState.FAILED, ReplyState.REFUSED):
+            raise ReplyNotSent(sent.value)
+        return sent
+
     async def _sender_text(self, state: AgentState, mail) -> str:
         """The mail's own text: a Sender reply loses its quoted part (S9)."""
         first = state.get("consumed", [])[:1]
@@ -294,10 +340,16 @@ class OrderDraftSteps:
         """Knowledge Entries for one LLM call about `mail`, as call keyword arguments.
 
         Knowledge only informs the model's reading of the mail; recipients, the
-        confirmation step and what happens next are decided here, in code."""
+        confirmation step and what happens next are decided here, in code. Reading the
+        answer to a summary gets definitions (vocabulary) only: no rule or example may
+        change what counts as agreement."""
         if self.d.knowledge is None or mail is None:
             return {}
-        return {"knowledge": await self.d.knowledge.for_mail(mail, step)}
+        if step == AppliesTo.REPLY_INTERPRETATION:
+            entries = await self.d.knowledge.for_mail(mail, step, kinds=(Kind.DEFINITION,))
+        else:
+            entries = await self.d.knowledge.for_mail(mail, step)
+        return {"knowledge": entries}
 
     async def _draft(self, state: AgentState) -> OrderDraft:
         return await self.d.store.draft(uuid.UUID(state["conversation_id"]))
@@ -325,12 +377,15 @@ class OrderDraftSteps:
         draft = await self.d.store.draft(conversation_id)
         if draft.state in FINAL_STATES:
             return
-        await self.d.store.update_draft(
-            draft.id,
-            state=DraftState.HANDED_TO_HUMAN,
-            awaiting_since=None,
-            handed_over_reason=why.value,
-        )
+        try:
+            await self.d.store.update_draft(
+                draft.id,
+                state=DraftState.HANDED_TO_HUMAN,
+                awaiting_since=None,
+                handed_over_reason=why.value,
+            )
+        except DraftIsFinal:
+            return  # ended meanwhile (another worker, the timer pass)
         if notify:
             state: AgentState = {
                 "conversation_id": str(conversation_id),
@@ -340,6 +395,31 @@ class OrderDraftSteps:
                 await self._reply(state, handed_over_reply(await self._token(state)))
             except Exception as exc:  # the hand-over itself is recorded either way
                 log.warning("handed_over_reply_failed", error=type(exc).__name__)
+
+    async def finish(self, name: str, state: AgentState, draft: OrderDraft) -> dict:
+        """Entered again for a draft this node ended (a crash between the Draft State
+        change and its reply): send only that end's reply, once. Nothing else runs."""
+        token = await self._token(state)
+        if draft.state == DraftState.CONFIRMED:
+            await self._reply(state, confirmed_reply(token))
+        elif draft.state == DraftState.DECLINED:
+            await self._reply(state, declined_reply(token))
+        else:
+            await self._reply(state, handed_over_reply(token))
+        return {"route": "end", "waiting_for": None}
+
+    async def _later_mail_waiting(self, state: AgentState) -> bool:
+        """A Sender mail received after the one being answered is attached and not
+        processed yet: it is read next, so this one's final answer does not count."""
+        conversation_id, mail_id = self._ids(state)
+        return await self.d.store.later_mail_pending(conversation_id, mail_id)
+
+    def _date_passed(self, draft: OrderDraft) -> bool:
+        """The draft's date is no longer possible (Europe/Berlin today of processing)."""
+        return (
+            draft.requested_date is not None
+            and plausible_requested_date(draft.requested_date, self.d.clock()) is None
+        )
 
     # --- nodes -----------------------------------------------------------------------
 
@@ -473,7 +553,7 @@ class OrderDraftSteps:
             conversation_id, ReplyKind.CLARIFICATION, exclude_mail=mail_id
         )
         if asked < MAX_CLARIFICATIONS:
-            await self._reply(state, clarification_reply(await self._token(state)))
+            await self._ask(state, clarification_reply(await self._token(state)))
             parked = await self._park(
                 state, draft, "clarification", clarification_attempts=asked + 1
             )
@@ -503,8 +583,9 @@ class OrderDraftSteps:
             details["service_point"], details["action"], details["requested_date"]
         )
         if not missing:
+            # Notes are not kept: no Outbound Request or reply uses them (review 12).
             await self.d.store.update_draft(
-                draft.id, state=DraftState.AWAITING_CONFIRMATION, notes=hints.notes, **details
+                draft.id, state=DraftState.AWAITING_CONFIRMATION, **details
             )
             return {"route": "confirm"}
         conversation_id, mail_id = self._ids(state)
@@ -516,12 +597,21 @@ class OrderDraftSteps:
         known = {k: v for k, v in details.items() if v is not None}
         await self.d.store.update_draft(draft.id, state=DraftState.COLLECTING_DETAILS, **known)
         token = await self._token(state)
-        await self._reply(state, details_reply(token, missing, entries))
+        await self._ask(state, details_reply(token, missing, entries))
         return await self._park(state, draft, "details", details_rounds=rounds + 1)
 
     async def confirm(self, state: AgentState) -> dict:
-        """Send the German summary and wait for the Sender's confirmation."""
+        """Send the German summary and wait for the Sender's confirmation.
+
+        Not while a newer Sender mail waits to be read: that mail answers first (the
+        loop parks without a reply and is resumed by it). Not for a date that has
+        passed meanwhile: the Sender is asked for a new date instead."""
         draft = await self._draft(state)
+        if await self._later_mail_waiting(state):
+            log.info("summary_deferred_to_newer_mail", conversation_id=state["conversation_id"])
+            return await self._park(state, draft, "confirmation")
+        if self._date_passed(draft):
+            return await self._ask_new_date(state, draft)
         location = ", ".join(p for p in (draft.location_name, draft.location_address) if p)
         sent = await self._reply(
             state,
@@ -539,6 +629,20 @@ class OrderDraftSteps:
         if sent in (ReplyState.FAILED, ReplyState.REFUSED):
             raise ReplyNotSent(sent.value)
         return await self._park(state, draft, "confirmation")
+
+    async def _ask_new_date(self, state: AgentState, draft: OrderDraft) -> dict:
+        """The requested date passed before the Order Draft was confirmed: back to
+        Collecting Details, the date cleared, and the Sender asked for a new one."""
+        log.info("requested_date_passed", conversation_id=state["conversation_id"])
+        await self.d.store.update_draft(
+            draft.id,
+            state=DraftState.COLLECTING_DETAILS,
+            requested_date=None,
+            confirmation_rounds=0,
+        )
+        entries = await self.d.directory.location_entries(draft.customer_number, draft.location_id)
+        await self._ask(state, details_reply(await self._token(state), ["requested_date"], entries))
+        return await self._park(state, draft, "details", details_rounds=draft.details_rounds + 1)
 
     async def wait(self, state: AgentState) -> dict:
         """Park until the Sender answers; resumed with {"mail_id": ...}."""
@@ -572,10 +676,19 @@ class OrderDraftSteps:
             if text
             else "unclear"
         )
+        # A confirmation must also read as a plain agreement (alc.domain.answers).
+        intent = checked_intent(intent, text)
         draft = await self._draft(state)
         log.info("confirmation_answer", conversation_id=state["conversation_id"], intent=intent)
         fingerprint = summary_fingerprint(draft)
+        if intent in ("confirm", "decline") and await self._later_mail_waiting(state):
+            # Mails are read in the order received; a newer one, received before this
+            # answer was acted on, has the last word. Wait for it (no reply now).
+            log.info("answer_superseded", conversation_id=state["conversation_id"])
+            return {"route": "confirm"}
         if intent == "confirm":
+            if self._date_passed(draft):
+                return {"route": "confirm"}  # asks for a new date there
             if await self.d.store.summary_confirmable(
                 conversation_id, fingerprint, mail.received_at
             ):
@@ -611,10 +724,15 @@ class OrderDraftSteps:
         conversation_id = uuid.UUID(state["conversation_id"])
         draft = await self._draft(state)
         token = await self._token(state)
+        if self._date_passed(draft):
+            # Only after a crash between the answer and here, across midnight: the
+            # graph cannot go back from here, so a person takes over.
+            return await self._hand_over(state, draft, HandOverReason.DATE_PASSED)
         entries = await self.d.directory.location_entries(draft.customer_number, draft.location_id)
-        point = next((e for e in entries if e.service_point == draft.service_point), None)
-        if point is None:
+        live = next((e for e in entries if e.service_point == draft.service_point), None)
+        if live is None:
             return await self._hand_over(state, draft, HandOverReason.SERVICE_POINT_GONE)
+        point = confirmed_point(draft, live)
         order = {
             "conversation_id": conversation_id,
             "thread_token": token,
@@ -652,6 +770,28 @@ class OrderDraftSteps:
             return False
         await self.d.status.report(c.ZENTEK_CONNECT, "lookup", "online", "Last lookup succeeded")
         return found
+
+
+def confirmed_point(draft: OrderDraft, live: DirectoryEntry) -> DirectoryEntry:
+    """The service point as the Sender confirmed it: what the summary showed comes from
+    the confirmed Order Draft, not from today's directory entry. The directory's codes
+    for container and waste type (numbers, AVV) are kept only while the entry still
+    names the confirmed container and waste type; otherwise they are left out rather
+    than sent with a name they do not belong to."""
+    same_container = live.container == draft.container
+    same_waste = live.waste_type == draft.waste_type
+    return replace(
+        live,
+        customer_number=draft.customer_number,
+        location_id=draft.location_id,
+        location_name=draft.location_name or live.location_name,
+        service_point=draft.service_point,
+        container=draft.container,
+        container_number=live.container_number if same_container else None,
+        waste_type=draft.waste_type,
+        waste_type_number=live.waste_type_number if same_waste else None,
+        avv_code=live.avv_code if same_waste else None,
+    )
 
 
 # Words that say nothing about which company is meant (legal forms, trades).
@@ -699,6 +839,15 @@ def _logged(name: str, step: Callable, steps: OrderDraftSteps) -> Callable:
             inbound_mail_id=_uuid(state.get("mail_id")),
             agent_step_key=key,
         ):
+            draft = await steps.d.store.draft(uuid.UUID(state["conversation_id"]))
+            if draft.state in FINAL_STATES:
+                # No final Draft State is ever left: only the node that ended the draft
+                # may run again, and then only to send its last reply.
+                if not ended_by(name, draft):
+                    raise DraftEnded(draft.state.value)
+                out = await steps.finish(name, state, draft)
+                await _record_step(steps, state, name, started, "done", "end", key)
+                return out
             try:
                 out = await step(state)
             except GraphInterrupt:
