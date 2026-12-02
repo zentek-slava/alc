@@ -58,6 +58,10 @@ _Avoid_: Status, phase, step
 Determining which Customer and Location an Inbound Mail refers to.
 _Avoid_: Matching, identification, lookup
 
+**Location directory**:
+ALC's minimised, searchable copy of recent order history, used for Customer Resolution.
+_Avoid_: Cache, customer database, index
+
 **Outbound Request**:
 A request to an external system that results from an Order Draft. It is either Stubbed (recorded only) or Real (actually sent).
 _Avoid_: Call, write, notification
