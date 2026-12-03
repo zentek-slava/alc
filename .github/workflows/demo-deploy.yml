@@ -1,0 +1,39 @@
+# Baut die Demo bei jedem Push auf main und lädt sie auf den Demo-Server.
+# Voraussetzung (einmalig, durch Org-Admin): Org-Secret DEMO_UPLOAD_TOKEN.
+# Ohne Secret wird der Deploy-Schritt übersprungen, der Build läuft trotzdem.
+name: Demo deployen
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: demo-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The demo build renders the Python app (demo/build.py), so it needs uv.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - run: npm ci
+      - run: npm run build:demo
+
+      - name: Auf Demo-Server hochladen
+        run: node scripts/deploy-demo.mjs
+        env:
+          DEMO_UPLOAD_TOKEN: ${{ secrets.DEMO_UPLOAD_TOKEN }}
+          DEMO_SERVER_URL: https://workshop.zentek.dev

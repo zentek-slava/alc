@@ -1,0 +1,13 @@
+{
+  "name": "alc-demo",
+  "private": true,
+  "description": "Static demo of ALC for the workshop demo library (see README, section Demo).",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "demo": "npm run build:demo && node demo/preview.mjs",
+    "build:demo": "uv run python -m demo.build --out dist-demo --base /alc/",
+    "deploy:demo": "npm run build:demo && node scripts/deploy-demo.mjs"
+  }
+}
