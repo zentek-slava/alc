@@ -7,7 +7,8 @@ adapter's (alc.adapters.llm.LLMError).
 
 One call takes at most `max_chars` characters: the caller cuts longer text into
 overlapping chunks (alc.domain.pseudonymise.chunks), and text beyond the cap is refused,
-never cut silently, so no part of a case escapes the model pass.
+never cut silently, so no part of a case escapes the model pass. An answer with more
+than MAX_SPANS spans is not cut either: it raises TooManySpans.
 """
 
 from __future__ import annotations
@@ -20,6 +21,12 @@ from alc.adapters.llm import MAX_BODY_CHARS, load_named_prompt, render_mail
 from alc.llm_usage import Purpose
 
 MAX_SPANS = 100
+
+
+class TooManySpans(Exception):
+    """The model listed more than MAX_SPANS spans for one text: none is dropped; the
+    caller shows the text again in smaller parts, or blocks the case."""
+
 
 SpanKind = Literal["person", "company", "street", "city", "number", "contact"]
 
@@ -55,4 +62,6 @@ class OpenAISpanFinder:
             render_mail("", text),
             _Spans,
         )
-        return [(s.text, s.kind) for s in out.spans[:MAX_SPANS]]
+        if len(out.spans) > MAX_SPANS:
+            raise TooManySpans(len(out.spans))
+        return [(s.text, s.kind) for s in out.spans]

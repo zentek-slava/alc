@@ -25,9 +25,14 @@ RUN groupadd --system --gid 10001 alc \
  && useradd --system --uid 10001 --gid alc --home-dir /app --shell /usr/sbin/nologin alc
 WORKDIR /app
 COPY --from=build --chown=root:root /app/.venv /app/.venv
+# No LangSmith trace (it would hold mail text), as in the chart (alc.env in _helpers.tpl).
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    LANGSMITH_TRACING_V2=false \
+    LANGCHAIN_TRACING_V2=false \
+    LANGSMITH_TRACING=false \
+    LANGCHAIN_TRACING=false
 USER 10001:10001
 EXPOSE 8000
 # The same command as the chart's web Deployment (alc.webCommand in

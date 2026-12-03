@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from alc.adapters import may_have_left
 from alc.domain.cases import CASE_FIELDS
 from alc.logging import get_logger
 from alc.ports import StatusStore
@@ -48,7 +49,7 @@ class SalesforceGuardViolation(Exception):
 
 @dataclass(frozen=True, slots=True)
 class CaseResult:
-    state: str  # stubbed | created | refused | failed
+    state: str  # stubbed | created | refused | failed | unconfirmed (never repeated)
     case_id: str | None = None
     status_code: int | None = None
     reason: str = ""
@@ -148,9 +149,16 @@ class SalesforceCaseCreator:
         return None
 
     async def report_switch(self) -> None:
-        """Tell the Architecture page whether Cases are sent or only recorded."""
+        """Tell the Architecture page whether Cases are sent or only recorded, and, with
+        the switch on, a configuration every Case would be refused for: on every timer
+        pass, so it shows before the first Stalled draft and never expires (review O5,
+        alc.status.refusals)."""
         detail = "Switch on" if self._enabled else "Switch off"
         await self._report(SWITCH_INSTANCE, "online", detail)
+        why = self.refusal() if self._enabled else None
+        if why:
+            await self._report(c.SINGLETON, "degraded", f"Case refused ({why})", ok=False)
+            log.warning("configuration_refused", component=c.SALESFORCE, reason=why)
 
     async def _report(self, instance: str, state: str, detail: str, ok: bool = True) -> None:
         """Tell the Architecture page. Informational only: a failing status store is
@@ -207,9 +215,21 @@ class SalesforceCaseCreator:
             return CaseResult("refused", reason=why)
         try:
             token = await self._token()
-            response = await self._post(
-                CASE_PATH, headers={"Authorization": f"Bearer {token}"}, json=payload
-            )
+            try:
+                response = await self._post(
+                    CASE_PATH, headers={"Authorization": f"Bearer {token}"}, json=payload
+                )
+            except httpx.HTTPError as exc:
+                if not may_have_left(exc):
+                    raise
+                # The Case request may have reached Salesforce: the Case may exist, so it
+                # is never repeated; a person checks (review O8).
+                why = type(exc).__name__
+                await self._report(
+                    c.SINGLETON, "offline", f"Last Case unconfirmed ({why})", ok=False
+                )
+                log.warning("salesforce_case_unconfirmed", error=why)
+                return CaseResult("unconfirmed", reason=why)
             if response.status_code != 201:
                 raise _Failed(response.status_code, _error_code(response), "case")
             try:

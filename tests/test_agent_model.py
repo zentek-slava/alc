@@ -45,7 +45,6 @@ EXTRACTION = {
     "quantity": 1,
     "requested_date_text": "nächsten Dienstag",
     "requested_date": "2026-12-01",
-    "notes": "Zufahrt über Tor 2. Rufen Sie 0171 2345678 an.",
 }
 
 
@@ -56,13 +55,24 @@ async def test_extraction_settles_relative_dates_and_keeps_only_order_numbers():
     assert hints.order_numbers == ["EN26000009"]
     assert hints.requested_date == "2026-12-08"  # the deterministic resolver wins
     assert hints.action == "tauschen"
-    assert "0171" not in (hints.notes or "") and "Tor 2" in hints.notes
     (request,) = seen
     system, user = request["messages"]
     assert system["content"] == load_named_prompt("extract")
     assert "Received (Europe/Berlin): Tuesday, 2026-12-01 10:30" in user["content"]
     assert "<<<MAIL" in user["content"]
     assert request["response_format"]["type"] == "json_schema"
+
+
+async def test_extraction_asks_for_no_free_text_notes():
+    """Nothing reads a notes sentence, so the model is not asked for one (review O1); an
+    answer that still carries one is not kept."""
+    answer = {**EXTRACTION, "notes": "Zufahrt über Tor 2."}
+    m, seen = model(lambda r: httpx2.Response(200, json=completion(answer)))
+    hints = await m.extract("Mulde tauschen", "Bitte Zufahrt über Tor 2.", RECEIVED)
+    assert "notes" not in hints.to_dict()
+    schema = seen[0]["response_format"]["json_schema"]["schema"]
+    assert "notes" not in schema["properties"] and "notes" not in schema["required"]
+    assert "`notes`" not in load_named_prompt("extract")
 
 
 async def test_tie_break_can_only_choose_a_listed_candidate():

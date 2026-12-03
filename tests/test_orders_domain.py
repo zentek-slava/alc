@@ -157,6 +157,23 @@ def test_hints_merge_new_values_over_old_and_union_order_numbers():
     assert merged.order_numbers == ["EN26000001", "EN26000002"]
 
 
+def test_hints_from_an_old_checkpoint_with_notes_load_and_drop_them():
+    """Checkpoints written before `notes` was dropped still carry it (review O1): they load,
+    and the next merge writes hints without it, so the sentence leaves the checkpoint."""
+    old_shape = {
+        "company": "Beispiel Bau",
+        "order_numbers": ["EN26000001"],
+        "requested_date": "2026-12-04",
+        "notes": "Zufahrt über Tor 2",
+    }
+    hints = Hints.from_dict(old_shape)
+    assert hints.company == "Beispiel Bau" and hints.requested_date == "2026-12-04"
+    assert not hasattr(hints, "notes")
+    merged = merge_hints(hints, Hints(street="Musterweg 1"))
+    assert "notes" not in merged.to_dict()
+    assert "Tor 2" not in json.dumps(merged.to_dict())
+
+
 def test_a_single_service_point_is_proposed_for_a_vague_mail():
     choice = choose_service_point([entry()], Hints())
     assert choice is not None and choice.service_point == "900001"

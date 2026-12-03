@@ -293,7 +293,6 @@ class _ExtractionOutput(BaseModel):
     quantity: int | None
     requested_date_text: str | None
     requested_date: str | None
-    notes: str | None
 
 
 class _IntentOutput(BaseModel):
@@ -431,7 +430,6 @@ class OpenAIAgentModel:
             waste_type=_field(out.waste_type),
             quantity=quantity,
             requested_date=requested.isoformat() if requested else None,
-            notes=sanitize_reason(out.notes) if out.notes else None,
         )
 
     async def choose_candidate(

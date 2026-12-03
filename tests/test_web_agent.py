@@ -52,7 +52,7 @@ def client(a):
 
 async def confirmed(a):
     await a.h.known(entry("900001"))
-    conversation, _, _ = await a.h.request(dataclasses.replace(CLEAR, notes=NOTE))
+    conversation, _, _ = await a.h.request(dataclasses.replace(CLEAR, site_name=NOTE))
     await a.h.reply(conversation, intent="confirm")
     return conversation
 
@@ -339,7 +339,6 @@ FREE_TEXT = (
     "site_name",
     "container",
     "waste_type",
-    "notes",
     "action",
     "requested_date",
     "quantity",

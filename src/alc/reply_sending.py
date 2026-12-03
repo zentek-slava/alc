@@ -6,7 +6,10 @@ Used by the Order Draft loop (alc.agent.graph) and by the scheduler's timer pass
 - The reply is recorded as `sending` before it is handed to the mail adapter (whose
   allowlist guard applies, ADR-0004) and gets the provider's outcome afterwards.
 - A later run that finds it still `sending` (the process stopped in between) cannot know
-  whether it left, so it is never sent again: it becomes `unconfirmed`.
+  whether it left, so it is never sent again: it becomes `unconfirmed`. So does a reply
+  whose request was cut off after it may have left (the adapter answers `unconfirmed`
+  for a read or write timeout or a dropped connection; only a failed connection is
+  `failed`).
 - A reply that `failed` or was `refused` did not leave. The agent sends it again on its
   next attempt (same row, `retry_failed=True`); the timer pass does not (its reminder
   is a courtesy and the failure stays visible).

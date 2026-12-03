@@ -138,7 +138,9 @@ async def test_a_question_that_failed_once_is_sent_on_the_retry(h, known, hints,
 
 async def test_notes_are_not_kept_on_the_draft(h):
     await h.known(entry("900001"))
-    conversation, _, _ = await h.request(replace(CLEAR, notes="Bitte Tor 3, Hund im Hof"))
+    # An old checkpoint may still carry a notes sentence: it is dropped on load (O1).
+    old = Hints.from_dict({**CLEAR.to_dict(), "notes": "Bitte Tor 3, Hund im Hof"})
+    conversation, _, _ = await h.request(old)
     assert (await h.store.draft(conversation.id)).notes is None
 
 

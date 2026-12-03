@@ -17,7 +17,7 @@ A value reaches the page only when it is one of the Order Draft's resolved value
 from the Location directory (Customer, Location, service point, its container and waste
 type) or comes from a fixed vocabulary (Draft State, the action list, dates, numbers,
 counters). Anything the extraction took from mail as free text (company, address, site
-name, container, waste type, notes, an action or date that is not one, any other string
+name, container, waste type, an action or date that is not one, any other string
 hint), mail text and reply bodies are shown as "hidden" with their length at most
 (checklist A1, A7).
 """
@@ -102,7 +102,6 @@ HINTS_HIDDEN = (
     ("site_name", "Extracted site name"),
     ("container", "Extracted container"),
     ("waste_type", "Extracted waste type"),
-    ("notes", "Extracted notes"),
 )
 
 

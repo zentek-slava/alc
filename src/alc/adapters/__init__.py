@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
+import httpx
+
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -21,3 +23,19 @@ def url_problem(url: str | None) -> str | None:
     if parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS:
         return None
     return "URL must use https"
+
+
+# Transport errors raised before any byte of the request left: no connection was made.
+_NOTHING_LEFT = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.UnsupportedProtocol,
+)
+
+
+def may_have_left(exc: httpx.HTTPError) -> bool:
+    """Whether the far side may have received the request although no answer came (a
+    read or write timeout, a dropped connection, a broken response). Such a request
+    is `unconfirmed` and never sent again; only one that cannot have left is retried."""
+    return not isinstance(exc, _NOTHING_LEFT)

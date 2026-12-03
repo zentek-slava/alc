@@ -342,13 +342,14 @@ class Hints:
     waste_type: str | None = None
     quantity: int | None = None
     requested_date: str | None = None  # ISO date
-    notes: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict | None) -> Hints:
+        # Unknown keys are dropped: checkpoints written before `notes` was removed (a
+        # free-text sentence nothing read) still carry it.
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in (data or {}).items() if k in known})
 

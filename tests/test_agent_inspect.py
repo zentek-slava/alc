@@ -60,7 +60,7 @@ def all_text(run) -> str:
 async def confirmed_run():
     h = Harness()
     await h.known(entry("900001"))
-    hints = dataclasses.replace(CLEAR, notes=SECRET_NOTE)
+    hints = dataclasses.replace(CLEAR, site_name=SECRET_NOTE)
     conversation, _, _ = await h.request(hints)
     await h.reply(conversation, intent="confirm")
     draft = await h.store.draft(conversation.id)
@@ -95,7 +95,8 @@ async def test_a_confirmed_run_from_checkpoints_and_step_log():
     assert changed["Draft State"] == "Confirmed"
     assert changed["Candidates found"] == "1"
     assert "Notes" not in changed  # notes are not kept on the Order Draft (review 12)
-    assert changed["Extracted notes"] == f"hidden ({len(SECRET_NOTE)} characters)"
+    assert changed["Extracted site name"] == f"hidden ({len(SECRET_NOTE)} characters)"
+    assert "Extracted notes" not in changed  # no longer extracted (review O1)
     assert changed["Extracted street"].startswith("hidden (")
     text = all_text(run)
     # directory values (Location address) are shown; text from the mail is not

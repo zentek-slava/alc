@@ -347,6 +347,14 @@ def test_every_secret_key_a_component_reads_is_named_in_the_example():
 # --- review fixes: tracing, access log, migrate egress, secrets documented ---------
 
 APP_COMPONENTS = ["web", "poller", "worker", "scheduler", "migrate"]
+# Every name langsmith reads for its switch (langsmith.utils.tracing_is_enabled): the
+# *_TRACING_V2 names win over *_TRACING, so one forced name alone is not enough.
+TRACING_SWITCHES = [
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING_V2",
+    "LANGSMITH_TRACING",
+    "LANGCHAIN_TRACING",
+]
 
 
 @needs_helm
@@ -355,7 +363,15 @@ def test_langsmith_tracing_is_switched_off_explicitly(manifests, component):
     """No trace of a graph run (it would hold mail text) leaves for LangSmith, whatever
     a developer's environment says (checklist A5, A7)."""
     env = {e["name"]: e.get("value") for e in _container(manifests, component)["env"]}
-    assert env["LANGSMITH_TRACING"] == "false"
+    for name in TRACING_SWITCHES:
+        assert env[name] == "false", name
+
+
+def test_the_image_switches_tracing_off_too():
+    """An image run outside the chart (docker run) traces nothing either."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    for name in TRACING_SWITCHES:
+        assert re.search(rf"^\s*{name}=false\b", dockerfile, re.M), name
 
 
 @needs_helm
@@ -429,20 +445,58 @@ def test_make_skill_env_output_is_safe_to_eval(tmp_path):
     assert not (tmp_path / "PWNED").exists() and not (tmp_path / "PWNED2").exists()
 
 
-def _gitleaks(source: str, cwd: Path) -> subprocess.CompletedProcess:
-    args = ["gitleaks", "detect", "--no-banner", "--redact", "--no-git"]
+def _gitleaks(source: str, cwd: Path, *, git: bool = False) -> subprocess.CompletedProcess:
+    args = ["gitleaks", "detect", "--no-banner", "--redact"]
+    args += [] if git else ["--no-git"]
     args += ["--config", str(ROOT / ".gitleaks.toml"), "--source", source]
     return subprocess.run(args, capture_output=True, text=True, cwd=cwd)  # noqa: S603
 
 
+def _orders_copy(root: Path, extra: str = "") -> None:
+    """A copy of orders.py at its repository path under `root`, with `extra` appended."""
+    target = root / "src/alc/domain/orders.py"
+    target.parent.mkdir(parents=True)
+    target.write_text((ROOT / "src/alc/domain/orders.py").read_text() + extra)
+
+
+def _git_commit_all(repo: Path) -> None:
+    for cmd in (
+        ["git", "init", "-q", "."],
+        ["git", "add", "-A"],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x"],
+    ):
+        subprocess.run(cmd, check=True, cwd=repo, capture_output=True)  # noqa: S603
+
+
 @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks not installed")
-def test_gitleaks_allows_the_thread_token_alphabet_and_nothing_near_it(tmp_path):
-    """The allowlist in .gitleaks.toml covers the one known false positive only."""
-    clean = _gitleaks("src/alc/domain/orders.py", ROOT)
-    assert clean.returncode == 0, clean.stderr
+@pytest.mark.parametrize("git", [False, True], ids=["no-git", "git"])
+def test_gitleaks_allows_the_thread_token_alphabet_line_and_nothing_else(tmp_path, git):
+    """The allowlist in .gitleaks.toml hides one line (path AND exact content), in both modes."""
+    import random
+    import string
+
     from alc.domain.orders import _TOKEN_ALPHABET
 
+    # A synthetic key, made up here (seeded: a random hex string sometimes falls under
+    # gitleaks' entropy threshold and the test would flake) and never stored.
+    rng = random.Random(20261203)  # noqa: S311 - test data only
+    key = "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(40))
+
+    clean, dirty, other = tmp_path / "clean", tmp_path / "dirty", tmp_path / "other"
+    _orders_copy(clean)
+    # A synthetic key on another line of the same file, made up here and never stored.
+    _orders_copy(dirty, f'\napi_key = "{key}"\n')
     # The same line in another file (built here, so this file holds no such literal).
-    (tmp_path / "other.py").write_text(f'_TOKEN_ALPHABET = "{_TOKEN_ALPHABET}"\n')
-    found = _gitleaks("other.py", tmp_path)
-    assert found.returncode == 1, found.stderr
+    other.mkdir()
+    (other / "other.py").write_text(f'_TOKEN_ALPHABET = "{_TOKEN_ALPHABET}"  # noqa: S105\n')
+    for repo in (clean, dirty, other) if git else ():
+        _git_commit_all(repo)
+    source = "." if git else None
+
+    ok = _gitleaks(source or "src/alc/domain/orders.py", clean, git=git)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    leak = _gitleaks(source or "src/alc/domain/orders.py", dirty, git=git)
+    assert leak.returncode == 1, leak.stdout + leak.stderr
+    assert "leaks found: 1" in leak.stderr
+    moved = _gitleaks(source or "other.py", other, git=git)
+    assert moved.returncode == 1, moved.stdout + moved.stderr
