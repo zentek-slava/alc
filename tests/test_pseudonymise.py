@@ -517,3 +517,90 @@ def test_a_model_span_equal_to_a_registered_generic_name_is_never_dropped():
     assert ps.add_spans([("Damm", PERSON)], seen) == 1  # registered: never dropped
     out = ps.text("Die Mulde steht am Damm.")
     assert "Damm" not in out and ps.verify([out]).ok
+
+
+# --- fourth review (F1 a-d): value shapes the earlier tests did not register -----------
+
+_N4711 = r"4\W{0,3}7\W{0,3}1\W{0,3}1"
+_WIESEL = "Wiesel Bau Service Nord GmbH"
+_HALLE_ADDRESS = "Osterweg 5, 06108 Halle (Saale)"
+_FOURTH_REVIEW = [
+    # (a) a registered number with letters or separators: its digits alone, glued, other
+    # separators
+    (("number", "S-502"), "Bitte am Standort 502 den Container tauschen.", r"5\W{0,3}0\W{0,3}2"),
+    (("number", "S-502"), "Standortnummer 502 bitte tauschen", r"5\W{0,3}0\W{0,3}2"),
+    (("number", "S-502"), "Behälter xS-502 tauschen.", r"5\W{0,3}0\W{0,3}2"),
+    (("number", "S-502"), "S-502a", r"5\W{0,3}0\W{0,3}2"),
+    (("number", "S-5021"), "Standort 5021", r"5\W{0,3}0\W{0,3}2\W{0,3}1"),
+    (("number", "K-4711"), "Kunde 4711 tauschen", _N4711),
+    (("number", "K4711"), "Kunde 4711 tauschen", _N4711),
+    (("number", "47/11"), "Unsere Kundennummer 47-11, bitte tauschen.", _N4711),
+    (("number", "47/11"), "Kunde 4711", _N4711),
+    # (b) a town of several words whose head is a generic word
+    (("address", _HALLE_ADDRESS), "Baustelle in Halle, bitte tauschen.", r"\bHalle\b"),
+    (("city", "Halle (Saale)"), "in Halle", r"\bHalle\b"),
+    (("city", "Halle (Saale)"), "aus Halle", r"\bHalle\b"),
+    (("city", "Halle (Saale)"), "nach Halle liefern", r"\bHalle\b"),
+    (("city", "Halle (Saale)"), "Am Ring 12, Halle", r"\bHalle\b"),
+    (("city", "Halle (Saale)"), "Halle/Saale", r"\bHalle\b|Saale"),
+    (("city", "Hof (Saale)"), "Lieferung nach Hof, Osterweg 5", r"\bHof\b"),
+    # (c) a run of a company's significant words that is not the whole run
+    (("company", _WIESEL), "Hier ist die Bau Service Nord, bitte.", r"Bau\W*Service\W*Nord"),
+    (("company", _WIESEL), "BauServiceNord", r"Bau\W*Service\W*Nord"),
+    (("company", _WIESEL), "Gruß\nWiesel Bau Service Nord GmbH", r"Bau\W*Service|Service\W*Nord"),
+    # (d) a surname the agent reads, beside placeholders only
+    (("person", "Anna Freitag"), "Freitag, Anna", r"Freitag"),
+    (("person", "Anna Freitag"), "Freitag (Anna)", r"Freitag"),
+    (("person", "Max Holz"), "Holz, Max", r"Holz"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("register, text, real", _FOURTH_REVIEW)
+def test_fourth_review_shapes_are_replaced_or_block(register, text, real):
+    """Each reproduction of the fourth review: as the worker runs it (no model spans),
+    the stored text holds no part of the registered value, or the case blocks."""
+    for seed in (7, 11, 1234):
+        ps = Pseudonymiser(random.Random(seed))  # noqa: S311
+        getattr(ps, register[0])(register[1])
+        seen = ps.text(text)
+        ps.add_spans([], seen or "")
+        out = ps.text(text)
+        if ps.verify([out]).ok:
+            assert not re.search(real, out, re.IGNORECASE), (seed, out)
+
+
+@pytest.mark.parametrize("register, text, real", _FOURTH_REVIEW)
+def test_fourth_review_shapes_block_without_the_replacer(monkeypatch, register, text, real):
+    """The same with every replacing pass switched off: the verifier blocks on its own."""
+    ps = p()
+    getattr(ps, register[0])(register[1])
+    for name in (
+        "_replace_tokens",
+        "_replace_squeezed",
+        "_registered_numbers",
+        "_replace_context_names",
+    ):
+        monkeypatch.setattr(Pseudonymiser, name, lambda self, s: s)
+    out = ps.text(text)
+    assert not ps.verify([out]).ok, out
+
+
+def test_freitag_with_an_address_block_below_is_replaced_or_blocks():
+    for seed in (7, 11, 1234):
+        ps = Pseudonymiser(random.Random(seed))  # noqa: S311
+        ps.person("Anna Freitag")
+        ps.street("Osterweg 5")
+        ps.postcode("80999")
+        ps.city("Quellbrück")
+        text = "Freitag\nOsterweg 5\n80999 Quellbrück"
+        out = ps.text(text)
+        assert not ps.verify([out]).ok or "Freitag" not in out, out
+
+
+def test_the_common_word_beside_a_placeholder_after_an_article_stays():
+    ps = p()
+    ps.person("Anna Freitag")
+    text = "Bitte am Freitag, Anna kommt."
+    out = ps.text(text)
+    assert out.startswith("Bitte am Freitag,") and "Anna" not in out
+    assert ps.verify([out]).ok
