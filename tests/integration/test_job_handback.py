@@ -110,7 +110,9 @@ async def test_a_mail_handed_back_on_its_last_delivery_is_delivered_again(nats_u
             await q._settle_or_hand_back(
                 msgs[0], hang, stop, grace=0.05, max_deliver=2, republish=queue.republish
             )
-        assert (await queue.depth()).total == 1
+        last = await sub.fetch(1, timeout=5)  # still there after four hand-backs
+        assert last[0].data == str(mail_id).encode()
+        await last[0].ack()
     finally:
         await sub.unsubscribe()
         await _purge(js, q.SUBJECT)
