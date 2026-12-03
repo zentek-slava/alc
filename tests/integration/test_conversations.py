@@ -237,6 +237,42 @@ async def test_retention_purges_inactive_conversations_with_their_checkpoints(se
     assert left == 0
 
 
+async def test_retention_purges_checkpoint_threads_without_a_conversation(sessions):
+    """A checkpoint thread whose Conversation is gone (written after its purge, or left
+    by an interrupted delete) is deleted by the next purge; a live thread stays."""
+    _, _, live = await started(sessions)
+    orphan = str(uuid.uuid4())
+    async with sessions.begin() as s:
+        for thread in (str(live.id), orphan):
+            await s.execute(
+                text(
+                    "INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id, "
+                    "checkpoint, metadata) VALUES (:t, '', 'c1', '{}', '{}')"
+                ),
+                {"t": thread},
+            )
+            await s.execute(
+                text(
+                    "INSERT INTO checkpoint_writes (thread_id, checkpoint_ns, checkpoint_id, "
+                    "task_id, idx, channel, type, blob) "
+                    "VALUES (:t, '', 'c1', 'w', 0, 'ch', 'json', '')"
+                ),
+                {"t": thread},
+            )
+            await s.execute(
+                text(
+                    "INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, "
+                    "type, blob) VALUES (:t, '', 'ch', '1', 'json', '')"
+                ),
+                {"t": thread},
+            )
+    await SqlMaintenance(sessions).purge_inbound_mail(90)
+    async with sessions() as s:
+        for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
+            threads = list(await s.scalars(text(f"SELECT thread_id FROM {table}")))  # noqa: S608
+            assert threads == [str(live.id)], table
+
+
 async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
     store, mail_id, conversation = await started(sessions, subject="Auftrag")
     mails = SqlMailStore(sessions)

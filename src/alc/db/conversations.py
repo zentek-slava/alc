@@ -1409,8 +1409,9 @@ async def purge_conversations(s, retention_days: int, max_age_days: int | None =
     """Delete Conversations without activity for `retention_days`, and any Conversation
     started more than `max_age_days` ago however active it still is (a cap, so a thread
     kept alive by mail cannot keep its data forever). Their mails, Order Draft, Agent
-    Replies and Outbound Requests go with them, and their LangGraph checkpoint threads.
-    Returns the purged ids. Runs inside the caller's transaction."""
+    Replies and Outbound Requests go with them, and their LangGraph checkpoint threads
+    (as does every checkpoint thread without a Conversation). Returns the purged ids.
+    Runs inside the caller's transaction."""
     expired = ConversationRow.last_activity_at < func.now() - timedelta(days=retention_days)
     if max_age_days is not None:
         expired = or_(
@@ -1418,12 +1419,17 @@ async def purge_conversations(s, retention_days: int, max_age_days: int | None =
         )
     result = await s.execute(delete(ConversationRow).where(expired).returning(ConversationRow.id))
     ids = [str(i) for i in result.scalars()]
-    if ids:
-        for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
-            await s.execute(
-                text(f"DELETE FROM {table} WHERE thread_id = ANY(:ids)"),  # noqa: S608 - fixed names
-                {"ids": ids},
-            )
+    for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+        # The purged threads, and any thread whose Conversation is gone already (a
+        # checkpoint written after its Conversation was purged): orphans hold mail-
+        # derived state no other purge reaches.
+        await s.execute(
+            text(
+                f"DELETE FROM {table} t WHERE t.thread_id = ANY(:ids) "  # noqa: S608 - fixed names
+                "OR NOT EXISTS (SELECT 1 FROM conversation c WHERE c.id::text = t.thread_id)"
+            ),
+            {"ids": ids},
+        )
     return ids
 
 
