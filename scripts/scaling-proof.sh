@@ -8,7 +8,10 @@
 #
 # It changes nothing in the cluster by itself, except sending the burst (through
 # `python -m alc.devtools` in the scheduler pod; developer tools must be on). With
-# --apply-demo-values it first runs `make demo-scaling` (floor 0, quick scale-down).
+# --apply-demo-values it first runs `make demo-scaling` (floor 0, quick scale-down) and,
+# at the end (also after a failure or Ctrl-C), `make default-scaling` to put the previous
+# values back, unless the demo values were already in place; if that fails it says so
+# loudly and exits non-zero.
 # Every --interval seconds it samples the alc-worker Deployment, the HPA that KEDA made
 # for the ScaledObject, and the JetStream consumer, until the queue is empty and the
 # replicas are back at the floor, or --timeout. It prints a timeline and writes a
@@ -30,7 +33,7 @@ APPLY_DEMO=0
 TICK="${SCALING_PROOF_TICK:-}"
 
 usage() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -83,12 +86,37 @@ dev_tools="$(k get deploy alc-scheduler -o jsonpath='{.spec.template.spec.contai
 [[ "$dev_tools" == "true" ]] \
   || fail "Developer tools are off in the cluster (config.devToolsEnabled); the burst needs them."
 
+floor_now() { k get scaledobject alc-worker -o jsonpath='{.spec.minReplicaCount}'; }
+
+# The demo values are put back to the defaults at the end, however the script ends,
+# when applying them changed the floor (they were not in place before).
+RESTORE=0
+restore_values() {
+  local status=$?
+  (( RESTORE )) || return "$status"
+  RESTORE=0
+  echo "Restoring the previous values (make default-scaling) ..."
+  if ! make -C "$ROOT" default-scaling; then
+    {
+      echo
+      echo "!!! The demo values (floor 0, quick scale-down) are STILL APPLIED."
+      echo "!!! Run 'make default-scaling' to put the default Worker floor back."
+    } >&2
+    (( status == 0 )) && status=3
+  fi
+  return "$status"
+}
+trap 'restore_values; exit $?' EXIT
+trap 'exit 130' INT TERM
+
 if (( APPLY_DEMO )); then
+  FLOOR_BEFORE="$(floor_now)"
   echo "Applying the demo values (make demo-scaling) ..."
   make -C "$ROOT" demo-scaling
+  [[ "$(floor_now)" != "$FLOOR_BEFORE" ]] && RESTORE=1
 fi
 
-FLOOR="$(k get scaledobject alc-worker -o jsonpath='{.spec.minReplicaCount}')"
+FLOOR="$(floor_now)"
 CEILING="$(k get scaledobject alc-worker -o jsonpath='{.spec.maxReplicaCount}')"
 FLOOR="${FLOOR:-0}"
 [[ "$FLOOR" =~ ^[0-9]+$ ]] || fail "Could not read the ScaledObject's minReplicaCount."

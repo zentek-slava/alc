@@ -257,7 +257,11 @@ class FakeClassifier:
         result: Classification | None = None,
         error: Exception | None = None,
         configured: bool = True,
+        not_configured_reason: str | None = None,
     ):
+        self.not_configured_reason = (
+            None if configured else not_configured_reason or "not configured"
+        )
         self.result = result or Classification(
             Category.NEW_ORDER_REQUEST, 0.92, "The Sender asks for a container pickup."
         )
@@ -785,6 +789,10 @@ class FakeZentekConnect:
         self.fail = fail
         self.lookups: list[str] = []
         self.configured = True
+        self.not_configured_reason: str | None = None
+
+    def refuse(self, reason: str) -> None:
+        self.configured, self.not_configured_reason = False, reason
 
     async def has_order(self, order_number):
         self.lookups.append(order_number)

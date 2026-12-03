@@ -26,8 +26,8 @@ All tables are in PostgreSQL and change only through Alembic migrations (`src/al
 
 | Table | Holds | Personal data | Deleted |
 |---|---|---|---|
-| `inbound_mail` | Each Inbound Mail: subject, body text, Sender name and address, received time, Category with confidence and reason, classify and agent attempt counters and claims, its Conversation, flags `simulated` and `load_test` | **Yes**: mail content, Sender name and address | 90 days after receipt (`RETENTION_DAYS`), or with its Conversation |
-| `conversation` | Thread token, created and last activity time | No | 90 days after its last activity, with everything below |
+| `inbound_mail` | Each Inbound Mail: subject, body text, Sender name and address, received time, Category with confidence and reason, classify and agent attempt counters and claims, its Conversation, flags `simulated` and `load_test` | **Yes**: mail content, Sender name and address | 90 days after receipt (`RETENTION_DAYS`) when outside a Conversation, otherwise with its Conversation |
+| `conversation` | Thread token, created and last activity time | No | 90 days after its last activity (`RETENTION_DAYS`), and at the latest 180 days after it started (`CONVERSATION_MAX_AGE_DAYS`), with everything below |
 | `order_draft` | One per Conversation: Draft State, Customer and Location (name, address, ids), service point, action, container, waste type, quantity, date, round counters, Hand-over reason. A database trigger refuses any change of a final Draft State | Business data (`notes` is no longer written) | With its Conversation |
 | `agent_reply` | Each Agent Reply: kind, intended and actual recipient, subject, body, delivery state, provider message id | **Yes**: recipient addresses, reply text | With its Conversation |
 | `outbound_request` | Each Stubbed request: target, mode, payload (Customer number, Location and service point ids, order positions) | Business data | With its Conversation |
@@ -64,7 +64,7 @@ A Sender's data stays findable and deletable because every table that holds it r
 - **The sweep:** every 2 minutes the Scheduler republishes Unclassified mails nobody holds a claim on, agent work not handled yet, and New Order Requests without a Conversation. So a lost message (publish failure, `max_deliver` reached, a killed Worker) is retried within the attempt limits. Burst mail never starts a Conversation, so the sweep leaves it out of that last group.
 - **Idempotency:** at most one Agent Reply of each kind per Inbound Mail (unique index) and one Outbound Request per Order Draft and target. A reply is recorded as `sending` before it is sent; after a crash between the two it becomes `unconfirmed` and is never sent again. LangGraph checkpoints let a run that stopped between steps finish from where it was.
 - **Shutdown:** on SIGTERM a Worker reports "Stopping", lets the message in hand finish for up to 25 s, otherwise cancels it, gives a classification claim back at once and naks the message for redelivery within a second. A cancelled agent run keeps its claim until it expires (5 min) and is then picked up by the sweep from its last checkpoint. The pod has 60 s (`worker.terminationGracePeriodSeconds`) for this. A Worker killed outright is covered by `ack_wait` and the sweep.
-- **Unavailable systems** are reported on the Architecture page (an offline or degraded tile with a short reason) and logged as events; a service whose credentials are missing reports "not configured" and keeps running.
+- **Unavailable systems** are reported on the Architecture page (an offline or degraded tile with a short reason) and logged as events; a service whose credentials are missing reports "not configured" and keeps running. A configuration ALC refuses to use (an `OPENAI_BASE_URL` or Zentek Connect URL without https, a SendGrid allowlist or sender address that refuses every reply) shows the tile degraded with the reason; the Worker reports it again every hour and the Scheduler on every timer pass, so it does not expire with the day-old status rows (`alc.status.refusals`).
 
 ## Scaling model
 
@@ -77,13 +77,26 @@ A Sender's data stays findable and deletable because every table that holds it r
 
 ## Security model
 
-- **Secrets per component.** `secrets/local.env` (git-ignored) is the only source of external credentials. Terraform turns it, plus generated values (session secret, admin and database passwords), into one Kubernetes Secret, and each Deployment receives only the keys it needs, by name: the web only the session secret, the Poller only the mailbox credentials, the Worker the model, SendGrid, order-history and Zentek Connect credentials, the Scheduler only order-history credentials, the migration only the admin account. The database password is substituted into `DATABASE_URL` in the pod spec and never appears in a manifest.
-- **Network policy.** Default deny for ingress and egress in namespace `alc`. Allowed: DNS; ALC services to PostgreSQL and NATS; Poller, Worker and Scheduler out on TCP 443 to addresses outside the cluster; traefik to the web; the web to the Kubernetes API; the `keda` namespace to NATS monitoring. The web and the migration get no external egress.
+- **Secrets per component.** `secrets/local.env` (git-ignored) is the only source of external credentials. Terraform turns it, plus generated values (session secret, admin and database passwords), into one Kubernetes Secret, and each Deployment receives only the keys it needs, by name: the web only the session secret, the Poller only the mailbox credentials, the Worker the model, SendGrid, order-history and Zentek Connect credentials, the Scheduler the order-history credentials (Location directory refresh), the SendGrid credentials (Reminders) and the Salesforce credentials (Cases for Stalled drafts), the migration only the admin account (full list below). The database password is substituted into `DATABASE_URL` in the pod spec and never appears in a manifest.
+- **Network policy.** Default deny for ingress and egress in namespace `alc`. Allowed: DNS; ALC services to PostgreSQL, and all but the migration to NATS; Poller, Worker and Scheduler out on TCP 443 to addresses outside the cluster; traefik to the web; the web to the Kubernetes API; the `keda` namespace to NATS monitoring. The web and the migration get no external egress.
 - **RBAC.** The web's service account may only `get` the four named ALC Deployments. Every other pod runs without a service-account token.
 - **Pods** run as a non-root UID with a read-only root filesystem, no capabilities, no privilege escalation and seccomp `RuntimeDefault`.
 - **UI.** Every page except the health probes requires a signed-in session: argon2 password hashes, a signed session cookie (HttpOnly, SameSite=Lax) with an absolute 8-hour lifetime, CSRF tokens on every form, a login throttle, and audit rows for sign-ins and every developer-tool action. A strict Content-Security-Policy allows only the app's own scripts, styles and fonts (no inline scripts or styles), plus `frame-ancestors 'none'`, `nosniff` and `no-store`.
 - **Mail content is untrusted:** rendered escaped, never interpolated into SQL, and never able to change recipients, skip the confirmation or choose the agent's next step. Logs carry identifiers only.
 - **Outbound guards:** the SendGrid adapter redirects every reply to the first allowlisted address and refuses when the allowlist or sender address is missing; order-creating requests are Stubbed ([ADR-0004](adr/0004-remote-systems-read-only-with-two-write-exceptions.md)).
+- **No tracing or access log leaves a pod:** `LANGSMITH_TRACING=false` is set for every ALC container, and the web runs uvicorn with `--no-access-log` (request lines carry query strings such as search terms).
+
+### Secret keys per component
+
+The keys of `alc-secrets` each container receives (`secretKeys` in `infra/helm/alc/values.yaml`; `tests/test_infra.py` checks this table against the rendered chart). Optional keys may be empty; the service then reports itself "not configured".
+
+| Component | Secret keys |
+|---|---|
+| **Web** | `POSTGRES_PASSWORD`, `SESSION_SECRET`, `SKILL_API_TOKEN` (optional) |
+| **Poller** | `POSTGRES_PASSWORD`; optional: `GRAPH_MAILBOX`, `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `MAIL_FROM` (loop prevention) |
+| **Worker** | `POSTGRES_PASSWORD`; optional: `OPENAI_API_KEY`, `OPENAI_ORG`, `OPENAI_PROJECT`, `OPENAI_MODEL`, `OPENAI_BASE_URL`, `SENDGRID_API_KEY`, `MAIL_FROM`, `MAIL_ALLOWLIST`, `GRAPH_MAILBOX` (Reply-To), `SNOWFLAKE_API_URL`, `SNOWFLAKE_API_KEY`, `ZENTEK_CONNECT_API_URL`, `ZENTEK_CONNECT_API_USERNAME`, `ZENTEK_CONNECT_API_PASSWORD` |
+| **Scheduler** | `POSTGRES_PASSWORD`; optional: `SNOWFLAKE_API_URL`, `SNOWFLAKE_API_KEY`, `SENDGRID_API_KEY`, `MAIL_FROM`, `MAIL_ALLOWLIST`, `GRAPH_MAILBOX` (Reply-To), `SALESFORCE_CASE_ENABLED`, `SALESFORCE_URL`, `SALESFORCE_CLIENT_ID`, `SALESFORCE_CLIENT_SECRET` |
+| **Migrate** | `POSTGRES_PASSWORD`, `ADMIN_USERNAME`, `ADMIN_PASSWORD` |
 
 ## Deliberately not built yet
 
@@ -100,7 +113,7 @@ Also not built: Real order-creating requests to MyNature and Zentek Connect, and
 
 ## Language-model cost and the daily budget
 
-- Every model call (classification, extraction, the resolution tie-break, reading the Sender's answer, embeddings, Benchmark replays, pseudonymisation) is recorded in `llm_usage` from the provider's token counts, with an estimated cost from `alc.llm_prices`. No prompt or response text is stored.
+- Every model call made in the cluster (classification, extraction, the resolution tie-break, reading the Sender's answer, embeddings, Benchmark replays, pseudonymisation) is recorded in `llm_usage` from the provider's token counts, with an estimated cost from `alc.llm_prices`. No prompt or response text is stored. A Benchmark run replayed on a developer machine (`python -m alc.benchmark run`) uses that developer's own key: it is neither checked against the daily budget nor recorded.
 - Every chat call carries an output cap (`max_completion_tokens` per purpose, `LLM_MAX_COMPLETION_TOKENS_JSON` overrides it; a Benchmark replay is capped like the step it replays); embeddings have no output and a capped input.
 - Before each call a guard compares today's spend (Europe/Berlin day) with the **daily budget** (default 5 USD) and the **daily token cap** (default 2 million tokens, which also bounds models without a price). Both are changed on the Agent page and audited. At or above either, the call is refused: a mail is left for later without counting an attempt (the sweep retries it after 5 min), a Feedback Case waits pending without using an attempt, and a Benchmark run stops as "Stopped: daily budget" with the results so far. Work resumes by itself the next day or once the limit is raised. The guard is race-tolerant: at most one call per Worker in flight can overshoot.
 - The Agent page shows today's spend against the budget, the last 14 days, cost by purpose (Benchmark runs and Feedback Case pseudonymisation under their own purposes) and the cost of each Conversation and step. The OpenAI tile on the Architecture page shows today's spend against the budget, warns from 80 % and turns degraded with "Daily budget reached".

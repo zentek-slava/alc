@@ -158,3 +158,59 @@ def test_prompt_is_loaded_from_package():
     prompt = load_prompt()
     assert "Reklamation" in prompt
     assert "untrusted" in prompt
+
+
+# --- OPENAI_BASE_URL must be https (checklist B6) -------------------------------------
+
+
+def _settings(base_url: str):
+    from alc.config import Settings
+
+    return Settings(openai_api_key="sk-test-not-real", openai_base_url=base_url, _env_file=None)
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://llm.example.test/v1", "http://llm.example.test:443/v1", "ftp://llm.example.test"],
+)
+async def test_a_plain_http_base_url_leaves_every_openai_client_unconfigured(base_url):
+    from alc.adapters.embeddings import OpenAIEmbedder
+    from alc.adapters.llm import LLMUnavailable, OpenAIAgentModel
+
+    settings = _settings(base_url)
+    clients = [
+        OpenAIClassifier.from_settings(settings),
+        OpenAIEmbedder.from_settings(settings),
+        OpenAIAgentModel.from_settings(settings),
+    ]
+    for client in clients:
+        assert client.configured is False
+        assert client.not_configured_reason == "URL must use https"
+    with pytest.raises(LLMUnavailable, match="URL must use https"):
+        await clients[0].classify("Betreff", "Text")
+    with pytest.raises(LLMUnavailable, match="URL must use https"):
+        await clients[1].embed(["Text"])
+
+
+@pytest.mark.parametrize(
+    "base_url", ["", "https://llm.example.test/v1", "http://localhost:8080/v1"]
+)
+def test_https_local_or_default_base_url_is_configured(base_url):
+    from alc.adapters.embeddings import OpenAIEmbedder
+    from alc.adapters.llm import OpenAIAgentModel
+
+    settings = _settings(base_url)
+    for client in (
+        OpenAIClassifier.from_settings(settings),
+        OpenAIEmbedder.from_settings(settings),
+        OpenAIAgentModel.from_settings(settings),
+    ):
+        assert client.configured is True
+        assert client.not_configured_reason is None
+
+
+def test_no_key_is_plain_not_configured():
+    from alc.config import Settings
+
+    classifier = OpenAIClassifier.from_settings(Settings(_env_file=None))
+    assert classifier.not_configured_reason == "not configured"

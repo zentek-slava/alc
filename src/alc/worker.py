@@ -47,6 +47,7 @@ from alc.logging import get_logger
 from alc.ports import Classifier, MailStore, StatusStore
 from alc.queue import Ack, Nak, Outcome
 from alc.status import components as c
+from alc.status.refusals import report_refusal
 
 log = get_logger(__name__)
 
@@ -170,8 +171,14 @@ class Worker:
 
     async def _classify(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
         if not self._classifier.configured:
-            await self._status.report(c.OPENAI, c.SINGLETON, "offline", "not configured", ok=False)
-            log.info("left_unclassified", inbound_mail_id=str(mail_id), reason="not configured")
+            reason = getattr(self._classifier, "not_configured_reason", None) or "not configured"
+            if reason == "not configured":
+                await self._status.report(
+                    c.OPENAI, c.SINGLETON, "offline", "not configured", ok=False
+                )
+            else:  # configured, but refused (OPENAI_BASE_URL without https)
+                await report_refusal(self._status, c.OPENAI, c.SINGLETON, reason)
+            log.info("left_unclassified", inbound_mail_id=str(mail_id), reason=reason)
             return Ack()
         mail = await self._store.claim(mail_id, self._max_attempts, self._claim_ttl)
         if mail is None:
@@ -276,7 +283,7 @@ class Worker:
 async def _run() -> None:
     from alc import liveness
     from alc.adapters.embeddings import OpenAIEmbedder
-    from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier
+    from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier, openai_problem
     from alc.adapters.order_history import HttpOrderHistory
     from alc.adapters.sendgrid import SendGridMailSender
     from alc.adapters.zentek_connect import ZentekConnectReader
@@ -304,6 +311,7 @@ async def _run() -> None:
         run_heartbeat,
         stop_event,
     )
+    from alc.status.refusals import report_configuration, run_configuration_reports
 
     settings = get_settings()
     stop = stop_event()
@@ -359,16 +367,22 @@ async def _run() -> None:
     )
     embedding = asyncio.create_task(knowledge.run_embedding(stop))
     jobs = None
+    configuration = None
     try:
         if not await queue.connect_with_retry(stop, on_waiting=lambda _: liveness.touch(alive)):
             return
-        try:
-            await sender.report_readiness()
-            if zentek.not_configured_reason and zentek.not_configured_reason != "not configured":
-                why = f"Not configured ({zentek.not_configured_reason})"
-                await status.report(c.ZENTEK_CONNECT, "lookup", "degraded", why, ok=False)
-        except Exception as exc:  # the status row is informational only
-            log.warning("readiness_report_failed", error=type(exc).__name__)
+        # Configuration refusals (OPENAI_BASE_URL or Zentek Connect URL without https, a
+        # SendGrid allowlist that refuses every reply), now and every hour, so they do
+        # not expire from the Architecture page (alc.status.refusals).
+        openai_reason = openai_problem(settings)
+        configuration = asyncio.create_task(
+            run_configuration_reports(
+                stop,
+                lambda: report_configuration(
+                    status, openai_reason=openai_reason, sender=sender, zentek=zentek
+                ),
+            )
+        )
         # Feedback Case pseudonymisation and Benchmark runs (alc.jobs), beside the mail loop.
         from alc.candidates import RecordingAgent, RecordingDirectory
         from alc.db.feedback import SqlFeedbackStore
@@ -426,6 +440,8 @@ async def _run() -> None:
         await heartbeat
         await embedding
         await announcer
+        if configuration is not None:
+            await configuration
         if jobs is not None:
             jobs.cancel()  # a Benchmark run in progress is taken over by another worker
             with contextlib.suppress(BaseException):

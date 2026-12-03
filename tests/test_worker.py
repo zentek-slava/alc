@@ -78,6 +78,22 @@ async def test_no_api_key_leaves_mail_unclassified_acks_and_spends_no_attempt():
     assert openai["detail"] == "not configured"
 
 
+async def test_a_refused_base_url_is_reported_degraded_with_its_reason():
+    """F5: OPENAI_BASE_URL without https is a configuration refusal, shown as such."""
+    store, status = FakeMailStore(), FakeStatusStore()
+    mail_id = await stored_mail(store)
+    classifier = FakeClassifier(configured=False, not_configured_reason="URL must use https")
+
+    outcome = await make_worker(store, classifier, status).handle(mail_id, delivery=1)
+
+    assert outcome == Ack()
+    assert classifier.calls == []
+    assert store.rows[mail_id].classify_attempts == 0
+    openai = status.last("openai")
+    assert openai["state"] == "degraded"
+    assert openai["detail"] == "Not configured (URL must use https)"
+
+
 async def test_provider_error_naks_with_growing_backoff_and_reports_offline():
     store, status = FakeMailStore(), FakeStatusStore()
     mail_id = await stored_mail(store)

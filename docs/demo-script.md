@@ -88,7 +88,7 @@ On Feedback choose **Run Benchmark…**; the confirmation states the number of m
 Say, pointing at the README sections:
 
 - Remote systems are read-only except two Real writes: Agent Replies to an allowlist, and a Salesforce Case in the test org behind a switch that is off.
-- Mail content is personal data: deleted after 90 days, never in logs, never in this public repository.
+- Mail content is personal data: deleted 90 days after the Conversation's last activity (at most 180 days after it started), never in logs, never in this public repository.
 - Every change passes the DSGVO/NIS2 compliance review before it reaches `main`.
 - A Sender who does not answer gets one Reminder after 3 days; after 7 days the draft is Stalled and a Salesforce Case asks a person to follow up (Stubbed while its switch is off). With developer tools on, "Skip time" on a waiting Conversation shows this without waiting.
 - Not built yet: Sender identity verification, single sign-on, a data processing agreement for the language model (see `docs/architecture.md`, "Deliberately not built yet").

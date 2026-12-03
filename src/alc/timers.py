@@ -130,6 +130,14 @@ class Timers:
             await self._cases.report_switch()
         except Exception as exc:  # the status row is informational only
             log.warning("salesforce_switch_report_failed", error=type(exc).__name__)
+        # A SendGrid configuration refusal, again on every pass so it does not expire from
+        # the Architecture page (alc.status.refusals).
+        readiness = getattr(self._sender, "report_readiness", None)
+        if readiness is not None:
+            try:
+                await readiness()
+            except Exception as exc:  # the status row is informational only
+                log.warning("readiness_report_failed", error=type(exc).__name__)
         now = self._clock()
         candidates = await self._store.timer_candidates(
             now - self._policy.reminder_after, now, BATCH
