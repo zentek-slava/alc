@@ -264,3 +264,18 @@ test('the status vocabulary: four health states and the presentation-only Stubbe
   C.STATUSES.forEach((s) => { assert.ok(C.STATUS_SHAPES[s]); assert.ok(C.STATUS_WORDS[s]); });
   assert.equal(new Set(Object.values(C.STATUS_SHAPES)).size, 5);   // one shape each, never colour alone
 });
+
+test('following frames the step alone when where it came from does not fit beside it', () => {
+  const far = { x0: 0, y0: 0, x1: 900, y1: 700 };
+  const focus = { x0: 700, y0: 560, x1: 900, y1: 700 };
+  const fit = C.fitView({ bbox: { x0: -2000, y0: -2000, x1: 2000, y1: 2000 }, near: far, focus, width: 360, height: 300 });
+  assert.equal(fit.following, true);
+  const [x, y, w, h] = fit.view;
+  // the focused object is inside the view, centred
+  assert.ok(x <= focus.x0 && x + w >= focus.x1, 'focus is inside horizontally');
+  assert.ok(Math.abs(x + w / 2 - 800) < 1);
+  assert.ok(y + h / 2 > 560 && y + h / 2 < 700);
+  // when both fit, both are framed
+  const both = C.fitView({ bbox: { x0: -2000, y0: -2000, x1: 2000, y1: 2000 }, near: far, focus, width: 1200, height: 900 });
+  assert.ok(Math.abs(both.view[0] + both.view[2] / 2 - 450) < 1);
+});

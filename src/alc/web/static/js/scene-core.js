@@ -165,7 +165,7 @@
      `bottom` px free for what lies over the stage (metric tiles, legend), never zooming in
      past `maxZoom`. When the whole scene would be drawn below `followBelow` (too small to
      read) and `near` is given, the camera frames `near` instead (the current step) at no
-     less than `minScale`. followMode: null decides by size; true/false: the person chose. */
+     less than `minScale`; when `near` does not fit at that scale it frames `focus` alone. followMode: null decides by size; true/false: the person chose. */
   function fitView(o) {
     var pad = Math.min(o.pad == null ? 44 : o.pad, o.width * 0.05);
     var top = o.top || 0, bottom = o.bottom || 0;
@@ -178,6 +178,8 @@
       following = true;
       b = o.near;
       s = Math.max(o.minScale || 0.72, Math.min(availW / (b.x1 - b.x0), availH / (b.y1 - b.y0), 1));
+      // what the step came from does not fit beside it: frame the step itself
+      if (o.focus && ((b.x1 - b.x0) * s > availW || (b.y1 - b.y0) * s > availH)) b = o.focus;
     }
     s = Math.max(s, 0.2);
     var vw = o.width / s, vh = o.height / s;
