@@ -177,8 +177,10 @@ def _sender_query(conversation_id: uuid.UUID):
 
 
 class SqlConversationStore:
-    def __init__(self, sessions: async_sessionmaker) -> None:
+    def __init__(self, sessions: async_sessionmaker, classify_max_attempts: int = 5) -> None:
         self._sessions = sessions
+        # CLASSIFY_MAX_ATTEMPTS: a token mail with no attempt left is no longer pending.
+        self._classify_max_attempts = classify_max_attempts
 
     # --- the worker's side ---------------------------------------------------------
 
@@ -1163,12 +1165,14 @@ class SqlConversationStore:
                 .limit(1)
             )
 
-    @staticmethod
-    def _pending_mail(conversation_id):
+    def _pending_mail(self, conversation_id):
         """A Sender mail the worker has not got to yet: attached but not handled (queued,
         being retried, paused by the daily budget), or not attached yet but carrying the
-        Conversation's thread token (not categorised, not linked as "follows"). Burst
-        mail (`load_test`) never counts: it is never attached to a Conversation."""
+        Conversation's thread token (not categorised, not linked as "follows") with a
+        classify attempt left. One whose attempts are used up is never taken again by
+        the worker or the sweep, so it would hold the reminder, the stall and the Case
+        forever (S9); a person sees it as Unclassified. Burst mail (`load_test`) never
+        counts: it is never attached to a Conversation."""
         token = (
             select(ConversationRow.thread_token)
             .where(ConversationRow.id == conversation_id)
@@ -1185,6 +1189,7 @@ class SqlConversationStore:
                     InboundMailRow.category.is_(None),
                     InboundMailRow.follows_conversation_id.is_(None),
                     InboundMailRow.load_test.is_(False),
+                    InboundMailRow.classify_attempts < self._classify_max_attempts,
                     InboundMailRow.subject.ilike(func.concat("%[", token, "]%")),
                 ),
             )

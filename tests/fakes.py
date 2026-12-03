@@ -1393,7 +1393,8 @@ def _fake_timer_store():
             if m.conversation_id == conversation_id and m.agent_handled_at is None:
                 return True
             unattached = m.conversation_id is None and m.category is None
-            if unattached and m.follows_conversation_id is None:
+            attempts_left = m.classify_attempts < 5  # CLASSIFY_MAX_ATTEMPTS
+            if unattached and m.follows_conversation_id is None and attempts_left:
                 if parse_thread_token(m.subject) == token:
                     return True
         return False

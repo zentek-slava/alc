@@ -259,7 +259,9 @@ async def _run() -> None:
     alive = settings.liveness_file
     liveness.touch(alive)
     heartbeat = asyncio.create_task(run_heartbeat(status, c.SCHEDULER, instance_name(), stop))
-    conversations = SqlConversationStore(sessions)
+    conversations = SqlConversationStore(
+        sessions, classify_max_attempts=settings.classify_max_attempts
+    )
     scheduler = Scheduler(
         store=SqlMailStore(sessions),
         maintenance=SqlMaintenance(sessions),

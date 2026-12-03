@@ -437,3 +437,34 @@ async def test_reminded_drafts_do_not_starve_later_ones_or_stalled_cases(session
     assert len(sender.sent) == BATCH + 2  # one each, never a second
     due = await store.timer_candidates(now - timedelta(days=3), now - timedelta(days=7))
     assert due == []  # all reminded, none due to stall
+
+
+async def test_a_token_mail_whose_classification_gave_up_no_longer_holds_the_timers(sessions):
+    """A mail with the thread token that will never be categorised (its classify attempts
+    are used up, so neither the worker nor the sweep takes it again) does not block the
+    reminder, the stall and the Case forever (S9). With attempts left it still holds."""
+    store, _, conversation = await waiting(sessions, since=datetime.now(UTC) - timedelta(days=30))
+    async with sessions.begin() as s:
+        s.add(
+            InboundMailRow(
+                graph_id="g-stuck",
+                internet_message_id="<stuck@other.example>",
+                sender_address="someone@other.example",
+                subject=f"WG: [{conversation.thread_token}] Frage",
+                received_at=func.now() - timedelta(days=20),
+                classify_attempts=4,
+            )
+        )
+    assert await store.sender_mail_pending(conversation.id)  # one attempt left
+    async with sessions.begin() as s:
+        await s.execute(
+            update(InboundMailRow)
+            .where(InboundMailRow.graph_id == "g-stuck")
+            .values(classify_attempts=5)
+        )
+    assert not await store.sender_mail_pending(conversation.id)
+    more = SqlConversationStore(sessions, classify_max_attempts=6)  # the configured maximum
+    assert await more.sender_mail_pending(conversation.id)
+    report = await timers(store, cases=FakeCaseCreator(enabled=True)).run_once()
+    assert report.stalled == 1 and report.cases == {"created": 1}
+    assert (await store.draft(conversation.id)).state == DraftState.STALLED
