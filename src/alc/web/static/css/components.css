@@ -670,7 +670,7 @@ tr:hover .row-link { text-decoration: underline; }
   background: radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, var(--paper-stage) 100%);
 }
 .scene { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
-.stage__legend { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin: 0; padding: 0 var(--s-4) var(--s-3); font-size: var(--text-xs); color: var(--ink-2); position: absolute; inset: auto 0 0 0; z-index: 2; pointer-events: none; list-style: none; }
+.stage__legend { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin: 0; padding: var(--s-2) var(--s-4) var(--s-3); background: var(--paper-stage); border-radius: 0 0 var(--radius-lg) var(--radius-lg); font-size: var(--text-xs); color: var(--ink-2); position: absolute; inset: auto 0 0 0; z-index: 2; pointer-events: none; list-style: none; }
 .legend__item { display: inline-flex; align-items: center; gap: 0.4rem; }
 .legend__swatch { width: 0.9rem; height: 0.7rem; flex: none; }
 .legend__swatch rect, .legend__swatch circle { stroke: var(--ink); stroke-width: 1.2; }
@@ -775,6 +775,8 @@ tr:hover .row-link { text-decoration: underline; }
 .rail__item--amber.is-done .rail__num, .rail__item--amber.is-current .rail__num { background: var(--amber-200); }
 .rail__item--red.is-done .rail__num, .rail__item--red.is-current .rail__num { background: var(--red-200); }
 .rail--dense .rail__label { font-size: var(--text-2xs); max-width: 3.6rem; overflow-wrap: anywhere; }
+/* the current label is bold and wider: it may reach over its neighbours rather than break inside a word */
+.rail--dense .rail__item.is-current .rail__label { overflow-wrap: normal; max-width: none; width: max-content; }
 .rail--dense .rail__item { min-width: 3rem; }
 
 /* the step panel */
