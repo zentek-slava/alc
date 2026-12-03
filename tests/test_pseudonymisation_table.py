@@ -217,6 +217,7 @@ async def build(row: Row, finder: FakeSpanFinder | None = None):
         received_at=row.received_at,
         category=None,
         category_confidence=None,
+        load_test=False,
     )
     entry = _entry(**row.entry)
     draft = {
