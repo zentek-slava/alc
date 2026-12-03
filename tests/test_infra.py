@@ -331,3 +331,14 @@ def test_secret_key_names_are_required_by_terraform_and_listed_in_the_example():
     ):
         assert re.search(rf"^{key}=$", example, re.M), key
         assert f'"{key}"' in terraform, key
+
+
+GENERATED_SECRETS = {"SESSION_SECRET", "ADMIN_USERNAME", "ADMIN_PASSWORD", "POSTGRES_PASSWORD"}
+
+
+def test_every_secret_key_a_component_reads_is_named_in_the_example():
+    """Optional keys Terraform does not require may be commented out (`# KEY=`)."""
+    example = (ROOT / "infra" / "local.env.example").read_text()
+    keys = {k["name"] for keys in _values()["secretKeys"].values() for k in keys}
+    for key in sorted(keys - GENERATED_SECRETS):
+        assert re.search(rf"^(# ?)?{key}=$", example, re.M), key

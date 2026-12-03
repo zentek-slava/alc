@@ -12,7 +12,13 @@ from collections.abc import Sequence
 import openai
 from openai import AsyncOpenAI
 
-from alc.adapters.llm import LLM_MAX_RETRIES, LLMUnavailable, LLMUnusableAnswer, metered
+from alc.adapters.llm import (
+    LLM_MAX_RETRIES,
+    LLMUnavailable,
+    LLMUnusableAnswer,
+    metered,
+    openai_problem,
+)
 from alc.domain.knowledge import EMBEDDING_DIMS
 from alc.llm_usage import Purpose
 
@@ -40,23 +46,27 @@ class OpenAIEmbedder:
         model: str,
         meter=None,
         recorded_as: Purpose | None = None,
+        not_configured_reason: str | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._meter = meter  # alc.llm_usage.LlmMeter, or None (not recorded)
         # Recorded under this purpose instead of `embedding` (a Benchmark replay).
         self._recorded_as = recorded_as
+        self._reason = None if client is not None else not_configured_reason or "not configured"
 
     @classmethod
     def from_settings(
         cls, settings, meter=None, recorded_as: Purpose | None = None
     ) -> OpenAIEmbedder:
-        if not settings.openai_configured:
+        problem = openai_problem(settings)  # OPENAI_BASE_URL must be https (B6)
+        if problem:
             return cls(
                 client=None,
                 model=settings.openai_embedding_model,
                 meter=meter,
                 recorded_as=recorded_as,
+                not_configured_reason=problem,
             )
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
@@ -77,9 +87,14 @@ class OpenAIEmbedder:
     def configured(self) -> bool:
         return self._client is not None
 
+    @property
+    def not_configured_reason(self) -> str | None:
+        """Why no call can be made ("not configured", "URL must use https"), or None."""
+        return self._reason
+
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if self._client is None:
-            raise LLMUnavailable("not configured")
+            raise LLMUnavailable(self._reason or "not configured")
         if not texts:
             return []
         try:

@@ -23,6 +23,7 @@ import openai
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError, create_model
 
+from alc.adapters import url_problem
 from alc.domain import Category, Classification, sanitize_reason
 from alc.domain.directory import Candidate, is_order_number
 from alc.domain.knowledge import Kind, KnowledgeEntry, defang_marks, render_section
@@ -52,6 +53,20 @@ CategoryName = Literal[
     "General Inquiry",
     "Not Relevant",
 ]
+
+
+def openai_problem(settings) -> str | None:
+    """Why no OpenAI call can be made with these settings, or None.
+
+    "not configured" without an API key; with OPENAI_BASE_URL set, it must use https
+    (or plain http to this host), like every other remote call (checklist B6): the API
+    key and mail text never leave in clear text.
+    """
+    if not settings.openai_configured:
+        return "not configured"
+    if settings.openai_base_url:
+        return url_problem(settings.openai_base_url)
+    return None
 
 
 class LLMError(Exception):
@@ -167,6 +182,7 @@ class OpenAIClassifier:
         meter=None,
         caps=None,
         recorded_as: Purpose | None = None,
+        not_configured_reason: str | None = None,
     ) -> None:
         self._client = client
         self._model = model
@@ -176,19 +192,22 @@ class OpenAIClassifier:
         # Guarded and recorded under this purpose instead of the call's own (a Benchmark
         # replay: Purpose.BENCHMARK); the output cap stays the call's own.
         self._recorded_as = recorded_as
+        self._reason = None if client is not None else not_configured_reason or "not configured"
 
     @classmethod
     def from_settings(
         cls, settings, meter=None, recorded_as: Purpose | None = None
     ) -> OpenAIClassifier:
         caps = completion_caps(settings.llm_max_completion_tokens_json)
-        if not settings.openai_configured:
+        problem = openai_problem(settings)
+        if problem:
             return cls(
                 client=None,
                 model=settings.openai_model,
                 meter=meter,
                 caps=caps,
                 recorded_as=recorded_as,
+                not_configured_reason=problem,
             )
         client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
@@ -210,11 +229,16 @@ class OpenAIClassifier:
     def configured(self) -> bool:
         return self._client is not None
 
+    @property
+    def not_configured_reason(self) -> str | None:
+        """Why no call can be made ("not configured", "URL must use https"), or None."""
+        return self._reason
+
     async def classify(
         self, subject: str, body_text: str, knowledge: Sequence[KnowledgeEntry] = ()
     ) -> Classification:
         if self._client is None:
-            raise LLMUnavailable("not configured")
+            raise LLMUnavailable(self._reason or "not configured")
         try:
             completion = await metered(
                 self._meter,
@@ -309,12 +333,14 @@ class OpenAIAgentModel:
         meter=None,
         caps=None,
         recorded_as: Purpose | None = None,
+        not_configured_reason: str | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._meter = meter
         self._caps = dict(caps or MAX_COMPLETION_TOKENS)
         self._recorded_as = recorded_as  # as in OpenAIClassifier
+        self._reason = None if client is not None else not_configured_reason or "not configured"
 
     @classmethod
     def from_settings(
@@ -327,15 +353,21 @@ class OpenAIAgentModel:
             meter=meter,
             caps=classifier._caps,
             recorded_as=recorded_as,
+            not_configured_reason=classifier.not_configured_reason,
         )
 
     @property
     def configured(self) -> bool:
         return self._client is not None
 
+    @property
+    def not_configured_reason(self) -> str | None:
+        """Why no call can be made ("not configured", "URL must use https"), or None."""
+        return self._reason
+
     async def _parse(self, purpose: Purpose, system: str, user: str, response_format):
         if self._client is None:
-            raise LLMUnavailable("not configured")
+            raise LLMUnavailable(self._reason or "not configured")
         try:
             completion = await metered(
                 self._meter,

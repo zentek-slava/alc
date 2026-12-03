@@ -204,8 +204,10 @@ async def run_locally(api: str, proposal_ids: list[str]) -> int:
 
     settings = Settings()
     model = OpenAIAgentModel.from_settings(settings)
-    if not model.configured:
+    if model.not_configured_reason == "not configured":
         raise SystemExit("OPENAI_API_KEY is not set; the local run needs this machine's key.")
+    if not model.configured:
+        raise SystemExit(f"OPENAI_BASE_URL refused: {model.not_configured_reason}.")
     classifier = OpenAIClassifier.from_settings(settings)
     embedder = OpenAIEmbedder.from_settings(settings)
 
