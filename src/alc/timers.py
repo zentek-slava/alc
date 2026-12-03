@@ -34,10 +34,13 @@ Sender's, and the worker resumes it.
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 
 from alc.agent.graph import draft_snapshot
 from alc.domain.cases import stalled_case
@@ -63,6 +66,14 @@ log = get_logger(__name__)
 ACTOR = "scheduler"
 TRIGGER = "timer"  # agent_step.trigger of the timer pass's rows
 BATCH = 200
+# The scheduler's main loop touches the liveness file once per turn (probe: 300 s), so
+# one pass must end well inside that (S7): each Conversation gets at most HANDLE_TIMEOUT
+# (a Case is two Salesforce calls of at most 20 s each, a reminder one SendGrid call,
+# plus database round trips), and no new Conversation is started after PASS_BUDGET.
+# What is cut off mid-send is left `sending` and becomes `unconfirmed` (never resent);
+# what is left over is taken by the next pass.
+HANDLE_TIMEOUT = 60.0  # seconds
+PASS_BUDGET = 120.0  # seconds
 WAITING_FOR = {
     DraftState.RESOLVING_CUSTOMER: "clarification",
     DraftState.COLLECTING_DETAILS: "details",
@@ -107,8 +118,12 @@ class Timers:
         policy: TimerPolicy,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         case_settings: CaseSettings | None = None,
+        pass_budget: float = PASS_BUDGET,
+        handle_timeout: float = HANDLE_TIMEOUT,
     ) -> None:
         self._store = store
+        self._pass_budget = pass_budget
+        self._handle_timeout = handle_timeout
         self._sender = sender
         self._cases = cases
         self._policy = policy
@@ -139,12 +154,22 @@ class Timers:
             except Exception as exc:  # the status row is informational only
                 log.warning("readiness_report_failed", error=type(exc).__name__)
         now = self._clock()
-        candidates = await self._store.timer_candidates(
-            now - self._policy.reminder_after, now, BATCH
+        # Waiting drafts and Stalled drafts without their Case are separate batches, so
+        # neither can crowd out the other (S5).
+        waiting = await self._store.timer_candidates(
+            now - self._policy.reminder_after, now - self._policy.stall_after, BATCH
         )
-        for conversation_id in candidates:
+        stalled = await self._store.case_candidates(now, BATCH)
+        # Taken in turns, so a pass cut short by its budget serves both.
+        candidates = [c for pair in zip_longest(stalled, waiting) for c in pair if c is not None]
+        deadline = time.monotonic() + self._pass_budget
+        for done, conversation_id in enumerate(candidates):
+            if time.monotonic() >= deadline:
+                log.warning("timer_pass_budget_reached", left=len(candidates) - done)
+                break
             try:
-                await self.handle(conversation_id, report)
+                async with asyncio.timeout(self._handle_timeout):
+                    await self.handle(conversation_id, report)
             except Exception as exc:  # one Conversation never blocks the others
                 log.error(
                     "timer_failed", conversation_id=str(conversation_id), error=type(exc).__name__
@@ -228,6 +253,7 @@ class Timers:
     async def _remind(
         self, conversation_id: uuid.UUID, draft: OrderDraft, waited_on: uuid.UUID
     ) -> bool:
+        """Send the day-3 mail. True only when it left (the report's `reminded`)."""
         conversation = await self._store.get(conversation_id)
         reply, fingerprint = await self._day_three_mail(
             conversation_id, draft, conversation.thread_token
@@ -248,7 +274,7 @@ class Timers:
         finally:  # also when the send was cut off: the reply row exists either way
             await self._step(conversation_id, draft, outcome, None, reply_state=state)
         log.info("reminder", conversation_id=str(conversation_id), kind=reply.kind, state=state)
-        return True
+        return state == ReplyState.SENT  # a failed or refused one did not reach the Sender
 
     async def _step(
         self,

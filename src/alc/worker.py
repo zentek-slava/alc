@@ -213,8 +213,10 @@ class Worker:
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._release(mail_id, timedelta(0)))
             raise
+        # The paid-for answer is stored before anything else, so a shutdown cut-off that
+        # lands now does not lose it; cut off while storing, the claim is given back.
+        stored = await self._store_or_release(mail_id, result)
         await self._status.report(c.OPENAI, c.SINGLETON, "online", "Last call succeeded")
-        stored = await self._store.store_classification(mail_id, result, self._clock())
         log.info(
             "classified",
             inbound_mail_id=str(mail_id),
@@ -224,6 +226,15 @@ class Worker:
             stored=stored,
         )
         return Ack()
+
+    async def _store_or_release(self, mail_id: uuid.UUID, result) -> bool:
+        try:
+            return await self._store.store_classification(mail_id, result, self._clock())
+        except BaseException:
+            # Cancelled at shutdown (or the database failed): free the claim at once.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._release(mail_id, timedelta(0)))
+            raise
 
     async def _classify_burst(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
         """Burst mail: the stand-in decides the Category; nothing else happens."""
@@ -239,7 +250,7 @@ class Worker:
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._release(mail_id, timedelta(0)))
             raise
-        stored = await self._store.store_classification(mail_id, result, self._clock())
+        stored = await self._store_or_release(mail_id, result)
         log.info(
             "classified",
             inbound_mail_id=str(mail_id),

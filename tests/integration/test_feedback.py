@@ -729,3 +729,48 @@ async def test_the_cases_of_a_conversation_are_listed_for_its_run(sessions):
     feedback, case_id, _, conversation_id = await _resolution_case(sessions)
     assert [c.id for c in await feedback.cases_for_conversation(conversation_id)] == [case_id]
     assert await feedback.cases_for_conversation(uuid.uuid4()) == []
+
+
+async def test_the_retention_purge_blocks_and_clears_a_case_pending_for_a_day(sessions):
+    """Compliance F2: the raw note and expected values of a case nobody pseudonymised
+    (no worker running, the job message lost) are cleared by the scheduler's purge
+    after 24 hours; no worker or queue takes part here. A younger case is left alone."""
+    from alc.db.repositories import SqlMaintenance
+
+    feedback, old_id, _, _ = await _resolution_case(sessions, n=1)
+    _, young_id, _, _ = await _resolution_case(sessions, n=2)
+    async with sessions.begin() as s:
+        await s.execute(
+            text("UPDATE feedback_case SET created_at = now() - interval '25 hours' WHERE id = :i"),
+            {"i": old_id},
+        )
+    await SqlMaintenance(sessions).purge_inbound_mail(90, 90)
+    old, young = await feedback.get_case(old_id), await feedback.get_case(young_id)
+    assert old.pseudonymisation is Pseudonymisation.BLOCKED
+    assert old.blocked_reason == "pending_too_long"
+    assert young.pseudonymisation is Pseudonymisation.PENDING
+    async with sessions() as s:
+        row = await s.get(FeedbackCaseRow, old_id)
+        assert row.pending_note is None and row.pending_expected is None
+        assert (await s.get(FeedbackCaseRow, young_id)).pending_note
+        audit = list(
+            await s.scalars(
+                select(AuditLogRow).where(AuditLogRow.action == "feedback_case_blocked")
+            )
+        )
+    assert [(a.actor, a.subject_id, a.detail) for a in audit] == [
+        ("scheduler", str(old_id), {"reason": "pending_too_long"})
+    ]
+    purge = await _last_purge_audit(sessions)
+    assert purge.detail["feedback_cases_blocked"] == 1
+    assert "Kranzhuber" not in str(purge.detail) + str(audit[0].detail)
+
+
+async def _last_purge_audit(sessions):
+    async with sessions() as s:
+        return await s.scalar(
+            select(AuditLogRow)
+            .where(AuditLogRow.action == "retention_purge")
+            .order_by(AuditLogRow.id.desc())
+            .limit(1)
+        )

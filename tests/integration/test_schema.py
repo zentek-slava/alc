@@ -132,7 +132,7 @@ async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
             ).one()
             assert tuple(row) == ("recorded", 0, None)
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-            assert version == "0013"  # review fixes: final Draft States kept
+            assert version == "0016"  # a final Order Draft keeps every field
         async with engine.begin() as conn:
             await conn.run_sync(migrate("0009", down=True))
             await conn.run_sync(migrate("head"))
@@ -177,7 +177,7 @@ async def test_upgrade_from_0010_the_clusters_state_keeps_data_and_round_trips(p
             )
         async with engine.begin() as conn:
             await conn.run_sync(migrate("head"))
-            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
             assert await conn.scalar(text("SELECT load_test FROM inbound_mail")) is False
             await conn.execute(
                 text(
@@ -230,7 +230,7 @@ async def test_upgrade_from_0012_the_clusters_state_keeps_final_drafts_final(pos
                 await conn.execute(text(statement), {"final": final, "open": open_one})
         async with engine.begin() as conn:
             await conn.run_sync(migrate("head"))
-            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0016"
             assert await conn.scalar(text("SELECT count(*) FROM order_draft")) == 2
             await conn.execute(
                 text("UPDATE order_draft SET state = 'Handed to Human' WHERE id = :id"),

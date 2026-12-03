@@ -2,6 +2,7 @@
 the LangGraph Postgres checkpointer. All data is invented."""
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -237,6 +238,42 @@ async def test_retention_purges_inactive_conversations_with_their_checkpoints(se
     assert left == 0
 
 
+async def test_retention_purges_checkpoint_threads_without_a_conversation(sessions):
+    """A checkpoint thread whose Conversation is gone (written after its purge, or left
+    by an interrupted delete) is deleted by the next purge; a live thread stays."""
+    _, _, live = await started(sessions)
+    orphan = str(uuid.uuid4())
+    async with sessions.begin() as s:
+        for thread in (str(live.id), orphan):
+            await s.execute(
+                text(
+                    "INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id, "
+                    "checkpoint, metadata) VALUES (:t, '', 'c1', '{}', '{}')"
+                ),
+                {"t": thread},
+            )
+            await s.execute(
+                text(
+                    "INSERT INTO checkpoint_writes (thread_id, checkpoint_ns, checkpoint_id, "
+                    "task_id, idx, channel, type, blob) "
+                    "VALUES (:t, '', 'c1', 'w', 0, 'ch', 'json', '')"
+                ),
+                {"t": thread},
+            )
+            await s.execute(
+                text(
+                    "INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, "
+                    "type, blob) VALUES (:t, '', 'ch', '1', 'json', '')"
+                ),
+                {"t": thread},
+            )
+    await SqlMaintenance(sessions).purge_inbound_mail(90)
+    async with sessions() as s:
+        for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
+            threads = list(await s.scalars(text(f"SELECT thread_id FROM {table}")))  # noqa: S608
+            assert threads == [str(live.id)], table
+
+
 async def test_the_graph_runs_on_the_postgres_checkpointer(sessions, migrated):
     store, mail_id, conversation = await started(sessions, subject="Auftrag")
     mails = SqlMailStore(sessions)
@@ -446,9 +483,28 @@ async def test_no_final_draft_state_is_ever_left(sessions):
                     )
         assert (await store.draft(conversation.id)).state == final
         assert await _audit_count(sessions) == audits  # nothing audited
-        # Other fields of a final draft can still be written.
-        await store.update_draft(draft.id, state=final, handed_over_reason="processing_failed")
-        assert (await store.draft(conversation.id)).handed_over_reason == "processing_failed"
+        # No other field of a final draft changes either, in code and in the database;
+        # writing what it already holds, and clearing awaiting_since, are no change.
+        before = await store.draft(conversation.id)
+        for field, value in (
+            ("handed_over_reason", "processing_failed"),
+            ("customer_name", "Umgeschrieben GmbH"),
+            ("requested_date", date(2027, 1, 4)),
+            ("awaiting_since", datetime.now(UTC)),
+        ):
+            with pytest.raises(DraftIsFinal):
+                await store.update_draft(draft.id, **{field: value})
+            with pytest.raises(DBAPIError, match="final"):
+                async with sessions.begin() as s:
+                    await s.execute(
+                        update(OrderDraftRow)
+                        .where(OrderDraftRow.id == draft.id)
+                        .values(**{field: value})
+                    )
+        await store.update_draft(draft.id, state=final, awaiting_since=None)
+        await store.update_draft(draft.id, handed_over_reason=before.handed_over_reason)
+        after = await store.draft(conversation.id)
+        assert replace(after, updated_at=before.updated_at) == before
 
 
 async def test_pending_mails_are_seen_in_received_order_and_detached_once(sessions):

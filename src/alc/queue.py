@@ -43,7 +43,9 @@ ACK_WAIT_SECONDS = 180
 MAX_DELIVER = 5
 # A handler that runs long (an agent run: several model calls, order-history and
 # Zentek Connect lookups) tells JetStream it is still working, so the message is not
-# redelivered to a second worker after ack_wait (N8). Bounded: a handler stuck for
+# redelivered to a second worker after ack_wait (N8). Each beat also touches the
+# liveness file (the consume loop's `on_tick`), so a long healthy run is not restarted
+# by the probe (liveness.maxAgeSeconds, 300 s) (S7). Bounded: a handler stuck for
 # longer than PROGRESS_MAX_SECONDS is left to ack_wait and the liveness probe.
 PROGRESS_EVERY_SECONDS = 60.0
 PROGRESS_MAX_SECONDS = 15 * 60.0
@@ -283,7 +285,8 @@ class JetStreamQueue:
     ) -> None:
         """Pull one message at a time and settle it from the handler's outcome.
 
-        `on_tick` runs once per loop turn (at least every FETCH_TIMEOUT_SECONDS while idle);
+        `on_tick` runs once per loop turn (at least every FETCH_TIMEOUT_SECONDS while idle)
+        and with every in-progress beat of a long handler (at most PROGRESS_MAX_SECONDS);
         the worker uses it to touch its liveness file, so a hung loop gets restarted.
         """
         sub = await self._jetstream().pull_subscribe(SUBJECT, durable=CONSUMER, stream=STREAM)
@@ -300,18 +303,22 @@ class JetStreamQueue:
                     await asyncio.sleep(1)
                     continue
                 for msg in msgs:
-                    await _settle_or_hand_back(msg, handler, stop, max_deliver=self._max_deliver)
+                    await _settle_or_hand_back(
+                        msg, handler, stop, max_deliver=self._max_deliver, on_progress=on_tick
+                    )
         finally:
             # An open pull subscription makes drain() wait for its full timeout.
             with contextlib.suppress(Exception):
                 await sub.unsubscribe()
 
 
-async def _keep_in_progress(msg: Msg) -> None:
+async def _keep_in_progress(msg: Msg, on_progress: Callable[[], None] | None = None) -> None:
     waited = 0.0
     while waited < PROGRESS_MAX_SECONDS:
         await asyncio.sleep(PROGRESS_EVERY_SECONDS)
         waited += PROGRESS_EVERY_SECONDS
+        if on_progress is not None:
+            on_progress()
         try:
             await msg.in_progress()
         except Exception as exc:  # best effort; ack_wait still applies
@@ -324,10 +331,11 @@ async def _settle_or_hand_back(
     stop: asyncio.Event,
     grace: float = SHUTDOWN_GRACE_SECONDS,
     max_deliver: int = MAX_DELIVER,
+    on_progress: Callable[[], None] | None = None,
 ) -> None:
     """Settle `msg` from its handler; if `stop` is set meanwhile, wait at most `grace`
     seconds for the handler, then cancel it and nak the message for prompt redelivery."""
-    settling = asyncio.ensure_future(_settle(msg, handler, max_deliver))
+    settling = asyncio.ensure_future(_settle(msg, handler, max_deliver, on_progress))
     stopping = asyncio.ensure_future(stop.wait())
     try:
         done, _ = await asyncio.wait({settling, stopping}, return_when="FIRST_COMPLETED")
@@ -346,7 +354,12 @@ async def _settle_or_hand_back(
         stopping.cancel()
 
 
-async def _settle(msg: Msg, handler: Handler, max_deliver: int = MAX_DELIVER) -> None:
+async def _settle(
+    msg: Msg,
+    handler: Handler,
+    max_deliver: int = MAX_DELIVER,
+    on_progress: Callable[[], None] | None = None,
+) -> None:
     try:
         mail_id = uuid.UUID(msg.data.decode())
     except ValueError:
@@ -355,7 +368,7 @@ async def _settle(msg: Msg, handler: Handler, max_deliver: int = MAX_DELIVER) ->
         return
     delivery = msg.metadata.num_delivered or 1
     last = delivery >= max_deliver
-    beat = asyncio.create_task(_keep_in_progress(msg))
+    beat = asyncio.create_task(_keep_in_progress(msg, on_progress))
     try:
         outcome = await handler(mail_id, delivery)
     except Exception as exc:

@@ -145,6 +145,7 @@ async def test_retention_purge_deletes_old_mail_and_audits_the_count_only(sessio
         "deleted": 1,
         "conversations_deleted": 0,
         "llm_usage_deleted": 0,
+        "feedback_cases_blocked": 0,
         "retention_days": 90,
     }
 

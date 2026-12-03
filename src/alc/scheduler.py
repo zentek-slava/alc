@@ -34,21 +34,36 @@ from datetime import timedelta
 from alc.agent.service import CLAIM_TTL as AGENT_CLAIM_TTL
 from alc.logging import get_logger
 from alc.ports import MailStore, Maintenance, Publisher
-from alc.queue import dedup_id
+from alc.queue import DUPLICATE_WINDOW_SECONDS, dedup_id
 from alc.status import components as c
 from alc.worker import CLAIM_TTL
 
 log = get_logger(__name__)
 
 SWEEP_EVERY = 120  # seconds
-# Younger mails are still on their first trip through the queue.
-SWEEP_MIN_AGE = timedelta(minutes=2)
+# The sweep never relies on JetStream's duplicate window (alc.queue, 2 minutes) to drop
+# a copy, so it republishes only mail whose message cannot still be on its way:
+# - a mail younger than SWEEP_MIN_AGE (the window plus a minute, since the poller
+#   publishes after it inserts) is still on its first trip;
+# - a claim given back for a redelivery (a failed attempt naks its message and frees
+#   the claim a second before JetStream redelivers it) counts as lost only once the
+#   redelivery has had REDELIVERY_GRACE more. Without it the sweep added a second
+#   message beside the redelivered one, and the next attempt ran early, past the
+#   back-off (the claim still keeps two workers from one attempt).
+# What it republishes carries `<mail id>:<attempts>` (or the agent's suffix), the id
+# the lost message had, so two sweeps inside the window still yield one message.
+SWEEP_MIN_AGE = timedelta(seconds=DUPLICATE_WINDOW_SECONDS + 60)
+REDELIVERY_GRACE = timedelta(seconds=DUPLICATE_WINDOW_SECONDS)
 SWEEP_BATCH = 500
 PURGE_EVERY = 24 * 3600  # seconds
 AUDIT_RETENTION = timedelta(days=400)
 STATUS_RETENTION = timedelta(days=1)
 LOGIN_ATTEMPT_RETENTION = timedelta(days=1)
 TICK_SECONDS = 10
+# A backstop around the whole timer pass (incl. its candidate queries and the nudge
+# check): alc.timers keeps the pass inside PASS_BUDGET + HANDLE_TIMEOUT, this cuts it
+# off anyway before the liveness probe (300 s) would restart the scheduler (S7).
+TIMER_PASS_LIMIT = 210.0  # seconds
 SAMPLE_EVERY = 10  # seconds
 
 
@@ -99,7 +114,8 @@ class Scheduler:
         if self._timers is None:
             return
         try:
-            nudged = await self._timers.nudged()
+            async with asyncio.timeout(TIMER_PASS_LIMIT):
+                nudged = await self._timers.nudged()
         except Exception as exc:
             log.warning("timer_nudge_check_failed", error=type(exc).__name__)
             nudged = False
@@ -107,7 +123,8 @@ class Scheduler:
             return
         self._next_timers = now + self._timers_every
         try:
-            await self._timers.run_once()
+            async with asyncio.timeout(TIMER_PASS_LIMIT):
+                await self._timers.run_once()
         except Exception as exc:
             self._next_timers = now + SWEEP_EVERY  # try again soon
             log.error("timers_failed", error=type(exc).__name__)
@@ -159,7 +176,7 @@ class Scheduler:
         rows = [
             (mail_id, dedup_id(mail_id, attempts))
             for mail_id, attempts in await self._store.recoverable(
-                self._max_attempts, SWEEP_MIN_AGE, CLAIM_TTL, SWEEP_BATCH
+                self._max_attempts, SWEEP_MIN_AGE, CLAIM_TTL + REDELIVERY_GRACE, SWEEP_BATCH
             )
         ]
         if self._conversations is not None:
@@ -168,7 +185,7 @@ class Scheduler:
                 for mail_id, suffix in await self._conversations.recoverable_agent_work(
                     self._agent_max_attempts,
                     SWEEP_MIN_AGE,
-                    AGENT_CLAIM_TTL,
+                    AGENT_CLAIM_TTL + REDELIVERY_GRACE,
                     self._start_max_age,
                     SWEEP_BATCH,
                 )
@@ -259,7 +276,9 @@ async def _run() -> None:
     alive = settings.liveness_file
     liveness.touch(alive)
     heartbeat = asyncio.create_task(run_heartbeat(status, c.SCHEDULER, instance_name(), stop))
-    conversations = SqlConversationStore(sessions)
+    conversations = SqlConversationStore(
+        sessions, classify_max_attempts=settings.classify_max_attempts
+    )
     scheduler = Scheduler(
         store=SqlMailStore(sessions),
         maintenance=SqlMaintenance(sessions),

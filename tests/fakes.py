@@ -498,7 +498,13 @@ class FakeConversationStore:
 
         (cid,) = [k for k, d in self.drafts.items() if d.id == draft_id]
         draft = self.drafts[cid]
-        if draft.state in FINAL_STATES and state is not None and state != draft.state:
+        changes_field = any(
+            not (k == "awaiting_since" and v is None) and getattr(draft, k) != v
+            for k, v in values.items()
+        )
+        if draft.state in FINAL_STATES and (
+            (state is not None and state != draft.state) or changes_field
+        ):
             raise DraftIsFinal(draft.state.value)
         if state is not None and draft.state != state:
             self.audit.append(
@@ -1349,13 +1355,29 @@ def _fake_timer_store():
             None,
         )
 
-    async def timer_candidates(self, waiting_before, now, limit=200):
+    async def timer_candidates(self, reminder_before, stall_before, limit=200):
+        from alc.domain.orders import ReplyState
+
         out = []
         for cid, d in self.drafts.items():
             waiting = d.state in WAITING_STATES and d.awaiting_since is not None
-            if waiting and d.awaiting_since <= waiting_before:
+            if not waiting or d.awaiting_since > reminder_before:
+                continue
+            waited_on = await waited_on_mail(self, cid)
+            reminded = any(
+                r.inbound_mail_id == waited_on
+                and r.kind in TIMER_REPLY_KINDS
+                and r.state != ReplyState.SENDING
+                for r in self.replies
+            )
+            if d.awaiting_since <= stall_before or (waited_on is not None and not reminded):
                 out.append(cid)
-            elif d.state == DraftState.STALLED:
+        return out[:limit]
+
+    async def case_candidates(self, now, limit=200):
+        out = []
+        for cid, d in self.drafts.items():
+            if d.state == DraftState.STALLED:
                 case = _case(self, d.id)
                 due = case is not None and (
                     case["state"] == OutboundState.SENDING
@@ -1385,7 +1407,8 @@ def _fake_timer_store():
             if m.conversation_id == conversation_id and m.agent_handled_at is None:
                 return True
             unattached = m.conversation_id is None and m.category is None
-            if unattached and m.follows_conversation_id is None:
+            attempts_left = m.classify_attempts < 5  # CLASSIFY_MAX_ATTEMPTS
+            if unattached and m.follows_conversation_id is None and attempts_left:
                 if parse_thread_token(m.subject) == token:
                     return True
         return False
@@ -1526,6 +1549,7 @@ def _fake_timer_store():
 
     for f in (
         timer_candidates,
+        case_candidates,
         waited_on_mail,
         sender_mail_pending,
         stall,
