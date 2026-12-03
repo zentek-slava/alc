@@ -399,3 +399,31 @@ def test_the_documented_secret_keys_match_the_chart(manifests):
     for component in APP_COMPONENTS:
         rendered = set(_secret_refs(_container(manifests, component)))
         assert documented[component] == rendered, component
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not installed")
+def test_make_skill_env_output_is_safe_to_eval(tmp_path):
+    """`eval "$(make skill-env)"` sets the token verbatim and runs nothing in it."""
+    import base64
+    import sys
+
+    token = 't0k\'en $(touch PWNED) `touch PWNED2`; "x" \\ end'
+    stub = tmp_path / "kubectl"
+    encoded = base64.b64encode(token.encode()).decode()
+    stub.write_text(f"#!{sys.executable}\nprint({encoded!r})\n")
+    stub.chmod(0o755)
+    out = subprocess.run(  # noqa: S603
+        ["make", "-s", "-C", str(ROOT), "skill-env", f"KUBECTL={stub}"],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    seen = subprocess.run(  # noqa: S603
+        ["bash", "-c", 'eval "$1"; printf %s "$SKILL_API_TOKEN"', "_", out],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    ).stdout
+    assert seen == token
+    assert not (tmp_path / "PWNED").exists() and not (tmp_path / "PWNED2").exists()

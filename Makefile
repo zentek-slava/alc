@@ -96,8 +96,9 @@ admin-password:
 # For the improvement skill: eval "$$(make skill-env)". Prints the local backend's URL
 # and the skill API token from the cluster secret to stdout only; nothing is written to
 # a file. Empty token: set SKILL_API_TOKEN in secrets/local.env and run make platform.
+# The token is shell-quoted (printf %q, SHELL is bash), so eval sets it verbatim.
 skill-env:
 	@token="$$($(KUBECTL) get secret alc-secrets -o jsonpath='{.data.SKILL_API_TOKEN}' | base64 --decode)"; \
 	  test -n "$$token" || { echo "SKILL_API_TOKEN is empty in alc-secrets; set it in $(SECRETS_FILE) and run make platform." >&2; exit 1; }; \
 	  echo "export ALC_URL=http://localhost:8080"; \
-	  echo "export SKILL_API_TOKEN=$$token"
+	  printf 'export SKILL_API_TOKEN=%q\n' "$$token"
