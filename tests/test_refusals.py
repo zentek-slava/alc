@@ -147,3 +147,14 @@ def test_a_refusal_row_shows_degraded_with_its_reason_however_old():
     assert "Not configured (URL must use https)" in views["zentek_connect"].notes
     assert views["sendgrid"].label == "Reply refused"
     assert views["openai"].label == "Not configured"
+
+
+async def test_a_failing_status_store_never_breaks_the_call_that_reports_a_refusal():
+    from alc.status.refusals import report_refusal
+
+    class BrokenStatus:
+        async def report(self, *args, **kwargs):
+            raise ConnectionError("database down")
+
+    # The refusal is informational: the Zentek Connect lookup that reports it goes on.
+    await report_refusal(BrokenStatus(), "zentek_connect", "lookup", "URL must use https")

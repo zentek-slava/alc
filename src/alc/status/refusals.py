@@ -43,7 +43,10 @@ def refusal_detail(reason: str) -> str:
 async def report_refusal(status, component: str, instance: str, reason: str) -> None:
     """Degraded with the reason, and a log event (identifiers and fixed reasons only)."""
     log.warning("configuration_refused", component=component, reason=reason)
-    await status.report(component, instance, "degraded", refusal_detail(reason), ok=False)
+    try:
+        await status.report(component, instance, "degraded", refusal_detail(reason), ok=False)
+    except Exception as exc:  # the status row is informational: never breaks the caller
+        log.warning("refusal_report_failed", component=component, error=type(exc).__name__)
 
 
 async def report_configuration(
