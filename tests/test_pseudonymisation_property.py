@@ -437,6 +437,81 @@ def test_ordinary_cases_are_rarely_blocked_and_stay_readable(ordinary_cases):
                 assert kept in body, (row.id, kept)
 
 
+# Ordinary cases whose registered values are generic words (a Sender named Hof, Damm,
+# Post or Freitag; a Location in the town Halle or Hof, in the street "Am Damm"), while
+# the mail uses the same words as common words ("in der Halle", "auf dem Hof", "am
+# Freitag"). The common word must stay readable and must not block the case.
+GENERIC_SENDERS = ["Hof", "Damm", "Post", "Freitag", "Winter"]
+GENERIC_TOWNS = ["Halle", "Hof"]
+GENERIC_STREETS = ["Am Damm 5", "Am Ring 12", "Ostermoorstraße 3"]
+GENERIC_BODIES = [
+    "Die Mulde steht hinten auf dem Hof, bitte am Freitag tauschen.",
+    "Bitte den Container in der Halle abholen, die Zufahrt ist über den Hof.",
+    "Am Freitag ab 7:30 Uhr ist die Halle offen, bitte 7 m³ Absetzmulde stellen.",
+    "Der Abrollcontainer im Hof ist voll. Abholung bitte am Freitag, 12.12.2026.",
+    "Wir brauchen für die Halle eine weitere Mulde 5 m³, Lieferung am Freitag.",
+    "Bitte die Tonne auf dem Hof leeren, die Post kommt erst mittags.",
+    "Die Mulde steht in der großen Halle, bitte am 15.12. wechseln.",
+    "Am Freitag passt es gut, die Einfahrt am Hof ist frei.",
+]
+GENERIC_KEPT = ["auf dem Hof", "in der Halle", "am Freitag", "Am Freitag", "die Halle", "im Hof"]
+
+
+def ordinary_generic(rng: random.Random, i: int) -> Row:
+    surname, first = rng.choice(GENERIC_SENDERS), rng.choice(FIRST)
+    town, street = rng.choice(GENERIC_TOWNS), rng.choice(GENERIC_STREETS)
+    body = (
+        rng.choice(["Hallo,\n", "Guten Tag,\n", ""])
+        + rng.choice(GENERIC_BODIES)
+        + rng.choice(["\n\nGruß\n{first} {surname}", "\n\nViele Grüße, {first} {surname}", ""])
+    ).format(first=first, surname=surname)
+    return Row(
+        f"ordinary-generic-{i}",
+        body,
+        sender=f"{first} {surname}",
+        address=f"{first.lower()}@kontor.example",
+        entry={
+            "customer_name": rng.choice(ORDINARY_COMPANIES),
+            "customer_number": _digits(rng, 6),
+            "service_point": _digits(rng, rng.randint(1, 2)),
+            "location_street": street,
+            "location_postcode": _digits(rng, 5),
+            "location_city": town,
+        },
+        draft={"location_address": f"{street}, 80999 {town}"},
+    )
+
+
+@pytest.fixture(scope="module")
+def ordinary_generic_cases():
+    rng = random.Random(SEED + 2)
+    rows = [ordinary_generic(rng, i) for i in range(48)]
+    return [(row, *_run(row)[:2]) for row in rows]
+
+
+def test_common_words_equal_to_registered_generic_words_rarely_block(
+    ordinary_cases, ordinary_generic_cases
+):
+    blocked = [r.id for r, outcome, _ in ordinary_generic_cases if outcome == "blocked"]
+    rate = len(blocked) / len(ordinary_generic_cases)
+    every = [
+        r.id for r, outcome, _ in ordinary_cases + ordinary_generic_cases if outcome == "blocked"
+    ]
+    total = len(ordinary_cases) + len(ordinary_generic_cases)
+    print(
+        f"ordinary generic-word block rate: {len(blocked)}/{len(ordinary_generic_cases)}"
+        f" = {rate:.1%}; all ordinary: {len(every)}/{total} = {len(every) / total:.1%}"
+    )
+    assert rate <= ORDINARY_BLOCK_RATE_MAX, blocked
+    for row, outcome, feedback in ordinary_generic_cases:
+        if outcome != "done":
+            continue
+        body = feedback.done["pseudonymised_input"]["mail"]["body"]
+        for kept in GENERIC_KEPT:
+            if kept in row.body:
+                assert kept in body, (row.id, kept, body)
+
+
 def test_reply_interpretation_cases_register_the_draft_location_too():
     row = Row(
         "reply-street",

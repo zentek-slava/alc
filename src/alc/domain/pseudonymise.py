@@ -179,6 +179,19 @@ DETERMINERS = {
 }  # fmt: skip
 # Before a word, these make it a name when no determiner stands between ("an Damm").
 WEAK_NAME_CUES = {"an", "von", "bei", "mit", "fur", "durch", "via", "per", "ruckfragen"}
+# Before a town, company or street word, these make it the name when no determiner
+# stands between ("in Halle", "Baustelle Hof", "Firma Logistik"); see place_context.
+PLACE_CUES = {
+    "in", "aus", "nach", "bei", "von", "um", "richtung", "raum", "nahe", "stadt",
+    "gemeinde", "ort", "ortsteil", "standort", "baustelle", "werk", "filiale",
+    "niederlassung", "firma", "fa", "wohnort", "lieferort", "leistungsort",
+}  # fmt: skip
+# Labels of public mail providers: their domain names no one ("web.de", "t-online.de").
+MAIL_PROVIDERS = {
+    "gmx", "web", "gmail", "googlemail", "outlook", "hotmail", "yahoo", "online", "t",
+    "freenet", "icloud", "posteo", "aol", "live", "me", "msn", "mail", "email", "arcor",
+    "protonmail", "proton", "mailbox", "ionos", "telekom", "vodafone", "de", "com",
+}  # fmt: skip
 # Large German cities: a city in a signature is replaced even when nothing else knew it.
 CITIES = {
     "berlin", "hamburg", "munchen", "koln", "frankfurt", "stuttgart", "dusseldorf",
@@ -240,8 +253,42 @@ LONG_TOKEN = 5  # replaced inside longer words from this many letters (base form
 MIN_TOKEN = 3  # replaced on its own from this many letters; two letters only in context
 MIN_NUMBER = 3  # a registered number this long is replaced wherever it stands alone
 LONG_NUMBER = 5  # ... and from this long even where it looks like a date or quantity
-# Between the characters of a registered number: up to three separators of any kind.
-_NUMBER_GAP = r"[ \t\r\n>./\-\u2010-\u2015_\u00a0]{0,3}"
+# Between the characters of a registered number: up to three characters that are not a
+# letter or digit (spaces, dashes, dots, commas, slashes, brackets, line breaks ...).
+_NUMBER_GAP = r"(?:_|[^\w\ue000\ue001\U000F0000-\U000FFFFD]){0,3}"
+
+
+def _letter_beside(text: str, a: int, b: int, protected: list[tuple[int, int]]) -> bool:
+    """A letter glued to text[a:b] on either side that is not part of a date, time or
+    quantity around it ("K4711", "4711a"; not the "h" of "8:15h")."""
+
+    def free(i: int) -> bool:
+        return text[i].isalpha() and not any(pa <= i < pb for pa, pb in protected)
+
+    return (a > 0 and free(a - 1)) or (b < len(text) and free(b))
+
+
+def _ascii_digits(text: str) -> str:
+    """Digits of any script (fullwidth, Arabic-Indic ...) as 0-9, every other character
+    where it was."""
+    if text.isascii():
+        return text
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
+
+
+def _number_rx(real: str, gap: str) -> tuple[str, int]:
+    """A pattern for a registered number and the count of its significant digits. A
+    number of digits only is found with or without leading zeros and with letters glued
+    to it, never inside a longer digit run ("815" not in "08152"); a number with letters
+    ("L7", "K48213") as a whole token."""
+    if real.isdigit():
+        significant = real.lstrip("0") or "0"
+        body = gap.join(significant)
+        return rf"(?<!\d)(?:0{gap})*{body}(?!\d)", len(significant)
+    body = gap.join(re.escape(c) for c in real)
+    return rf"(?<![^\W_]){body}(?![^\W_])", len(real)
+
+
 # Endings a name takes in running text: "Kochs", "Koch's", "Müllers", "Petersen".
 _ENDINGS = ("'s", "\u2019s", "es", "en", "s", "n", "'", "\u2019")
 
@@ -323,6 +370,18 @@ def base_form(word: str) -> str:
     return _fold(word).text
 
 
+def _provider(domain: str) -> bool:
+    """A public mail provider's domain ("web.de", "t-online.de") names no one."""
+    label = domain.split(".")[0]
+    return all(base_form(w) in MAIL_PROVIDERS for w in _WORDS.findall(label))
+
+
+def _rsqueeze(text: str) -> str:
+    """The replacer's joined form: base form, letters and digits only ("BauService-Nord"
+    -> "bauservicenord")."""
+    return "".join(c for c in base_form(text) if c.isalnum())
+
+
 # The vocabularies in base form (the lists above are written as people spell them).
 LEGAL_FORMS = {base_form(w) for w in LEGAL_FORMS}
 GENERIC_WORDS = {base_form(w) for w in GENERIC_WORDS}
@@ -332,6 +391,10 @@ NON_NAME_WORDS = {base_form(w) for w in NON_NAME_WORDS}
 ROLE_WORDS = {base_form(w) for w in ROLE_WORDS}
 DETERMINERS = {base_form(w) for w in DETERMINERS}
 WEAK_NAME_CUES = {base_form(w) for w in WEAK_NAME_CUES}
+PLACE_CUES = {base_form(w) for w in PLACE_CUES}
+MAIL_PROVIDERS = {base_form(w) for w in MAIL_PROVIDERS}
+# A mailbox name that names a role, not a person ("info@", "dispo@").
+_ROLE_LOCAL_WORDS = NON_NAME_WORDS | GENERIC_WORDS | KEEP_WORDS
 # A name word that equals a generic word or a word the agent reads: replaced and
 # verified by its context (name_context), never left to chance.
 AMBIGUOUS_NAME_WORDS = (GENERIC_WORDS - NON_NAME_WORDS) | KEEP_WORDS
@@ -371,7 +434,7 @@ LONG_DIGITS = re.compile(r"(?<![\d])\d(?:[\d]|[ -](?=\d)){5,}(?!\d)")
 CODE_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{1,3}-?\d{5,}(?!\w)")
 # Invisible characters that would split a name or an address: removed first.
 INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
-STREET = re.compile(
+STREET_NUMBER = re.compile(
     r"\b([A-ZÄÖÜ][^\W\d_]*(?:" + "|".join(STREET_SUFFIXES) + r")\.?)"
     r"[ \t]*\n?[ \t]*(\d{1,4}(?:[ \t]?[a-zA-Z](?![^\W_]))?)(?![^\W_])",
 )
@@ -607,6 +670,55 @@ def name_context(text: str, a: int, b: int, keep: bool, genitive: bool = False) 
     return UNCLEAR
 
 
+_POSTCODE_BEFORE = re.compile(r"(?<!\d)\d{5}[ \t]*(?:\r?\n[ \t>]*)?$")
+_HOUSE_NUMBER_BEFORE = re.compile(r"\d{1,4}[ \t]?[a-zA-Z]?[ \t]*,[ \t]*$")
+
+
+def place_context(text: str, a: int, b: int, keep: bool = False) -> str:
+    """Whether a town, company or street word equal to a generic word or a word the
+    agent reads ("Halle", "Hof", "Logistik") stands at text[a:b] as the name (NAME), as
+    the common word (COMMON) or cannot be told (UNCLEAR). The rule, in order:
+
+    1. NAME after a postcode (also on the line above: "06108 Halle") or after a house
+       number and a comma ("Am Ring 12, Halle").
+    2. COMMON inside a hyphenated compound ("Lager-Halle"); after an article, a
+       contraction, a possessive or a time preposition, also with one lower-case
+       adjective between ("in der Halle", "auf dem Hof", "in der großen Halle").
+    3. NAME after a place cue with no article between ("in Halle", "aus Hof",
+       "Baustelle Halle", "Firma Logistik").
+    4. For a word the agent reads (keep): COMMON when a neighbour (two words either side
+       in the same sentence) is a word the agent reads or holds a digit.
+    5. NAME on a line of one to three capitalised words (a signature or address line).
+    6. Anything else is UNCLEAR (the verifier blocks the case if the word stays).
+    """
+    if _POSTCODE_BEFORE.search(text[max(0, a - 16) : a]):
+        return NAME
+    line_start = text.rfind("\n", 0, a) + 1
+    line_end = text.find("\n", b)
+    line_end = len(text) if line_end < 0 else line_end
+    before, after, word = text[line_start:a], text[b:line_end], text[a:b]
+    if _HOUSE_NUMBER_BEFORE.search(before):
+        return NAME
+    if (a > 0 and text[a - 1] == "-") or after.startswith("-"):
+        return COMMON
+    sentence_before = re.split(r"[.!?;](?=\s)", before)[-1]
+    sentence_after = re.split(r"[.!?;](?=\s|$)", after)[0]
+    prev = _words_of(sentence_before)[-2:]
+    nxt = _words_of(sentence_after)[:2]
+    if prev and base_form(prev[-1]) in DETERMINERS:
+        return COMMON
+    if len(prev) == 2 and prev[-1].islower() and base_form(prev[0]) in DETERMINERS:
+        return COMMON
+    if prev and before.rstrip().endswith(prev[-1]) and base_form(prev[-1]) in PLACE_CUES:
+        return NAME
+    if keep and any(base_form(w) in KEEP_WORDS or any(c.isdigit() for c in w) for w in prev + nxt):
+        return COMMON
+    line_words = _words_of(before + word + after)
+    if len(line_words) <= 3 and all(w[:1].isupper() for w in line_words) and "\n" in text:
+        return NAME
+    return UNCLEAR
+
+
 @dataclass(frozen=True)
 class Verdict:
     """The verifier's answer: ok, or the kinds of what leaked (never the values)."""
@@ -654,6 +766,14 @@ class Pseudonymiser:
         self._collision = False
         self._slots: list[str] = []
         self._kept: set[str] = set()  # public values kept as they are (see `keep`)
+        # Joined forms (letters and digits only, base form) -> placeholder: what the
+        # squeeze pass replaces however the value is split, joined or glued.
+        self._squeezed: dict[str, str] = {}
+        self._from_address: set[str] = set()  # joined forms taken from an e-mail address
+        # A town, company or street that is one generic word or one word the agent
+        # reads ("Halle", "Logistik"): base form -> (placeholder, the agent reads it).
+        self._places: dict[str, tuple[str, bool]] = {}
+        self._emails: list[str] = []  # registered e-mail addresses, for the verifier
 
     # --- helpers -------------------------------------------------------------------
 
@@ -740,6 +860,8 @@ class Pseudonymiser:
         form = base_form(word)
         if word.isdigit() or len(form) < 2:
             return False
+        if kind == STREET and any(c.isdigit() for c in word):
+            return False  # a house number ("12a")
         if kind == PERSON:
             return form not in NON_NAME_WORDS
         return form not in GENERIC_WORDS
@@ -768,7 +890,7 @@ class Pseudonymiser:
         replaced = False
         for m in words:
             word, form = m[0], base_form(m[0])
-            if word.isdigit():
+            if word.isdigit() or (kind == STREET and any(c.isdigit() for c in word)):
                 outs.append(self.house_number(word) if kind == STREET else word)
                 continue
             if m not in named:
@@ -795,12 +917,24 @@ class Pseudonymiser:
             for k, m in enumerate(words)
             if base_form(m[0]) not in LEGAL_FORMS and base_form(m[0]) not in _CONNECTORS
         ]
-        if not replaced and kind == COMPANY and significant:
-            # Every word is generic ("Bau Service Nord GmbH"): one placeholder for all of
-            # them, used inside the phrase only.
-            first, last_ = significant[0], significant[-1]
+        # The name part of a street (without its house number) and of a town.
+        name_part = [k for k, m in enumerate(words) if not any(c.isdigit() for c in m[0])]
+        town = [k for k, m in enumerate(words) if not m[0].isdigit()]
+        core_idx = {COMPANY: significant, STREET: name_part, CITY: town}.get(kind, [])
+        if not replaced and core_idx:
+            # Every word is generic ("Bau Service Nord GmbH", "Am Damm 5", "Halle"): one
+            # placeholder for all of them, used inside the phrase; a single such word is
+            # replaced where it stands as the name (place_context).
+            first, last_ = core_idx[0], core_idx[-1]
             core = " ".join(base_form(m[0]) for m in words[first : last_ + 1])
-            stem = self._token("\x00" + core, kind, lambda: self._next(COMPANY), False)
+            make_stem = (
+                (lambda w=words[last_][0]: self._street_make(w))
+                if kind == STREET
+                else (lambda: self._next(kind))
+            )
+            stem = self._remember(self._token("\x00" + core, kind, make_stem, False))
+            if first == last_ and len(core) >= 2:
+                self._places.setdefault(core, (stem, core in KEEP_WORDS))
             outs[first] = stem
             for k in range(first + 1, last_ + 1):
                 outs[k] = ""
@@ -833,6 +967,12 @@ class Pseudonymiser:
                     run = []
                 if k >= 0:
                     run.append(k)
+            if significant[-1] - significant[0] + 1 > len(significant):
+                # "Bau & Service" for "Bau und Service GmbH": without the connectors
+                joined = "".join(words[k][0] for k in significant)
+                self._squeeze_variant(joined, rebuild(significant[0], significant[-1]))
+        elif kind == STREET and name_part:
+            spans.add((name_part[0], name_part[-1]))  # the street without its number
         for i, j in sorted(spans):
             if i == j:
                 continue
@@ -841,8 +981,45 @@ class Pseudonymiser:
             if base_form(fake) != base_form(real):
                 form = " ".join(base_form(m[0]) for m in words[i : j + 1])
                 self._token(form, kind, lambda f=fake: f, True)
+                self._squeeze_variant(real, fake)
+        for k, m in enumerate(words):
+            form = base_form(m[0])
+            if not outs[k] or base_form(outs[k]) == form:
+                continue
+            if self.distinctive(m[0]) and not (kind == PERSON and form in AMBIGUOUS_NAME_WORDS):
+                self._squeeze_variant(m[0], outs[k])  # "Brümmel kamp", split at a line
+            if kind == STREET and form.endswith("strase") and len(form) > 6:
+                # "Hauptstr." for "Hauptstraße"
+                short = re.sub(r"(?i)stra(?:ß|ss)e$", "str", outs[k])
+                self._token(form[:-6] + "str", STREET, lambda s=short: s, True)
+                self._squeeze_variant(re.sub(r"(?i)stra(?:ß|ss)e$", "str", m[0]), short)
+        if kind in (COMPANY, STREET, CITY) and len(core_idx) == 1 and replaced:
+            only = core_idx[0]
+            form = base_form(words[only][0])
+            if form in KEEP_WORDS:  # a town or company that is a word the agent reads
+                self._places.setdefault(form, (outs[only], True))
         self._known.append((kind, value, model))
         return placeholder
+
+    def _squeeze_variant(self, real: str, fake: str, address: bool = False) -> None:
+        """Register the joined form of a real value for the squeeze pass (from five
+        letters or digits on; shorter joined forms would match inside ordinary words)."""
+        squeezed, fake_squeezed = _rsqueeze(real), _rsqueeze(fake)
+        if len(squeezed) < LONG_TOKEN or fake_squeezed == squeezed:
+            return
+        if any(v in fake_squeezed for v in self._squeezed):
+            # The placeholder keeps another registered value's words ("Transport Süd
+            # Altmoor" for a found "Transport Süd UGhaus"): that value is replaced first.
+            return
+        if squeezed in self._from_address and not address:
+            # A company or person named like an e-mail domain or mailbox keeps its own
+            # placeholder, so the same company reads the same everywhere.
+            self._from_address.discard(squeezed)
+            self._squeezed[squeezed] = fake
+            return
+        if squeezed not in self._squeezed and address:
+            self._from_address.add(squeezed)
+        self._squeezed.setdefault(squeezed, fake)
 
     def _person_make(self, _word: str, i: int, n: int) -> str:
         return self._next("last" if n == 1 or i == n - 1 else "first")
@@ -891,10 +1068,28 @@ class Pseudonymiser:
             elif part:
                 self.city(part)
 
+    def _taken_numbers(self) -> set[str]:
+        """Registered numbers (also without leading zeros) and number placeholders: a
+        new placeholder must equal none of them, or it could hide a real number."""
+        out = set(self.placeholders)
+        for key in self._numbers:
+            out |= {key, key.lstrip("0") or key}
+        return out
+
+    def _fresh(self, make: Callable[[], str]) -> str:
+        taken = self._taken_numbers()
+        fake = make()
+        for _ in range(50):
+            if fake not in taken and (fake.lstrip("0") or fake) not in taken:
+                break
+            fake = make()
+        return fake
+
     def house_number(self, value: str) -> str:
         key = ("house", value)
         if key not in self._values:
-            self._values[key] = self._remember(str(self._rng.randint(1, 99)))
+            fake = self._fresh(lambda: str(self._rng.randint(1, 99)))
+            self._values[key] = self._remember(fake)
         return self._values[key]
 
     def postcode(self, value: str | None) -> str | None:
@@ -905,11 +1100,14 @@ class Pseudonymiser:
             return self.number(value)
         if digits not in self._numbers:
             while True:
-                fake = digits[:2] + "".join(str(self._rng.randint(0, 9)) for _ in range(3))
+                fake = self._fresh(
+                    lambda: digits[:2] + "".join(str(self._rng.randint(0, 9)) for _ in range(3))
+                )
                 if fake != digits:
                     break
             self._numbers[digits] = self._remember(fake)
             self._number_kinds[digits] = "postcode"
+            self._squeeze_variant(digits, fake)
         return self._numbers[digits]
 
     def number(self, value: str | None, keep: int = 0) -> str | None:
@@ -937,10 +1135,15 @@ class Pseudonymiser:
                 else:
                     out.append(ch)
             fake = "".join(out)
-            if re.sub(r"[\s-]", "", fake).upper() != key:
+            fake_key = re.sub(r"[\s-]", "", fake).upper()
+            if fake_key != key and fake_key not in self._taken_numbers():
                 break
         self._numbers[key] = self._remember(fake)
         self._number_kinds[key] = NUMBER
+        digits = re.sub(r"\D", "", key)
+        self._squeeze_variant(key, fake)
+        if len(digits.lstrip("0")) >= LONG_TOKEN:
+            self._squeeze_variant(digits.lstrip("0"), re.sub(r"\D", "", fake))
         return fake
 
     def order_number(self, value: str) -> str:
@@ -959,6 +1162,15 @@ class Pseudonymiser:
                     self.company(word)
             n = sum(1 for k in self._values if k[0] == CONTACT) + 1
             self._values[key] = self._remember(f"kontakt{n}@beispiel{n}.invalid")
+            self._emails.append(value)
+            # The local part and the domain on their own ("p.damm (at) ...",
+            # "logistik-west.example"): replaced by the squeeze pass.
+            local_words = [base_form(w) for w in _WORDS.findall(local)]
+            if not (len(local_words) == 1 and local_words[0] in _ROLE_LOCAL_WORDS):
+                self._squeeze_variant(local, self._remember(f"kontakt{n}"), address=True)
+            if domain and not _provider(domain):
+                self._squeeze_variant(domain, self._remember(f"beispiel{n}.invalid"), True)
+                self._squeeze_variant(label, self._remember(f"beispiel{n}"), address=True)
         return self._values[key]
 
     def url(self, value: str) -> str:
@@ -980,7 +1192,18 @@ class Pseudonymiser:
                     first = False
                 else:
                     out.append(ch)
-            self._values[key] = self._remember("".join(out))
+            fake = self._remember("".join(out))
+            self._values[key] = fake
+            # Its digits, also in the national form, wherever they stand later
+            # ("Tel030-123 45 67", glued to a word, other separators).
+            international = value.strip().startswith(("+", "00"))
+            bare = digits.lstrip("0")
+            national = "0" + bare[2:] if international and bare.startswith("49") else ""
+            for form in {digits, national} - {""}:
+                if form not in self._numbers and len(form) >= MIN_NUMBER:
+                    self._numbers[form] = self._remember(re.sub(r"\D", "", fake))
+                    self._number_kinds[form] = "phone"
+                    self._squeeze_variant(form.lstrip("0"), re.sub(r"\D", "", fake))
         return self._values[key]
 
     def iban(self, value: str) -> str:
@@ -1116,36 +1339,40 @@ class Pseudonymiser:
         return spans
 
     def _registered_numbers(self, s: str) -> str:
-        """Every registered number (any length, also postcodes), with up to three
-        separators of any kind between its characters (spaces, dashes, dots, slashes,
-        underscores, line breaks), before anything is protected:
+        """Every registered number (any length, also postcodes and phone digits), with
+        up to three separators of any kind between its characters (spaces, dashes, dots,
+        slashes, underscores, line breaks), with or without leading zeros, also glued to
+        letters ("K4711", "KdNr4711", "4711a"), before anything is protected:
 
         - after an identifier cue (NUMBER_LABEL: Kunde, Kd.-Nr., Servicepunkt, Auftrag,
-          Standort, Nr. ...) it is replaced, whatever shape it has ("Kunde 4711
-          Container", "Kunde 17 09 04");
+          Standort, Nr. ..., also glued: "SP12") it is replaced, whatever shape it has
+          ("Kunde 4711 Container", "Kunde 17 09 04");
         - where it coincides with a date, time, quantity, AVV code or kept value without
-          a cue it stays (the agent reads it; the verifier blocks the case for one of four
-          or more characters: ambiguous);
-        - elsewhere it is replaced from three characters on; one or two characters only
-          after a cue ("Servicepunkt 7", never "3 Container")."""
+          a cue and without a letter glued to it, it stays (the agent reads it; the
+          verifier blocks the case for one of four or more digits: ambiguous);
+        - elsewhere it is replaced from three digits on; one or two digits only after a
+          cue ("Servicepunkt 7", never "3 Container")."""
         if not self._numbers:
             return s
         protected = self._protected_spans(s)
         found: list[tuple[int, int, str]] = []
         taken: list[tuple[int, int]] = []
+        digits = _ascii_digits(s)
         for real in sorted(self._numbers, key=len, reverse=True):
             fake = self._numbers[real]
-            for m in re.finditer(
-                rf"(?<![^\W_]){self._number_pattern(real)}(?![^\W_])", s, re.IGNORECASE
-            ):
+            pattern, size = _number_rx(real, _NUMBER_GAP)
+            for m in re.finditer(pattern, digits, re.IGNORECASE):
                 a, b = m.span()
                 if any(a < tb and ta < b for ta, tb in taken):
                     continue
-                if self._number_kinds.get(real) == "postcode" and m[0].isdigit():
-                    continue  # POSTCODE below replaces it and learns the town after it
-                cued = re.search(rf"(?:{NUMBER_LABEL})$", s[max(0, a - 40) : a], re.IGNORECASE)
                 inside = any(a < pb and pa < b for pa, pb in protected)
-                if cued or (not inside and len(real) >= MIN_NUMBER):
+                if self._number_kinds.get(real) == "postcode" and m[0].isdigit() and not inside:
+                    exact = POSTCODE.match(s, a)
+                    if exact and exact.end() == b:
+                        continue  # POSTCODE below replaces it and learns the town after it
+                cued = re.search(rf"(?:{NUMBER_LABEL})$", s[max(0, a - 40) : a], re.IGNORECASE)
+                glued = _letter_beside(s, a, b, protected)
+                if cued or (size >= MIN_NUMBER and (glued or not inside)):
                     found.append((a, b, fake))
                     taken.append((a, b))
         out, last = [], 0
@@ -1154,6 +1381,41 @@ class Pseudonymiser:
             last = b
         out.append(s[last:])
         return "".join(out)
+
+    def _replace_squeezed(self, s: str) -> str:
+        """The squeeze pass: every registered value of five or more letters or digits
+        in its joined form ("bauservicenord", "amdamm", "pdamm", "47110"), found in the
+        text with everything but letters and digits removed, so however it is split,
+        joined, hyphenated, camel-cased or glued to other letters ("BauService Nord",
+        "LogistikWest", "Brümmel kamp", "logistik-west.example")."""
+        if not self._squeezed:
+            return s
+        folded = _fold(s)
+        chars: list[str] = []
+        where: list[int] = []
+        for k, ch in enumerate(folded.text):
+            if ch.isalnum():
+                chars.append(ch)
+            elif ch == _SLOT_OPEN or ch == _SLOT_CLOSE or ord(ch) >= _SLOT_BASE:
+                chars.append("\x00")  # a placeholder or protected value: a barrier
+            else:
+                continue
+            where.append(k)
+        squeezed = "".join(chars)
+        used = [False] * len(squeezed)
+        hits: list[tuple[int, int, str]] = []
+        for variant in sorted(self._squeezed, key=len, reverse=True):
+            start = squeezed.find(variant)
+            while start >= 0:
+                end = start + len(variant)
+                if not any(used[start:end]):
+                    used[start:end] = [True] * (end - start)
+                    a, b = folded.original(where[start], where[end - 1] + 1)
+                    hits.append((a, b, self._squeezed[variant]))
+                start = squeezed.find(variant, start + 1)
+        for a, b, fake in sorted(hits, reverse=True):
+            s = s[:a] + self._slot(_shape_case(s[a:b], fake)) + s[b:]
+        return s
 
     def _find_names(self, s: str) -> None:
         """Heuristics that find people and places nobody registered."""
@@ -1250,6 +1512,7 @@ class Pseudonymiser:
         """Ambiguous person name words ("Damm", "Freitag") where they stand as a name
         (name_context): NAME always; UNCLEAR unless the agent reads the word and the
         model did not flag it; COMMON never."""
+        s = self._replace_places(s)
         tokens = [t for t in self._tokens.values() if t.context and not t.standalone]
         if not tokens:
             return s
@@ -1269,6 +1532,24 @@ class Pseudonymiser:
                         s[last:a],
                         _shape_case(core[: len(core) - len(tail)], t.placeholder) + tail,
                     ]
+                    last = b
+            out.append(s[last:])
+            s = "".join(out)
+        return s
+
+    def _replace_places(self, s: str) -> str:
+        """A town, company or street that is one generic word or one word the agent
+        reads ("Halle", "Hof", "Logistik"), where it stands as the name (place_context:
+        "in Halle", "06108 Halle", "Am Ring 12, Halle"): NAME always; UNCLEAR unless the
+        agent reads the word; COMMON ("in der Halle", "auf dem Hof") never."""
+        for form, (placeholder, keep) in sorted(self._places.items(), key=lambda x: -len(x[0])):
+            folded = _fold(s)
+            out, last = [], 0
+            for m in re.finditer(rf"(?<![^\W_]){re.escape(form)}(?![^\W_])", folded.text):
+                a, b = folded.original(m.start(), m.end())
+                where = place_context(s, a, b, keep)
+                if where == NAME or (where == UNCLEAR and not keep):
+                    out += [s[last:a], _shape_case(s[a:b], placeholder)]
                     last = b
             out.append(s[last:])
             s = "".join(out)
@@ -1301,7 +1582,8 @@ class Pseudonymiser:
         s = self._protect_catalogue(s)
         s = self._protect(s)  # what the agent reads, before any number pattern
         self._find_names(s)
-        s = STREET.sub(self._street, s)
+        s = STREET_NUMBER.sub(self._street, s)
+        s = self._replace_squeezed(s)
         s = self._replace_tokens(s)
         s = POSTCODE.sub(lambda m: self._slot(self.postcode(m[0])), s)
         s = CODE_NUMBER.sub(lambda m: self._slot(self.number(m[0])), s)
@@ -1316,67 +1598,155 @@ class Pseudonymiser:
         house number "41" must not hide a real postcode "41234"), keeping every other
         character where it was."""
         for p in sorted(self.placeholders, key=len, reverse=True):
+            # a number or phone placeholder: also glued to letters ("SP571", "Tel030 ...")
+            numeric = bool(re.fullmatch(r"[\d \t()+./-]+", p)) and p[:1].isdigit()
             text = re.sub(
-                rf"(?<![^\W_]){re.escape(p)}(?![^\W_])",
+                rf"(?<!\d){re.escape(p)}(?!\d)"
+                if numeric
+                else rf"(?<![^\W_]){re.escape(p)}(?![^\W_])",
                 lambda m: _MASK * len(m[0]),
                 text,
                 flags=re.IGNORECASE,
             )
         return text
 
-    def _number_leaks(self, clean: str, masked: str) -> set[str]:
-        """Registered numbers, against the text with only separators between their
-        characters, before anything is treated as a date or quantity (the verifier does
-        not trust that protection): a leak after an identifier cue, anywhere from four
-        characters on, and from three where it is not part of a date, time, quantity or
-        AVV code. One or two characters are a leak after a cue only."""
+    def _number_leaks(
+        self, clean: str, masked: str, squeezed: str, regions: list[tuple[int, int]]
+    ) -> set[str]:
+        """Registered numbers (also postcodes and phone digits), compared by their
+        significant digits (leading zeros dropped):
+
+        - five or more: anywhere in the squeezed text, glued to anything;
+        - three or four: as a digit run with up to three separators between the digits
+          and any leading zeros, not inside a longer digit run, letters glued on either
+          side allowed ("K4711", "4711a"); a leak, except a three-digit run without a
+          cue and without a glued letter that lies whole inside a date, time, quantity,
+          AVV code or kept value ("8.15 Uhr", "815 Tonnen");
+        - one or two: the same run, a leak after an identifier cue (also glued: "SP12").
+        """
         leaks: set[str] = set()
         protected = None
         for real, kind in self._number_kinds.items():
-            pattern = _VERIFY_GAP.join(re.escape(c) for c in real)
-            for m in re.finditer(rf"(?<![^\W_]){pattern}(?![^\W_])", masked, re.IGNORECASE):
+            label = f"known:{kind}"
+            digits = re.sub(r"\D", "", real)
+            significant = digits.lstrip("0") or digits
+            if not real.isdigit():
+                whole = _squeeze(real)
+                if len(whole) >= SQUEEZE_MIN and _found(whole, squeezed, regions):
+                    leaks.add(label)
+                if len(significant) >= SQUEEZE_MIN and _found(significant, squeezed, regions):
+                    leaks.add(label)
+                body = _VERIFY_GAP.join(re.escape(c) for c in real)
+                for m in re.finditer(rf"(?<![^\W_]){body}(?![^\W_])", masked, re.IGNORECASE):
+                    before = masked[max(0, m.start() - 40) : m.start()]
+                    if re.search(rf"(?:{NUMBER_LABEL})$", before, re.I) or len(real) >= MIN_NUMBER:
+                        leaks.add(label)
+                        break
+                continue
+            if len(significant) >= SQUEEZE_MIN:
+                if _found(significant, squeezed, regions):
+                    leaks.add(label)
+                continue
+            body = _VERIFY_GAP.join(significant)
+            for m in re.finditer(rf"(?<!\d)(?:0{_VERIFY_GAP})*{body}(?!\d)", _ascii_digits(masked)):
                 a, b = m.span()
-                cued = re.search(rf"(?:{NUMBER_LABEL})$", masked[max(0, a - 40) : a], re.I)
-                if cued or len(real) >= 4:
-                    leaks.add(f"known:{kind}")
+                if re.search(rf"(?:{NUMBER_LABEL})$", masked[max(0, a - 40) : a], re.I):
+                    leaks.add(label)
                     break
-                if len(real) == 3:
+                if len(significant) < MIN_NUMBER:
+                    continue
+                if len(significant) == MIN_NUMBER:
                     if protected is None:
                         protected = self._protected_spans(clean)
-                    if not any(a < pb and pa < b for pa, pb in protected):
-                        leaks.add(f"known:{kind}")
-                        break
+                    # Whole inside a date, time or quantity, and no letter glued to it
+                    # but the unit's own ("8:15h"): read as that, unambiguous.
+                    if any(pa <= a and b <= pb for pa, pb in protected) and not _letter_beside(
+                        masked, a, b, protected
+                    ):
+                        continue
+                leaks.add(label)
+                break
         return leaks
 
-    def _context_leaks(self, masked: str, context: tuple) -> bool:
-        folded = _fold(masked)
-        for word, keep, everywhere in context:
-            for m in re.finditer(
-                rf"(?<![^\W_]){re.escape(word)}(?:'s|\u2019s|s)?(?![^\W_])", folded.text
-            ):
-                if everywhere:
-                    return True
-                a, b = folded.original(m.start(), m.end())
-                if name_context(masked, a, b, keep, genitive=m[0] != word) != COMMON:
-                    return True
+    def _context_leak(self, clean: str, masked: str, check: _Check) -> str | None:
+        """NAME where an ambiguous word stands as a name, UNCLEAR where that cannot be
+        told (both leaks), None where every occurrence is the common word."""
+        worst = None
+        if check.context:
+            folded = _fold(masked)
+            for word, keep, everywhere in check.context:
+                for m in re.finditer(
+                    rf"(?<![^\W_]){re.escape(word)}(?:'s|\u2019s|s)?(?![^\W_])", folded.text
+                ):
+                    if everywhere:
+                        return NAME
+                    a, b = folded.original(m.start(), m.end())
+                    where = name_context(masked, a, b, keep, genitive=m[0] != word)
+                    if where == NAME:
+                        return NAME
+                    if where == UNCLEAR:
+                        worst = UNCLEAR
+        if check.places:
+            folded = _fold(clean)
+            for word, keep in check.places:
+                for m in re.finditer(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])", folded.text):
+                    a, b = folded.original(m.start(), m.end())
+                    where = place_context(clean, a, b, keep)
+                    if where == NAME:
+                        return NAME
+                    if where == UNCLEAR:
+                        worst = UNCLEAR
+        return worst
+
+    def _number_collision(self) -> bool:
+        """A registered number equal to one of this case's number placeholders: a real
+        occurrence could be taken for the placeholder."""
+        fakes: set[str] = set()
+        for p in self.placeholders:
+            if re.fullmatch(r"[\d \t()+./-]+", p):
+                digits = re.sub(r"\D", "", p)
+                fakes |= {digits, digits.lstrip("0") or digits}
+        for real in self._number_kinds:
+            digits = re.sub(r"\D", "", real)
+            if digits and (digits in fakes or (digits.lstrip("0") or digits) in fakes):
+                return True
         return False
 
     def verify(self, texts: Iterable[str | None]) -> Verdict:
         """Fail closed: does any registered value or sensitive pattern remain? Does not
-        use the replacer's own matching: every registered value is checked again with
-        an independent normalisation (_Check), whether or not the replacer chose to
-        replace it. An ambiguous person name word is a leak wherever name_context does
-        not find it to be the common word (also where it cannot decide)."""
+        use the replacer's matching or normalisation. Every registered value is checked
+        again, whether or not the replacer chose to replace it (`_Check.of`):
+
+        - its squeezed variants of SQUEEZE_MIN or more letters or digits (squeeze: case,
+          diacritics, ß and ä/ae folded, everything but letters and digits removed) are
+          searched as substrings of the squeezed text, with no boundary at all; a hit
+          is a leak unless it lies whole inside one of this case's placeholders;
+        - shorter words and phrases as whole words (also split at a capital, joined);
+        - an ambiguous person name word with name_context, a town, company or street
+          that is one generic word with place_context: a leak where it stands as the
+          name, and where that cannot be told (`known:<kind>:unchecked`);
+        - registered numbers by their digits (`_number_leaks`);
+        - a value it cannot check at all is a leak (`known:<kind>:unchecked`).
+
+        Then the patterns (e-mail, URL, IBAN, phone, order and tax numbers, postcodes,
+        long digit runs, names after a salutation, large cities)."""
         leaks: set[str] = set()
-        if self._collision:
+        if self._collision or self._number_collision():
             leaks.add("collision")
-        checks = []
+        checks: list[tuple[str, _Check]] = []
         for kind, value, model in self._known:
             check = _Check.of(kind, value, model)
             if check is None:
                 leaks.add(f"known:{kind}:unchecked")
-            elif check.words or check.phrases or check.context:
+            elif not check.empty:
                 checks.append((kind, check))
+        for value in self._emails:
+            check = _Check.email(value)
+            if check is None:
+                leaks.add(f"known:{CONTACT}:unchecked")
+            elif not check.empty:
+                checks.append((CONTACT, check))
+        forms = sorted({_squeeze(p) for p in self.placeholders} - {""}, key=len, reverse=True)
         for raw in texts:
             if not raw:
                 continue
@@ -1393,15 +1763,23 @@ class Pseudonymiser:
             ):
                 if rx.search(masked):
                     leaks.add(f"pattern:{name}")
+            squeezed = _squeeze(clean)
+            regions = _regions(squeezed, forms)
             # Dates, times, quantities, AVV codes; recognised before our placeholders are
             # masked, so a placeholder "03" cannot break the date "2026-12-03" apart.
             public = self._mask(PROTECTED.sub(" ", clean))
             plain, camel = _Check.forms(public)
             for kind, check in checks:
-                if check.found_in(plain, camel) or (
-                    check.context and self._context_leaks(masked, check.context)
+                if any(_found(v, squeezed, regions) for v in check.subs) or check.found_in(
+                    plain, camel
                 ):
                     leaks.add(f"known:{kind}")
+                if check.context or check.places:
+                    where = self._context_leak(clean, masked, check)
+                    if where == NAME:
+                        leaks.add(f"known:{kind}")
+                    elif where == UNCLEAR:
+                        leaks.add(f"known:{kind}:unchecked")
             for m in SALUTATION.finditer(public):
                 name = m["name"] or m["capname"] or m["lowname"]
                 if any(base_form(w) not in GENERIC_WORDS for w in _WORDS.findall(name)):
@@ -1409,7 +1787,9 @@ class Pseudonymiser:
             for word in _WORDS.findall(public):
                 if base_form(word) in CITIES and self.distinctive(word):
                     leaks.add("pattern:city")
-            leaks |= self._number_leaks(clean, masked)
+            if not clean.isascii() and _mixed_script(clean):
+                leaks.add("pattern:mixed_script")
+            leaks |= self._number_leaks(clean, masked, squeezed, regions)
             unkept = public
             for kept in sorted(self._kept, key=len, reverse=True):
                 unkept = re.sub(self._kept_pattern(kept), " ", unkept)
@@ -1423,8 +1803,127 @@ class Pseudonymiser:
         return Verdict(not leaks, tuple(sorted(leaks)))
 
 
-# Between the characters of a registered number, for the verifier: separators only.
-_VERIFY_GAP = r"[ \t\r\n>./\-\u2010-\u2015_\u00a0]{0,3}"
+# --- the verifier's own normalisation ------------------------------------------------------
+#
+# Kept apart from the replacer's on purpose: the replacer folds "ä", "ae" and "a" to one
+# letter and works on words; the verifier expands "ä" to "ae", drops nothing but what is
+# not a letter or digit, and lets every "a", "o", "u" of a registered value match with
+# or without a following "e", and "ss" match "ss" or "s".
+
+# The threshold rule: a squeezed variant this long (letters or digits, in base form) is
+# searched as a substring of the squeezed text, with no boundary; shorter ones only as
+# whole words.
+SQUEEZE_MIN = 5
+_VERIFY_GAP = r"(?:_|[^\w\u25af]){0,3}"  # up to three non-letters, non-digits
+_V_SPECIAL = {
+    "æ": "ae", "œ": "oe", "ø": "oe", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "\u0131": "i",
+}  # fmt: skip
+
+
+def _squeeze(text: str) -> str:
+    """Case-folded, diacritics dropped, ä/ö/ü as ae/oe/ue, ß as ss, digits of any script
+    as 0-9, and everything that is not a letter or digit removed: "BauService-\\nNord"
+    -> "bauservicenord", "Müller" -> "mueller", "\uff14\uff17 11" -> "4711"."""
+    out: list[str] = []
+    for c in unicodedata.normalize("NFC", text):
+        if c.isascii():
+            if c.isalnum():
+                out.append(c.lower())
+            continue
+        digit = unicodedata.decimal(c, None)
+        if digit is not None:
+            out.append(str(digit))
+            continue
+        start = len(out)
+        for ch in unicodedata.normalize("NFKD", c.casefold()):
+            if ch == "̈" and len(out) > start and out[-1] in "aou":
+                out.append("e")
+                continue
+            if unicodedata.combining(ch):
+                continue
+            for x in _V_SPECIAL.get(ch, ch):
+                if x.isalnum():
+                    d = unicodedata.decimal(x, None)
+                    out.append(str(d) if d is not None else x)
+    return "".join(out)
+
+
+def _mixed_script(text: str) -> bool:
+    """A word that mixes Latin letters with letters of another script (a Latin name
+    with one Cyrillic or Greek look-alike letter): a spelling no normalisation folds;
+    the case blocks."""
+    for word in re.findall(r"[^\W\d_]+", text):
+        if word.isascii():
+            continue
+        latin = other = False
+        for c in word:
+            name = unicodedata.name(c, "")
+            if name.startswith("LATIN") or c.isascii():
+                latin = True
+            elif c.isalpha() and not name.startswith(("FULLWIDTH LATIN", "MODIFIER")):
+                other = True
+        if latin and other:
+            return True
+    return False
+
+
+@lru_cache(maxsize=4096)
+def _variant_rx(variant: str) -> re.Pattern:
+    """A squeezed variant as a pattern over squeezed text: each a/o/u with or without a
+    following e (Müller = Mueller = Muller), ss as ss or s; overlapping hits."""
+    parts, i = [], 0
+    while i < len(variant):
+        two = variant[i : i + 2]
+        if two in ("ae", "oe", "ue"):
+            parts.append(two[0] + "e?")
+            i += 2
+        elif variant[i] in "aou":
+            parts.append(variant[i] + "e?")
+            i += 1
+        elif two == "ss":
+            parts.append("ss?")
+            i += 2
+        else:
+            parts.append(re.escape(variant[i]))
+            i += 1
+    return re.compile(f"(?=({''.join(parts)}))")
+
+
+def _regions(squeezed: str, forms: list[str]) -> list[tuple[int, int]]:
+    """Where this case's placeholders stand in a squeezed text (a number placeholder
+    not inside a longer digit run), adjacent ones joined."""
+    out = []
+    for p in forms:
+        i = squeezed.find(p)
+        while i >= 0:
+            j = i + len(p)
+            if not (
+                (p[0].isdigit() and i > 0 and squeezed[i - 1].isdigit())
+                or (p[-1].isdigit() and j < len(squeezed) and squeezed[j].isdigit())
+            ):
+                out.append((i, j))
+            i = squeezed.find(p, i + 1)
+    # Placeholders standing side by side ("Musterulmenweg" + house number "45") form
+    # one region: a hit made only of placeholder characters is no leak.
+    merged: list[tuple[int, int]] = []
+    for a, b in sorted(out):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _found(variant: str, squeezed: str, regions: list[tuple[int, int]]) -> bool:
+    """A hit of the variant anywhere in the squeezed text that does not lie whole inside
+    one of this case's placeholders."""
+    for m in _variant_rx(variant).finditer(squeezed):
+        a, b = m.start(), m.start() + len(m[1])
+        if not any(ra <= a and b <= rb for ra, rb in regions):
+            return True
+    return False
+
+
 _CHECK_SPECIAL = str.maketrans(
     {"ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe", "\u0131": "i"}
 )
@@ -1433,13 +1932,36 @@ _CHECK_ENDING = r"(?:s|es|n|en)?"
 
 @dataclass(frozen=True)
 class _Check:
-    """How the verifier looks for one registered value: its own normalisation, kept
-    apart from the replacer's on purpose."""
+    """How the verifier looks for one registered value (the threshold rule):
 
-    phrases: tuple[str, ...]  # word runs that must not stand together
-    words: tuple[tuple[str, bool], ...]  # (word, inside other words too)
-    # ambiguous person name words: (word, the agent reads it, a leak anywhere)
+    - `subs`: squeezed variants of SQUEEZE_MIN or more letters/digits (in base form),
+      searched as substrings with no boundary: the whole value; every run of two or more
+      of a person's name words; the company without its legal forms and every run of two
+      or more of its significant words; the street without its house number (and
+      "...str" for "...straße"); the e-mail address, its local part and its domain (not
+      a public mail provider's); and each distinctive word (not a generic word, not a
+      word the agent reads);
+    - `phrases`, `words`: the shorter ones, as whole words in the word form (also split
+      at a capital; a phrase also joined into one word), with a plural or genitive
+      ending;
+    - `context`: a person name word equal to a generic word or a word the agent reads,
+      judged by name_context: (word, the agent reads it, a leak anywhere);
+    - `places`: a company, street or town whose whole name is one generic word or one
+      word the agent reads ("Logistik" of "Logistik GmbH", "Halle"), judged by
+      place_context: (word, the agent reads it).
+
+    A generic word that is part of a longer name ("Nord" of "Bau Service Nord") is not
+    checked on its own."""
+
+    subs: tuple[str, ...] = ()
+    phrases: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
     context: tuple[tuple[str, bool, bool], ...] = ()
+    places: tuple[tuple[str, bool], ...] = ()
+
+    @property
+    def empty(self) -> bool:
+        return not (self.subs or self.phrases or self.words or self.context or self.places)
 
     @staticmethod
     def form(text: str) -> str:
@@ -1460,76 +1982,140 @@ class _Check:
     def of(cls, kind: str, value: str, model: bool = False) -> _Check | None:
         """None: the value has a name word that cannot be checked safely (a single
         letter, say, of a value with nothing else to check)."""
-        words = cls.form(value).split()
-        if not words or all(w in LEGAL_FORMS for w in words):
-            return cls((), ())  # nothing that names anyone
+        tokens = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", value))
+        parts = [(cls.form(t).strip().replace(" ", ""), _squeeze(t)) for t in tokens]
+        parts = [(b, sq) for b, sq in parts if b and sq]
+        if not parts or all(b in LEGAL_FORMS for b, _ in parts):
+            return cls()  # nothing that names anyone ("GmbH & Co. KG")
+        subs: set[str] = set()
         phrases: set[str] = set()
-        checks: list[tuple[str, bool]] = []
+        words: set[str] = set()
         context: list[tuple[str, bool, bool]] = []
-        if len(words) > 1:
-            phrases.add(" ".join(words))
+        places: list[tuple[str, bool]] = []
 
-        def word_check(w: str) -> None:
-            if len(w) >= LONG_TOKEN:
-                checks.append((w, True))
-            elif len(w) >= 2:
-                checks.append((w, False))
+        def span(i: int, j: int) -> None:
+            bases = [parts[k][0] for k in range(i, j + 1)]
+            if len("".join(bases)) >= SQUEEZE_MIN:
+                subs.add("".join(parts[k][1] for k in range(i, j + 1)))
+            else:
+                phrases.add(" ".join(bases))
+
+        def alone(k: int) -> None:  # a distinctive word on its own
+            base, squeezed = parts[k]
+            if len(base) >= SQUEEZE_MIN:
+                subs.add(squeezed)
+            elif len(base) >= 2:
+                words.add(base)
 
         if kind == PERSON:
-            named = [i for i, w in enumerate(words) if w not in NON_NAME_WORDS and not w.isdigit()]
-            longer = [i for i in named if len(words[i]) >= 2]
-            phrases |= {
-                " ".join(words[i : j + 1]) for i in longer for j in longer if i < j <= i + 5
-            }
-            for i in longer:
-                w = words[i]
-                if w in AMBIGUOUS_NAME_WORDS:
-                    context.append((w, w in KEEP_WORDS, model and w not in KEEP_WORDS))
-                else:
-                    word_check(w)
-            if named and not longer and not phrases:
-                return None
-        elif kind == COMPANY:
-            sig = [
-                i
-                for i, w in enumerate(words)
-                if w not in LEGAL_FORMS and w not in _CONNECTORS and not w.isdigit()
+            named = [
+                k for k, (b, _) in enumerate(parts) if b not in NON_NAME_WORDS and not b.isdigit()
             ]
-            if sig and sig[-1] > sig[0]:
-                phrases.add(" ".join(words[sig[0] : sig[-1] + 1]))
-            run: list[int] = []
-            for i in [*sig, -1]:
-                if run and i != run[-1] + 1:
-                    if len(run) >= 2:
-                        phrases.add(" ".join(words[run[0] : run[-1] + 1]))
-                    run = []
-                if i >= 0:
-                    run.append(i)
-            for i in sig:
-                if words[i] not in GENERIC_WORDS and words[i] not in KEEP_WORDS:
-                    word_check(words[i])
-            if sig and not checks and not phrases and any(len(words[i]) < 2 for i in sig):
+            longer = [k for k in named if len(parts[k][0]) >= 2]
+            if named and not longer:
                 return None
-        else:
-            named = [w for w in words if w not in GENERIC_WORDS and not w.isdigit()]
-            for w in named:
-                if w in KEEP_WORDS:
-                    if len(words) == 1:
-                        checks.append((w, False))  # a whole name equal to a word we read
+            for i in longer:
+                for j in longer:
+                    if i < j <= i + 5:
+                        span(i, j)
+            for k in longer:
+                base = parts[k][0]
+                if base in AMBIGUOUS_NAME_WORDS:
+                    context.append((base, base in KEEP_WORDS, model and base not in KEEP_WORDS))
                 else:
-                    word_check(w)
-            if named and not checks and not phrases:
-                return None
-        return cls(tuple(sorted(phrases)), tuple(checks), tuple(context))
+                    alone(k)
+        else:
+            if kind == COMPANY:
+                core = [
+                    k
+                    for k, (b, _) in enumerate(parts)
+                    if b not in LEGAL_FORMS and b not in _CONNECTORS and not b.isdigit()
+                ]
+            elif kind == STREET:  # the street without its house number ("12a")
+                core = [k for k, (b, _) in enumerate(parts) if not any(c.isdigit() for c in b)]
+            else:
+                core = [k for k, (b, _) in enumerate(parts) if not b.isdigit()]
+            if not core:
+                return cls() if all(b.isdigit() for b, _ in parts) else None
+            if len(parts) >= 2:
+                span(0, len(parts) - 1)
+            if core[-1] > core[0]:
+                span(core[0], core[-1])
+            if kind == COMPANY:
+                if core[-1] - core[0] + 1 > len(core):  # without the connectors ("und")
+                    bases = [parts[k][0] for k in core]
+                    if len("".join(bases)) >= SQUEEZE_MIN:
+                        subs.add("".join(parts[k][1] for k in core))
+                    else:
+                        phrases.add(" ".join(bases))
+                run: list[int] = []
+                for k in [*core, -1]:
+                    if run and k != run[-1] + 1:
+                        if len(run) >= 2:
+                            span(run[0], run[-1])
+                        run = []
+                    if k >= 0:
+                        run.append(k)
+            if kind == STREET:
+                for k in core:
+                    base, squeezed = parts[k]
+                    if base.endswith("strase") and squeezed.endswith("strasse") and len(base) > 6:
+                        subs.add(squeezed[: -len("strasse")] + "str")  # "Hauptstr."
+            if len(core) == 1:
+                base = parts[core[0]][0]
+                if base in GENERIC_WORDS or base in KEEP_WORDS:
+                    places.append((base, base in KEEP_WORDS))
+                elif len(base) >= 2:
+                    alone(core[0])
+                elif not subs and not phrases:
+                    return None
+            else:
+                for k in core:
+                    if parts[k][0] not in GENERIC_WORDS and parts[k][0] not in KEEP_WORDS:
+                        alone(k)
+        return cls(
+            tuple(sorted(subs)),
+            tuple(sorted(phrases)),
+            tuple(sorted(words)),
+            tuple(context),
+            tuple(places),
+        )
+
+    @classmethod
+    def email(cls, value: str) -> _Check | None:
+        """An e-mail address: the whole address, the local part (unless it is a single
+        role word: "info", "dispo") and the domain (unless a public mail provider's)
+        with and without its top-level domain, each as a squeezed variant; shorter than
+        SQUEEZE_MIN, the address and the domain as whole words."""
+        local, _, domain = value.partition("@")
+        subs: set[str] = set()
+        phrases: set[str] = set()
+
+        def add(text: str, short_too: bool) -> None:
+            squeezed = _squeeze(text)
+            if len(cls.form(text).replace(" ", "")) >= SQUEEZE_MIN:
+                subs.add(squeezed)
+            elif short_too and len(squeezed) >= 2:
+                phrases.add(cls.form(text).strip())
+
+        add(value, True)
+        local_words = cls.form(local).split()
+        if local_words and not (len(local_words) == 1 and local_words[0] in _ROLE_LOCAL_WORDS):
+            add(local, False)
+        if domain and not _provider(domain):
+            add(domain, True)
+            add(domain.split(".")[0], False)
+        if not subs and not phrases:
+            return None
+        return cls(tuple(sorted(subs)), tuple(sorted(phrases)))
 
     def found_in(self, form: str, camel: str | None = None) -> bool:
-        for phrase in self.phrases:
-            if re.search(rf" {re.escape(phrase)}{_CHECK_ENDING} ", form):
-                return True
-        for word, inside in self.words:
-            if inside and word in form:
-                return True
-            for f in (form, camel) if camel else (form,):
+        for f in (form, camel) if camel else (form,):
+            for phrase in self.phrases:
+                joined = re.escape(phrase.replace(" ", ""))
+                if re.search(rf" (?:{re.escape(phrase)}|{joined}){_CHECK_ENDING} ", f):
+                    return True
+            for word in self.words:
                 if re.search(rf" {re.escape(word)}{_CHECK_ENDING} ", f):
                     return True
         return False

@@ -265,6 +265,7 @@ def test_the_verifier_does_not_trust_the_replacer(monkeypatch):
     ps.person("Mei Li")
     ps.number("123")
     monkeypatch.setattr(Pseudonymiser, "_replace_tokens", lambda self, s: s)
+    monkeypatch.setattr(Pseudonymiser, "_replace_squeezed", lambda self, s: s)
     monkeypatch.setattr(Pseudonymiser, "_registered_numbers", lambda self, s: s)
     for leak, kind in (
         ("Gruß, ANDRE KOWALCZYK", "known:person"),
@@ -478,7 +479,12 @@ def test_the_verifier_finds_registered_values_the_replacer_left(monkeypatch, reg
     """With every replacing pass switched off, the verifier still blocks (review F1)."""
     ps = p()
     getattr(ps, register[0])(register[1])
-    for name in ("_replace_tokens", "_registered_numbers", "_replace_context_names"):
+    for name in (
+        "_replace_tokens",
+        "_replace_squeezed",
+        "_registered_numbers",
+        "_replace_context_names",
+    ):
         monkeypatch.setattr(Pseudonymiser, name, lambda self, s: s)
     out = ps.text(leak)
     assert not ps.verify([out]).ok, leak
