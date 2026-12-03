@@ -319,6 +319,17 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
     def not_found(request: Request, title: str, message: str):
         return render(request, "error.html", status_code=404, title=title, message=message)
 
+    def burst_refused(request: Request):
+        # Burst mail is synthetic load-test mail: never a Feedback Case (nor the Benchmark).
+        return render(
+            request,
+            "error.html",
+            status_code=409,
+            title="Test mail",
+            message="This Inbound Mail is burst mail from the load test; it cannot be marked "
+            "as incorrect. Go back to the Inbox and pick another.",
+        )
+
     async def queue_job(request: Request, subject: str, job_id: uuid.UUID) -> None:
         publisher = await svc(request).publisher()
         if publisher is None:
@@ -414,6 +425,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
             default = mails[-1] if what is WhatWrong.REPLY_UNDERSTANDING else mails[0]
             chosen = next((m for m in mails if str(m.id) == values.get("mail")), None)
             mail = chosen or default
+        if mail is not None and mail.load_test:
+            return burst_refused(request)
         choices = await _choices(request, view) if what is WhatWrong.CUSTOMER_LOCATION else []
         expected, errors = expected_from_form(what, values, [c.key for c in choices])
         note, note_error = clean_note(values.get("note"))
@@ -466,6 +479,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 "Inbound Mail not found",
                 "This Inbound Mail does not exist. Go back to the Inbox and pick another.",
             )
+        if mail.load_test:
+            return burst_refused(request)
         return await _form(
             request, action=f"/inbound-mail/{mail_id}/feedback", mail=mail, view=view, mails=mails
         )
@@ -516,6 +531,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 "Conversation not found",
                 "This Conversation does not exist. Go back to the Inbox and pick another.",
             )
+        if mail.load_test:
+            return burst_refused(request)
         return await _form(
             request,
             action=f"/conversations/{conversation_id}/feedback",

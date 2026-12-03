@@ -140,6 +140,8 @@ class CaseBuilder:
         mail = await self._mails.get(claim["inbound_mail_id"]) if claim["inbound_mail_id"] else None
         if mail is None:
             return await self._block(case_id, "source_purged")
+        if mail.load_test:  # synthetic burst mail: never a Feedback Case, never to the model
+            return await self._block(case_id, "load_test")
         stage: Stage = claim["stage"]
         view = None
         if claim["conversation_id"] is not None:

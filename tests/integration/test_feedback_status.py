@@ -164,3 +164,66 @@ async def test_upgrade_replaces_free_text_dismiss_reasons_with_a_code(postgres_u
             await conn.run_sync(migrate("head"))
     finally:
         await engine.dispose()
+
+
+# --- burst (load-test) mail never becomes a Feedback Case ------------------------------------
+
+
+async def _burst_mail(sessions):
+    from sqlalchemy import update
+
+    from alc.db.models import InboundMailRow
+    from alc.db.repositories import SqlMailStore
+    from tests.fakes import fetched_mail
+
+    (mail_id,) = await SqlMailStore(sessions).insert_new([fetched_mail(77, subject="Burst 77")])
+    async with sessions.begin() as s:
+        await s.execute(
+            update(InboundMailRow)
+            .where(InboundMailRow.id == mail_id)
+            .values(load_test=True, simulated=True)
+        )
+    return mail_id
+
+
+def test_burst_mail_cannot_be_marked_incorrect(web):  # noqa: F811
+    client, settings = web
+    mail_id = client.portal.call(_in_db(settings, _burst_mail))
+    _login(client)
+    page = client.get(f"/inbound-mail/{mail_id}").text
+    assert f"/inbound-mail/{mail_id}/feedback" not in page
+    form = client.get(f"/inbound-mail/{mail_id}/feedback")
+    assert form.status_code == 409
+    token = _csrf(client.get("/feedback").text)
+    r = client.post(
+        f"/inbound-mail/{mail_id}/feedback",
+        data={"csrf_token": token, "what": "category", "expected_category": "Reklamation"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 409
+
+    async def cases(sessions):
+        return await SqlFeedbackStore(sessions).list_cases()
+
+    assert client.portal.call(_in_db(settings, cases)) == []
+
+
+async def test_a_case_about_burst_mail_is_blocked_by_the_worker(sessions):
+    from alc.domain.feedback import Stage, WhatWrong
+
+    mail_id = await _burst_mail(sessions)
+    feedback = SqlFeedbackStore(sessions)
+    case_id = await feedback.create_case(
+        stage=Stage.CLASSIFICATION,
+        what_wrong=WhatWrong.CATEGORY,
+        inbound_mail_id=mail_id,
+        conversation_id=None,
+        expected={"category": "Reklamation"},
+        note="",
+        actor="admin",
+    )
+    builder = _builder(sessions)
+    assert await builder.process(case_id) == "blocked"
+    case = await feedback.get_case(case_id)
+    assert case.blocked_reason == "load_test" and case.input is None
+    assert builder._spans.texts == []  # nothing of it reached the model
