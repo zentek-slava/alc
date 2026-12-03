@@ -78,9 +78,16 @@ capabilities:
       {{- end }}
 {{- end }}
 {{- with $ }}
-# LangGraph and LangChain send traces (with mail text) to LangSmith when this is true
-# in the environment; ALC never does (checklist A5, A7).
+# LangGraph and LangChain send traces (with mail text) to LangSmith when any of these is
+# true in the environment; ALC never does (checklist A5, A7). langsmith reads the *_V2
+# names before the others, so all four are forced (tests/test_infra.py).
+- name: LANGSMITH_TRACING_V2
+  value: "false"
+- name: LANGCHAIN_TRACING_V2
+  value: "false"
 - name: LANGSMITH_TRACING
+  value: "false"
+- name: LANGCHAIN_TRACING
   value: "false"
 - name: DATABASE_URL
   value: "postgresql+asyncpg://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@alc-postgres:5432/{{ .Values.postgres.database }}"

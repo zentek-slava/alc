@@ -347,6 +347,14 @@ def test_every_secret_key_a_component_reads_is_named_in_the_example():
 # --- review fixes: tracing, access log, migrate egress, secrets documented ---------
 
 APP_COMPONENTS = ["web", "poller", "worker", "scheduler", "migrate"]
+# Every name langsmith reads for its switch (langsmith.utils.tracing_is_enabled): the
+# *_TRACING_V2 names win over *_TRACING, so one forced name alone is not enough.
+TRACING_SWITCHES = [
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING_V2",
+    "LANGSMITH_TRACING",
+    "LANGCHAIN_TRACING",
+]
 
 
 @needs_helm
@@ -355,7 +363,15 @@ def test_langsmith_tracing_is_switched_off_explicitly(manifests, component):
     """No trace of a graph run (it would hold mail text) leaves for LangSmith, whatever
     a developer's environment says (checklist A5, A7)."""
     env = {e["name"]: e.get("value") for e in _container(manifests, component)["env"]}
-    assert env["LANGSMITH_TRACING"] == "false"
+    for name in TRACING_SWITCHES:
+        assert env[name] == "false", name
+
+
+def test_the_image_switches_tracing_off_too():
+    """An image run outside the chart (docker run) traces nothing either."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    for name in TRACING_SWITCHES:
+        assert re.search(rf"^\s*{name}=false\b", dockerfile, re.M), name
 
 
 @needs_helm
