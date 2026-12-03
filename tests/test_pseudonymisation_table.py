@@ -52,6 +52,7 @@ class Row:
     expected: dict = field(default_factory=dict)
     model: dict = field(default_factory=dict)
     received_at: datetime = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+    stage: Stage = Stage.DETAILS
 
 
 ROWS = [
@@ -150,6 +151,34 @@ ROWS = [
     Row("expected-field-typed-by-a-person", "Bitte tauschen.", ("Petersen",), expected={"fields": {"container": "7 m³ Mulde Baustelle Petersen"}}, model={"Petersen": "person"}),
     Row("draft-fields-from-the-model", "Bitte tauschen.", ("Petersen", "Yilmaz"), draft={"waste_type": "Bauschutt Baustelle Petersen", "container": "Mulde Zimmerei Yilmaz"}, model={"Petersen": "person", "Yilmaz": "company"}),
     Row("candidate-free-text", "Bitte tauschen.", ("Okafor",), entry={"container": "7 m³ Mulde bei Okafor"}, model={"Okafor": "person"}),
+    # --- third review (F1): the reviewer's reproductions -----------------------------------
+    Row("generic-surname-damm", "Rückfragen an Damm (Polier).\n\nGruß\nDamm", ("Damm",), sender="Peter Damm"),
+    Row("generic-surname-damm-model", "Rückfragen an Damm (Polier).\n\nGruß\nDamm", ("Damm",), sender="Peter Damm", model={"Damm": "person"}),
+    Row("generic-surname-hof", "Rückfragen an Hof (Polier).\n\nGruß\nHof", ("Hof",), sender="Peter Hof"),
+    Row("generic-surname-post", "Rückfragen an Post (Polier).\n\nGruß\nPost", ("an Post", "\\nPost\""), sender="Peter Post"),  # "post" is in a key name
+    Row("generic-surname-west", "Rückfragen an West (Polier).\n\nGruß\nWest", ("West",), sender="Peter West"),
+    Row("generic-surname-alone-unclear", "Damm hat angerufen, bitte tauschen.", ("Damm",), sender="Peter Damm"),
+    Row("generic-surname-common-use-kept", "Die Mulde steht am Damm.\nGruß\nDamm", ("Gruß\\nDamm",), ("am Damm",), sender="Peter Damm"),
+    Row("keep-word-surname-unclear-blocks", "Freitag hat angerufen, bitte tauschen.", outcome="blocked", sender="Paul Freitag"),
+    Row("keep-word-surname-unclear-model", "Freitag hat angerufen, bitte tauschen.", ("Freitag hat",), sender="Paul Freitag", model={"Freitag": "person"}),
+    Row("all-generic-company-logistik-west", "Hier ist die Logistik West, bitte Container tauschen.", ("Logistik West",), entry={"customer_name": "Logistik West AG"}),
+    Row("all-generic-company-bau-service-nord", "Hier ist die Bau Service Nord, bitte Container tauschen.", ("Bau Service Nord",), entry={"customer_name": "Bau Service Nord GmbH"}),
+    Row("all-generic-company-nord-entsorgung", "Hier ist die Nord Entsorgung, bitte Container tauschen.", ("Nord Entsorgung",), entry={"customer_name": "Nord Entsorgung GmbH"}),
+    Row("all-generic-company-hof-recycling", "Hier ist die Hof Recycling, bitte Container tauschen.", ("Hof Recycling",), entry={"customer_name": "Hof Recycling GmbH"}),
+    Row("all-generic-company-line-break", "Hier ist die Logistik\nWest, bitte tauschen.", ("Logistik West",), entry={"customer_name": "Logistik West AG"}),
+    Row("all-generic-company-model", "Hier ist die Logistik West, bitte Container tauschen.", ("Logistik West",), entry={"customer_name": "Logistik West AG"}, model={"Logistik West": "company"}),
+    Row("number-4711-quantity-shape", "Kunde 4711 Container tauschen", ("4711",), entry={"customer_number": "4711"}),
+    Row("number-4711-label", "Kundennummer 4711 Mulde voll", ("4711",), entry={"customer_number": "4711"}),
+    Row("number-815-service-point", "Servicepunkt 815 Tonnen leeren", ("815",), entry={"service_point": "815"}),
+    Row("number-170904-avv-shape-cued", "Kunde 17 09 04 Mulde tauschen", ("17 09 04", "170904"), entry={"customer_number": "170904", "avv_code": "20 03 01"}),
+    Row("number-170904-avv-shape-uncued-blocks", "Bitte 17 09 04 abholen.", outcome="blocked", entry={"customer_number": "170904", "avv_code": "20 03 01"}),
+    Row("number-short-quantities-kept", "Servicepunkt 3 bitte: 3 Container um 10:00 Uhr.", ("Servicepunkt 3",), ("3 Container um 10:00 Uhr",), entry={"service_point": "3"}),
+    Row("reply-interpretation-location-street", "Ja, bitte wie immer an Am Hafen 5.", ("Hafen",), stage=Stage.REPLY_INTERPRETATION, entry={"location_street": "Am Hafen 5"}, draft={"location_address": "Am Hafen 5, 80999 Musterstadt", "state": DraftState.CONFIRMED}),
+    Row("line-break-hyphen-name", "Bitte Groß-\nmann anrufen, wegen der Mulde.", ("Groß",), sender="Anna Großmann"),
+    Row("line-break-hyphen-quoted", "Ok.\n> Bitte Groß-\n> mann anrufen, wegen der Mulde.", ("Groß",), sender="Anna Großmann"),
+    Row("short-name-camel-compound", "Die KochBau hat angerufen.", ("Koch",), sender="Hans Koch"),
+    Row("short-name-genitive-and-hyphen", "Kochs Mulde und die Koch-Bau.", ("Koch",), sender="Hans Koch"),
+    Row("avv-description-free-text", "Bitte tauschen.", ("Okafor",), entry={"avv_description": "Bauabfälle nach Absprache mit Okafor"}, model={"Okafor": "person"}),
     Row("note-grows-past-500", "Bitte tauschen.", ("a1@x.example",), note=" ".join(f"a{i}@x.example" for i in range(40))[:500]),
 ]  # fmt: skip
 
@@ -240,7 +269,7 @@ async def build(row: Row, finder: FakeSpanFinder | None = None):
     view = NS(draft=NS(**draft), mails=[mail], replies=[])
     claim = {
         "id": uuid.uuid4(),
-        "stage": Stage.DETAILS,
+        "stage": row.stage,
         "inbound_mail_id": mail.id,
         "conversation_id": draft["conversation_id"],
         "expected": row.expected,
@@ -378,3 +407,53 @@ async def test_a_case_keeps_the_received_day_in_berlin_not_the_minute(received, 
     # the replay reads the same Berlin day and weekday as the live agent did
     replayed = _mail(feedback.done["pseudonymised_input"]).received_at
     assert berlin_date(replayed) == berlin_date(received)
+
+
+async def test_more_spans_than_one_answer_holds_are_asked_again_in_halves_not_dropped():
+    """An answer over MAX_SPANS is never cut (review O10): the part is shown again in two
+    halves; the names in both halves are replaced."""
+    from alc.adapters.spans import MAX_SPANS, TooManySpans
+
+    class Overflowing(FakeSpanFinder):
+        async def find(self, text):
+            found = await super().find(text)
+            if len(text) > 1000:
+                raise TooManySpans(MAX_SPANS + 1)
+            return found
+
+    body = "Bitte tauschen. " * 50 + "Yilmaz ruft an. " + "Bitte tauschen. " * 50 + "Okafor auch."
+    row = Row(
+        "overflow", body, ("Yilmaz", "Okafor"), model={"Yilmaz": "person", "Okafor": "person"}
+    )
+    outcome, feedback, finder = await build(row, Overflowing(words=row.model))
+    assert outcome == "done", feedback.blocked
+    assert len(finder.texts) > 1
+    blob = json.dumps(feedback.done, ensure_ascii=False)
+    assert not survives("Yilmaz", blob) and not survives("Okafor", blob)
+
+
+async def test_an_answer_over_max_spans_that_cannot_be_split_blocks_the_case():
+    from alc.adapters.spans import MAX_SPANS, TooManySpans
+
+    class AlwaysOverflowing(FakeSpanFinder):
+        async def find(self, text):
+            await super().find(text)
+            raise TooManySpans(MAX_SPANS + 1)
+
+    outcome, feedback, _ = await build(
+        Row("overflow-blocks", "Bitte tauschen."), AlwaysOverflowing()
+    )
+    assert outcome == "blocked" and feedback.blocked == "too_long" and feedback.done is None
+
+
+async def test_the_span_finder_refuses_an_answer_over_max_spans():
+    from alc.adapters.spans import MAX_SPANS, OpenAISpanFinder, TooManySpans, _Span, _Spans
+
+    class Model:
+        configured = True
+
+        async def _parse(self, purpose, system, user, schema):
+            return _Spans(spans=[_Span(text=f"N{i}", kind="person") for i in range(MAX_SPANS + 1)])
+
+    with pytest.raises(TooManySpans):
+        await OpenAISpanFinder(Model()).find("Bitte tauschen.")

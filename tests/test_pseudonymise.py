@@ -265,7 +265,7 @@ def test_the_verifier_does_not_trust_the_replacer(monkeypatch):
     ps.person("Mei Li")
     ps.number("123")
     monkeypatch.setattr(Pseudonymiser, "_replace_tokens", lambda self, s: s)
-    monkeypatch.setattr(Pseudonymiser, "_known_numbers", lambda self, s, **_: s)
+    monkeypatch.setattr(Pseudonymiser, "_registered_numbers", lambda self, s: s)
     for leak, kind in (
         ("Gruß, ANDRE KOWALCZYK", "known:person"),
         ("Gruss, Kowalczyks Team", "known:person"),
@@ -321,16 +321,21 @@ def test_a_kept_code_does_not_hide_a_phone_number_or_address_around_it(text):
     assert not ps.verify([text]).ok
 
 
-def test_reply_readable_content_survives_and_known_numbers_inside_it_do_not_block():
-    ps = p()
-    ps.number("2026")  # a registered number equal to a year
-    ps.number("170904")  # and one equal to a catalogue code
+def test_reply_readable_content_survives_and_a_registered_number_inside_it_blocks():
+    """A registered number equal to a year or a catalogue code, with no identifier cue
+    before it, cannot be told from the date or code: the text stays readable, and the
+    verifier blocks the case as ambiguous (review F1). Without such a number it passes."""
     text = (
         "Gesendet: Montag, 3. März 2026 10:00\n"
         "AVV 17 09 04 und Abfallschlüssel 170904, KW 50, 3 x 7 cbm, 1.100 l, 14 Uhr"
     )
-    out = ps.text(text)
-    assert out == text and ps.verify([out]).ok
+    plain = p()
+    assert plain.text(text) == text and plain.verify([text]).ok
+    for registered in ("2026", "170904"):
+        ps = p()
+        ps.number(registered)
+        out = ps.text(text)
+        assert out == text and "known:number" in ps.verify([out]).leaks
 
 
 def test_a_postcode_after_d_is_replaced_with_its_town():
@@ -392,12 +397,16 @@ def test_a_registered_number_in_any_separator_spelling_is_replaced(spelling):
 @pytest.mark.parametrize(
     "text", ["bitte 500123 Container", "Nr 123456 Stück", "Nr. 12.34.56", "am 123456 Uhr"]
 )
-def test_a_registered_number_that_looks_like_a_quantity_is_still_replaced(text):
+def test_a_registered_number_that_looks_like_a_quantity_is_replaced_or_blocks(text):
+    """After a cue, or where it is no quantity, it is replaced; an un-cued one in a
+    quantity's shape ("500123 Container") stays and blocks the case as ambiguous."""
     ps = p()
     ps.number("500123")
     ps.number("123456")
     out = ps.run([text])
-    assert "500123" not in out[0] and "123456" not in out[0].replace(".", "")
+    replaced = "500123" not in out[0] and "123456" not in out[0].replace(".", "")
+    assert replaced or "known:number" in ps.verify(out).leaks
+    assert replaced == (text != "bitte 500123 Container")
     assert not ps.verify([text]).ok  # the verifier does not trust the protection
 
 
@@ -440,3 +449,65 @@ def test_real_streets_and_towns_never_equal_a_placeholder_given_out_earlier(seed
     assert ps.verify(out).ok, ps.verify(out).leaks
     assert not any(stem in common for stem in STREET_STEMS)
     assert not any(name in ("Birkenfelde", "Lerchenau", "Steinmarkt") for name in CITY_NAMES)
+
+
+# --- third review (F1): the verifier on its own --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "register, leak",
+    [
+        (("person", "Peter Damm"), "Rückfragen an Damm (Polier)."),
+        (("person", "Peter Damm"), "Danke.\n\nGruß\nDamm"),
+        (("person", "Peter Hof"), "Herr Hof ruft an."),
+        (("person", "Paul Freitag"), "Freitag hat angerufen."),
+        (("person", "Paul Freitag"), "Freitags Mulde steht hinten."),
+        (("person", "Anna Großmann"), "Bitte Groß-\nmann anrufen."),
+        (("person", "Hans Koch"), "Die KochBau ruft an."),
+        (("company", "Logistik West AG"), "Hier ist die Logistik\nWest."),
+        (("company", "Bau Service Nord GmbH"), "die bau-service nord ruft an"),
+        (("number", "4711"), "Kunde 47 11 Container tauschen"),
+        (("number", "4711"), "Bitte 4711 Container"),  # a quantity's shape: ambiguous
+        (("number", "170904"), "Kunde 17 09 04 Mulde"),
+        (("number", "815"), "Servicepunkt 815 Tonnen leeren"),
+        (("number", "815"), "Bitte 815 prüfen"),
+        (("number", "7"), "Servicepunkt 7 leeren"),
+    ],
+)
+def test_the_verifier_finds_registered_values_the_replacer_left(monkeypatch, register, leak):
+    """With every replacing pass switched off, the verifier still blocks (review F1)."""
+    ps = p()
+    getattr(ps, register[0])(register[1])
+    for name in ("_replace_tokens", "_registered_numbers", "_replace_context_names"):
+        monkeypatch.setattr(Pseudonymiser, name, lambda self, s: s)
+    out = ps.text(leak)
+    assert not ps.verify([out]).ok, leak
+
+
+@pytest.mark.parametrize(
+    "register, text",
+    [
+        (("person", "Peter Hof"), "Bitte die Mulde am Hof abstellen."),
+        (("person", "Paul Freitag"), "Bitte am Freitag holen, Freitag 10 Uhr passt."),
+        (("person", "Paul Freitag"), "freitags geht es nicht"),
+        (("person", "Lena Holz"), "Holz"),
+        (("number", "3"), "Bitte 3 Container um 10:00 Uhr"),
+        (("number", "10"), "Bitte 3 Container um 10:00 Uhr"),
+        (("number", "815"), "Bitte 815 Liter"),
+    ],
+)
+def test_the_common_word_or_a_quantity_is_no_leak(register, text):
+    ps = p()
+    getattr(ps, register[0])(register[1])
+    out = ps.text(text)
+    assert out == text and ps.verify([out]).ok
+
+
+def test_a_model_span_equal_to_a_registered_generic_name_is_never_dropped():
+    ps = p()
+    ps.person("Peter Damm")
+    seen = ps.text("Die Mulde steht am Damm.")  # the common word: left for the model
+    assert "am Damm" in seen
+    assert ps.add_spans([("Damm", PERSON)], seen) == 1  # registered: never dropped
+    out = ps.text("Die Mulde steht am Damm.")
+    assert "Damm" not in out and ps.verify([out]).ok

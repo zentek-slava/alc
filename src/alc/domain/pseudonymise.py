@@ -14,17 +14,31 @@ model found (`add_spans`), then `verify` everything that will be stored.
 The layers, in order:
 
 1. **Structured knowns.** The caller registers what it knows to be sensitive (the
-   Sender's name and address, the candidates' Customer names, streets, postcodes, cities
-   and numbers). They are matched spelling-insensitively: any case, every Latin
-   diacritic (é = e, ø = o), umlauts written as ä/ae/a, ß as ß/ss, across line breaks
-   and hyphens. A name of several words is replaced as a whole phrase, even when every
-   word is generic ("Bau Service Nord GmbH") or a word the agent reads ("Paul Freitag").
-   On their own, distinctive words of five or more letters are replaced inside longer
-   words too ("Kranzstraße"); shorter ones as whole words with a genitive or plural
-   ending ("Kochs", "Koch's"). Words the agent must read (weekdays, waste types) and
-   two-letter names ("Li") are replaced only in context: in the registered phrase and
-   after Herr/Frau. Registered numbers of three or more characters are replaced
-   wherever they stand alone; shorter ones only after a number label ("Servicepunkt 7").
+   Sender's name and address, the candidates' and the draft's Customer and Location
+   names, streets, postcodes, cities and numbers). They are matched
+   spelling-insensitively: any case, every Latin diacritic (é = e, ø = o), umlauts
+   written as ä/ae/a, ß as ß/ss, across line breaks, hyphens and words broken at a line
+   end ("Groß-\nmann"). A name of several words is replaced as a whole phrase, and so is
+   every run of two or more of a person's name words ("Meyer-Damm"). A company is also
+   registered without its legal forms and as each run of its significant words
+   ("Logistik West" of "Logistik West AG"); a company whose words are all generic gets
+   one placeholder for all of them. On their own, distinctive words of five or more
+   letters are replaced inside longer words too ("Kranzstraße"); shorter ones as whole
+   words with a genitive or plural ending ("Kochs", "Koch's") and at a capital inside a
+   compound ("KochBau"). A person's name word equal to a generic word ("Damm", "Hof",
+   "Post", "West") or to a word the agent reads ("Freitag", "Holz") is replaced where it
+   stands as a name (`name_context`: after a salutation, title, greeting or closing, in
+   a signature, before a role in brackets, after "an"/"von" without an article ...);
+   where its place cannot be decided a generic word is replaced too, a word the agent
+   reads is left (and the verifier blocks the case); the common word ("am Hof", "am
+   Freitag") stays. Two-letter names ("Li") are replaced only in context (the phrase,
+   after Herr/Frau). Registered numbers of any length are matched with up to three
+   separators between their characters (spaces, dashes, dots, slashes, underscores,
+   line breaks) before anything is protected: after an identifier cue ("Kunde",
+   "Kd.-Nr.", "Servicepunkt", "Auftrag", "Standort", "Nr." ...) always replaced; where
+   they coincide with a date, time, quantity, AVV code or kept value without a cue they
+   stay (and from four characters on the verifier blocks the case as ambiguous);
+   elsewhere replaced from three characters on, one or two characters only after a cue.
 2. **Patterns.** E-mail addresses, URLs, IBANs, phone numbers, order numbers (EN + 8
    digits), tax ids, postcodes (also "D-12345", with the town after them), street +
    house number, names after Herr/Frau, a greeting or a closing, in quoted-reply
@@ -37,14 +51,28 @@ The layers, in order:
    codes ("17 09 04", "AVV 170904", "17 06 05*"), and the case's own `keep` values.
 3. **Model spans** (`add_spans`): an LLM lists remaining sensitive spans of the text it
    is shown (never a rewritten text); they are registered like knowns and the texts are
-   pseudonymised again from the originals. A two-letter name the model flags is then
-   replaced everywhere.
+   pseudonymised again from the originals. A span equal to a registered value or made of
+   registered name words is never dropped; a generic name word the model flags is then
+   replaced everywhere, a word the agent reads wherever it is not the common word; a
+   two-letter name everywhere. A span of only generic words is taken as a phrase when it
+   has two or more words.
 4. **Verifier** (`verify`): fails closed and does not trust the replacer. It checks the
-   output against every registered value with its own normalisation (case, diacritics,
-   whitespace, hyphens; substrings with word boundaries), and against the patterns. A
-   registered value still present (also a two-letter name standing alone that nothing
-   replaced), a value it cannot check, or a pattern match that is not one of this
-   case's own placeholders is a leak; the caller then stores no text at all.
+   output against every registered value, whether or not the replacer chose to replace
+   it, with its own normalisation (case, diacritics, whitespace, hyphens, line-end
+   hyphenation, compounds split at a capital; phrases and words with word boundaries,
+   long words inside other words), every company in its reduced forms, every ambiguous
+   person name word wherever `name_context` does not find the common word, every
+   registered number in the raw text with only separators between its digits (after a
+   cue; anywhere from four characters on; from three outside a date or quantity), and
+   the patterns. A registered value still present, a value it cannot check, or a
+   pattern match that is not one of this case's own placeholders is a leak; the caller
+   then stores no text at all.
+
+What it cannot guarantee (listed in docs/compliance/checklist.md): a name nobody
+registered that the patterns and the model both miss; a registered number of one or two
+digits without a cue (it cannot be told from any small number); a company name that is a
+single generic word ("Logistik GmbH": checked with its legal form only); an ambiguous
+person name word in the common word's place ("auf dem Hof" for Herr Hof) stays.
 """
 
 from __future__ import annotations
@@ -104,6 +132,53 @@ KEEP_WORDS = {
     "dammstoffe", "asbest", "dachpappe", "beton", "ziegel", "fliesen", "keramik",
     "ja", "nein", "bitte", "danke", "bestatigt", "passt", "gerne",
 }  # fmt: skip
+# Words of a person's name field that are never the person's name: legal forms,
+# salutations and titles, roles and departments, small words and mail words. Every other
+# word of a registered person name is a name word, even one equal to a generic word
+# ("Damm", "Hof", "Post", "West") or to a word the agent reads ("Freitag", "Holz"):
+# those are ambiguous and replaced and verified by their context (`name_context`).
+NON_NAME_WORDS = LEGAL_FORMS | {
+    "herr", "herrn", "frau", "hr", "fr", "dr", "prof", "dipl", "ing", "kaufm", "mfg",
+    "firma", "bauleitung", "bauleiter", "polier", "geschaftsfuhrung", "geschaftsfuhrer",
+    "inhaber", "inhaberin", "ppa", "zusammen", "allerseits", "team", "office", "info",
+    "kontakt", "mail", "bestellung", "auftrag", "auftrage", "dispo", "disposition",
+    "noreply", "no", "reply", "einkauf", "buchhaltung", "kundenservice", "abteilung",
+    "zentrale", "filiale", "verwaltung",
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "von", "vom", "zum", "zur",
+    "am", "an", "im", "in", "bei", "fur", "mit", "auf", "und", "oder", "the", "of", "and",
+    "aus", "nach", "zu", "ich", "wir", "sie", "ihr", "ihre", "ihren", "ihnen", "uns",
+    "euch", "van", "ter",
+    "de", "com", "net", "org", "eu", "www", "http", "https", "gmx", "web", "gmail",
+    "googlemail", "outlook", "hotmail", "yahoo", "online", "t", "freenet", "icloud",
+}  # fmt: skip
+# Roles that, after a name in brackets or after a comma, mark the word before as a name.
+ROLE_WORDS = {
+    "polier", "polierin", "bauleiter", "bauleiterin", "bauleitung", "disposition", "dispo",
+    "disponent", "disponentin", "geschaftsfuhrer", "geschaftsfuhrerin", "inhaber",
+    "inhaberin", "vorarbeiter", "vorarbeiterin", "fahrer", "fahrerin", "einkauf",
+    "buchhaltung", "projektleiter", "projektleiterin", "architekt", "architektin",
+    "sekretariat", "assistenz", "kollege", "kollegin", "mitarbeiter", "mitarbeiterin",
+    "sachbearbeiter", "sachbearbeiterin", "leitung", "leiter", "leiterin", "werkstatt",
+}  # fmt: skip
+# Words that join a company's name words ("Müller und Partner", "Haus am See").
+_CONNECTORS = {
+    "der", "die", "das", "den", "dem", "des", "von", "vom", "zum", "zur", "am", "an", "im",
+    "in", "bei", "fur", "mit", "auf", "the", "of", "and", "und",
+}  # fmt: skip
+# Words before a noun that make it the common word, not a name ("am Hof", "dem Damm").
+DETERMINERS = {
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
+    "eines", "am", "im", "vom", "zum", "zur", "beim", "ins", "ans", "aufs", "ubers",
+    "unser", "unsere", "unseren", "unserem", "unserer", "euer", "eure", "euren", "ihr",
+    "ihre", "ihren", "ihrem", "ihrer", "sein", "seine", "seinen", "seinem", "seiner",
+    "mein", "meine", "meinen", "meinem", "dein", "deine", "kein", "keine", "keinen",
+    "keinem", "jeden", "jede", "jedem", "jeder", "diesen", "diese", "diesem", "dieser",
+    "dieses", "welche", "welchen", "nachsten", "nachste", "kommenden", "kommende",
+    "letzten", "letzte", "ubernachsten", "bis", "ab", "seit", "gegen", "vor", "uber",
+    "the", "a", "this", "next", "last", "every", "until", "on", "by", "from",
+}  # fmt: skip
+# Before a word, these make it a name when no determiner stands between ("an Damm").
+WEAK_NAME_CUES = {"an", "von", "bei", "mit", "fur", "durch", "via", "per", "ruckfragen"}
 # Large German cities: a city in a signature is replaced even when nothing else knew it.
 CITIES = {
     "berlin", "hamburg", "munchen", "koln", "frankfurt", "stuttgart", "dusseldorf",
@@ -166,7 +241,7 @@ MIN_TOKEN = 3  # replaced on its own from this many letters; two letters only in
 MIN_NUMBER = 3  # a registered number this long is replaced wherever it stands alone
 LONG_NUMBER = 5  # ... and from this long even where it looks like a date or quantity
 # Between the characters of a registered number: up to three separators of any kind.
-_NUMBER_GAP = r"[ \t./\-\u2010-\u2015_]{0,3}"
+_NUMBER_GAP = r"[ \t\r\n>./\-\u2010-\u2015_\u00a0]{0,3}"
 # Endings a name takes in running text: "Kochs", "Koch's", "Müllers", "Petersen".
 _ENDINGS = ("'s", "\u2019s", "es", "en", "s", "n", "'", "\u2019")
 
@@ -206,11 +281,22 @@ class _Folded:
         return self.starts[a], self.ends[b - 1]
 
 
+# A word broken at a line end ("Groß-\nmann", also in a quoted line "Groß-\n> mann"):
+# matched as one word. A capital after the break is a compound ("Koch-\nBau"), kept.
+LINE_BREAK_HYPHEN = re.compile(r"(?<=[^\W\d_])-[ \t]*\r?\n[ \t>]*(?=[a-zäöüß])")
+
+
 def _fold(s: str) -> _Folded:
     chars: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
+    skip: set[int] = set()
+    if "\n" in s:
+        for m in LINE_BREAK_HYPHEN.finditer(s):
+            skip.update(range(m.start(), m.end()))
     for i, c in enumerate(s):
+        if i in skip:
+            continue
         for ch in _fold_char(c):
             chars.append(ch)
             starts.append(i)
@@ -242,6 +328,13 @@ LEGAL_FORMS = {base_form(w) for w in LEGAL_FORMS}
 GENERIC_WORDS = {base_form(w) for w in GENERIC_WORDS}
 KEEP_WORDS = {base_form(w) for w in KEEP_WORDS}
 CITIES = {base_form(w) for w in CITIES}
+NON_NAME_WORDS = {base_form(w) for w in NON_NAME_WORDS}
+ROLE_WORDS = {base_form(w) for w in ROLE_WORDS}
+DETERMINERS = {base_form(w) for w in DETERMINERS}
+WEAK_NAME_CUES = {base_form(w) for w in WEAK_NAME_CUES}
+# A name word that equals a generic word or a word the agent reads: replaced and
+# verified by its context (name_context), never left to chance.
+AMBIGUOUS_NAME_WORDS = (GENERIC_WORDS - NON_NAME_WORDS) | KEEP_WORDS
 
 
 def _shape_case(source: str, placeholder: str) -> str:
@@ -369,9 +462,15 @@ COMPANY_NAME = re.compile(
 )
 # A short registered number is replaced only after one of these labels.
 NUMBER_LABEL = (
-    r"\b(?:Kunden?(?:-?(?:nummer|nr\.?))?|Kd\.?[ -]?Nr\.?|KdNr\.?|Servicepunkt|Leistungsort"
-    r"|Standort(?:-?(?:nummer|nr\.?))?|SP|Nr\.?)[ \t.:#-]*"
+    r"\b(?:Kunden?(?:-?(?:nummer|nr\.?))?|Kd\.?[ -]?Nr\.?|KdNr\.?|Kundennr\.?|Servicepunkt"
+    r"(?:-?(?:nummer|nr\.?))?|Leistungsort|Standort(?:-?(?:nummer|nr\.?))?|SP|Nr\.?|Nummer"
+    r"|Auftrag(?:s-?(?:nummer|nr\.?))?|Bestell(?:-?(?:nummer|nr\.?))|Vertrag(?:s-?(?:nummer"
+    r"|nr\.?))?|Objekt(?:-?(?:nummer|nr\.?))?|Location(?:[ -]?ID)?|ID|Platz(?:-?nr\.?)?"
+    r"|Behälter(?:-?nr\.?)|Containernummer|Container-?Nr\.?)[ \t.:#-]*"
 )
+# A lower-case letter followed by a capital: where a compound "KochBau" is split.
+_CAMEL = re.compile(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])")
+_CAMEL_MARK = "\x1f"
 # Placeholders already inserted are parked behind private-use characters, which no
 # pattern matches, and put in at the very end.
 _SLOT_OPEN, _SLOT_CLOSE, _SLOT_BASE = "\ue000", "\ue001", 0xF0000
@@ -389,6 +488,123 @@ class _Token:
     form: str
     placeholder: str
     standalone: bool  # matched on its own; otherwise only inside a phrase
+    # An ambiguous person name word (AMBIGUOUS_NAME_WORDS), replaced by its context
+    # (name_context) instead: "keep" if the agent reads it, "model" if the model flagged it.
+    context: bool = False
+    keep: bool = False
+    model: bool = False
+
+
+# --- where a word stands: name or common word --------------------------------------------
+
+NAME = "name"  # a name: replaced, and a leak if it stays
+COMMON = "common"  # the common word ("am Hof", "am Freitag"): kept
+UNCLEAR = "unclear"  # cannot be decided: replaced unless the agent reads the word, a leak
+
+_ROLE_AFTER = re.compile(
+    r"^[ \t]*(?:\(|,[ \t]*|[ \t]-[ \t]|[ \t]*/[ \t]*)[ \t]*(?P<role>[^\W\d_]+)", re.IGNORECASE
+)
+_STRONG_BEFORE = re.compile(
+    r"(?:\b(?:herrn?|frau|hr\.|fr\.|kollegen?|kollegin|dr\.|prof\.|mr\.?|mrs\.?|ms\.?)"
+    r"[ \t]*(?:(?:dr|prof)\.[ \t]*)*(?:(?:von|van|de|zu|vom|ter)(?:[ \t]+(?:der|den))?[ \t]+)?"
+    r"|(?:^|[.!?;:,][ \t]*)[ \t>]*(?:hallo|hi|hey|moin|servus|liebe[rs]?|dear|guten[ \t]+tag"
+    r"|sehr[ \t]+geehrte[rs]?|i\.[ \t]?a\.|i\.[ \t]?v\.|ppa\.|" + _GREETING + r")\b[ \t,]*"
+    r"(?:[^\W\d_]+\.?[ \t]+){0,2}"
+    r"|^[ \t>]*(?:von|from|an|to|cc|gesendet[ \t]+von)[ \t]*:[ \t]*\"?(?:[^\W\d_]+[ \t,]+){0,2}"
+    r"|\b[A-ZÄÖÜ]\.[ \t]*)$",
+    re.IGNORECASE,
+)
+_NAME_AFTER = re.compile(r"^[ \t]*(?:<|schrieb\b|wrote\b|\[mailto)", re.IGNORECASE)
+_CLOSING_LINE = re.compile(
+    r"^[ \t>]*(?:" + _GREETING + r"|danke|vielen[ \t]+dank|thanks)\b[^\n]{0,40}$", re.IGNORECASE
+)
+
+
+def _words_of(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", text)
+
+
+def name_context(text: str, a: int, b: int, keep: bool, genitive: bool = False) -> str:
+    """Whether the word at text[a:b] stands as a name (NAME), as the common word
+    (COMMON) or cannot be told (UNCLEAR). The rule, in order:
+
+    1. NAME after a salutation or title (Herr, Frau, Dr., Kollege), after a greeting or
+       closing on its line (Hallo, Gruß, MfG, i. A., possibly with a first name between),
+       in a quoted-reply header (Von:, An:), after an initial ("P."), before a role
+       in brackets or after a comma ("(Polier)", ", Bauleiter"), before "schrieb" or an
+       address in angle brackets, or on one of the three lines below a closing formula
+       when that line holds at most four words.
+    2. For a word the agent reads (keep): COMMON when a neighbour (two words either side
+       in the same sentence) is a word the agent reads or holds a digit ("Freitag 10
+       Uhr", "Mulde mit Holz", "Freitag passt").
+    3. NAME after an/von/bei/mit/für with no article ("Rückfragen an Damm").
+    4. COMMON after an article, a contraction, a possessive or a time preposition, also
+       with one lower-case adjective between ("am Hof", "dem neuen Damm", "bis
+       Freitag"); inside a hyphenated compound ("Recycling-Hof"); written in lower case;
+       or when the whole text is this one word (a field value such as "Holz").
+    5. A line of one to three capitalised words: NAME for a generic word, UNCLEAR for a
+       word the agent reads.
+    6. Anything else is UNCLEAR.
+
+    A word the agent reads with a genitive "s" (`genitive`) is a NAME before a
+    capitalised noun ("Freitags Mulde") and otherwise the adverb ("freitags"), COMMON.
+    """
+    if genitive and keep:
+        # "Freitags Mulde": a possessive name before a noun; "freitags", "Freitags geht
+        # es" is the adverb.
+        follows = re.match(r"[ \t]+([^\W\d_]+)", text[b:])
+        return NAME if follows and follows[1][:1].isupper() else COMMON
+    line_start = text.rfind("\n", 0, a) + 1
+    line_end = text.find("\n", b)
+    line_end = len(text) if line_end < 0 else line_end
+    before, after, word = text[line_start:a], text[b:line_end], text[a:b]
+    if _STRONG_BEFORE.search(before) or _NAME_AFTER.match(after):
+        return NAME
+    role = _ROLE_AFTER.match(after)
+    if role and base_form(role["role"]) in ROLE_WORDS:
+        return NAME
+    if line_start > 0:
+        recent = [ln for ln in text[:line_start].split("\n")[:-1][-3:] if ln.strip()]
+        line_words = _words_of(before + word + after)
+        if (
+            recent
+            and any(_CLOSING_LINE.match(ln) for ln in recent)
+            and len(line_words) <= 4
+            and (
+                all(w[:1].isupper() for w in line_words)
+                or not any(
+                    base_form(w) in KEEP_WORDS | DETERMINERS | NON_NAME_WORDS
+                    for w in line_words
+                    if w != word
+                )
+            )
+            and not re.search(r"\d", before + after)
+        ):
+            return NAME
+    # Neighbours within the sentence only.
+    sentence_before = re.split(r"[.!?;](?=\s)", before)[-1]
+    sentence_after = re.split(r"[.!?;](?=\s|$)", after)[0]
+    prev = _words_of(sentence_before)[-2:]
+    nxt = _words_of(sentence_after)[:2]
+    if keep and any(base_form(w) in KEEP_WORDS or any(c.isdigit() for c in w) for w in prev + nxt):
+        return COMMON
+    tail = before.rstrip()
+    if prev and tail.endswith(prev[-1]) and base_form(prev[-1]) in WEAK_NAME_CUES:
+        return NAME
+    if prev and base_form(prev[-1]) in DETERMINERS:
+        return COMMON
+    if len(prev) == 2 and prev[-1].islower() and base_form(prev[0]) in DETERMINERS:
+        return COMMON
+    if (a > 0 and text[a - 1] == "-") or after.startswith("-"):
+        return COMMON
+    if word[:1].islower():
+        return COMMON
+    if _words_of(text) == [word]:
+        return COMMON  # the whole text is this word: a field value ("Holz")
+    line_words = _words_of(before + word + after)
+    if len(line_words) <= 3 and all(w[:1].isupper() for w in line_words) and "\n" in text:
+        return UNCLEAR if keep else NAME
+    return UNCLEAR
 
 
 @dataclass(frozen=True)
@@ -432,7 +648,7 @@ class Pseudonymiser:
         self._numbers: dict[str, str] = {}  # normalised real -> placeholder
         self._number_kinds: dict[str, str] = {}
         self._values: dict[tuple[str, str], str] = {}  # (kind, real) -> placeholder
-        self._known: list[tuple[str, str]] = []  # (kind, real value) for the verifier
+        self._known: list[tuple[str, str, bool]] = []  # (kind, value, model) to verify
         self.placeholders: set[str] = set()
         self._placeholder_bases: set[str] = set()
         self._collision = False
@@ -479,12 +695,31 @@ class Pseudonymiser:
             and base not in KEEP_WORDS
         )
 
-    def _token(self, form: str, kind: str, make: Callable[[], str], standalone: bool) -> str:
+    def _token(
+        self,
+        form: str,
+        kind: str,
+        make: Callable[[], str],
+        standalone: bool,
+        *,
+        context: bool = False,
+        keep: bool = False,
+        model: bool = False,
+    ) -> str:
         """Register one word or phrase (in base form); returns its placeholder."""
         known = self._tokens.get(form)
         if known is not None:
-            if standalone and not known.standalone:
-                self._tokens[form] = _Token(kind, form, known.placeholder, True)
+            upgraded = _Token(
+                known.kind,
+                form,
+                known.placeholder,
+                known.standalone or standalone,
+                context=(known.context or context) and not (known.standalone or standalone),
+                keep=known.keep or keep,
+                model=known.model or model,
+            )
+            if upgraded != known:
+                self._tokens[form] = upgraded
                 self._matcher = None
             return known.placeholder
         if form in self._placeholder_bases:
@@ -493,58 +728,120 @@ class Pseudonymiser:
         placeholder = make()
         while base_form(placeholder) == form:
             placeholder = make()
-        self._tokens[form] = _Token(kind, form, placeholder, standalone)
+        self._tokens[form] = _Token(
+            kind, form, placeholder, standalone, context=context, keep=keep, model=model
+        )
         self._matcher = None
         if " " not in form:
             self._remember(placeholder)
         return placeholder
 
+    def _name_word(self, word: str, kind: str) -> bool:
+        form = base_form(word)
+        if word.isdigit() or len(form) < 2:
+            return False
+        if kind == PERSON:
+            return form not in NON_NAME_WORDS
+        return form not in GENERIC_WORDS
+
     def _name(
         self, value: str | None, kind: str, make: Callable[[str, int, int], str], model=False
     ) -> str | None:
-        """Register a name of one or more words and return its placeholder. Distinctive
-        words are replaced on their own too; words the agent reads and two-letter words
-        only inside the whole phrase (two-letter words on their own when the model
-        flagged them)."""
+        """Register a name of one or more words and return its placeholder.
+
+        Distinctive words are replaced on their own too. A person's name word equal to a
+        generic word or a word the agent reads ("Damm", "Freitag") is replaced where it
+        stands as a name (name_context), everywhere once the model flagged a generic one.
+        Other words the agent reads and two-letter words are replaced inside the whole
+        phrase (two-letter words on their own when the model flagged them). Every run of
+        two or more name words is registered as a phrase too ("Meyer-Damm" of "Anna
+        Meyer-Damm"), and a company also without its legal forms ("Logistik West" of
+        "Logistik West AG"); a company whose words are all generic gets one placeholder
+        for all of them."""
         if not value or not value.strip():
             return value
         words = list(_WORDS.finditer(value))
         if words and all(base_form(m[0]) in LEGAL_FORMS for m in words):
             return value  # "GmbH & Co. KG" alone identifies nobody
-        named = [m for m in words if not m[0].isdigit() and base_form(m[0]) not in GENERIC_WORDS]
-        out, last, replaced = [], 0, False
+        named = [m for m in words if self._name_word(m[0], kind)]
+        outs: list[str] = []
+        replaced = False
         for m in words:
             word, form = m[0], base_form(m[0])
-            out.append(value[last : m.start()])
-            last = m.end()
             if word.isdigit():
-                out.append(self.house_number(word) if kind == STREET else word)
-            elif form in GENERIC_WORDS or len(form) < 2:
-                out.append(word)
-            else:
+                outs.append(self.house_number(word) if kind == STREET else word)
+                continue
+            if m not in named:
+                outs.append(word)
+                continue
+            i = named.index(m)
+            make_one = lambda w=word, i=i: make(w, i, len(named))  # noqa: E731
+            if kind == PERSON and form in AMBIGUOUS_NAME_WORDS:
+                keep = form in KEEP_WORDS
+                placeholder = self._token(
+                    form, kind, make_one, model and not keep, context=True, keep=keep, model=model
+                )
+            elif kind == PERSON or form not in KEEP_WORDS:
                 standalone = self.distinctive(word) or (
                     model and len(form) >= 2 and form not in KEEP_WORDS
                 )
-                i = named.index(m)
-                placeholder = self._token(
-                    form, kind, lambda w=word, i=i: make(w, i, len(named)), standalone
-                )
-                out.append(_shape_case(word, placeholder))
-                replaced = True
-        out.append(value[last:])
-        placeholder = "".join(out)
-        if not replaced and kind == COMPANY:
-            # Every word is generic ("Bau Service Nord GmbH"): the first one that is not a
-            # legal form gets a placeholder, used inside this phrase only.
-            first = next((m for m in words if base_form(m[0]) not in LEGAL_FORMS), None)
-            if first is not None:
-                stem = self._token(
-                    "\x00" + base_form(first[0]), kind, lambda: self._next(COMPANY), False
-                )
-                placeholder = value[: first.start()] + stem + value[first.end() :]
-        if len(words) >= 2 and placeholder != value:
-            self._token(" ".join(base_form(m[0]) for m in words), kind, lambda: placeholder, True)
-        self._known.append((kind, value))
+                placeholder = self._token(form, kind, make_one, standalone)
+            else:  # a word the agent reads in a company, street or town: phrase only
+                placeholder = self._token(form, kind, make_one, False)
+            outs.append(_shape_case(word, placeholder))
+            replaced = True
+        significant = [
+            k
+            for k, m in enumerate(words)
+            if base_form(m[0]) not in LEGAL_FORMS and base_form(m[0]) not in _CONNECTORS
+        ]
+        if not replaced and kind == COMPANY and significant:
+            # Every word is generic ("Bau Service Nord GmbH"): one placeholder for all of
+            # them, used inside the phrase only.
+            first, last_ = significant[0], significant[-1]
+            core = " ".join(base_form(m[0]) for m in words[first : last_ + 1])
+            stem = self._token("\x00" + core, kind, lambda: self._next(COMPANY), False)
+            outs[first] = stem
+            for k in range(first + 1, last_ + 1):
+                outs[k] = ""
+
+        def rebuild(i: int, j: int) -> str:
+            out = [outs[i]]
+            for k in range(i + 1, j + 1):
+                gap = value[words[k - 1].end() : words[k].start()]
+                out.append(("" if not outs[k] and not outs[k - 1] else gap) + outs[k])
+            return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
+
+        placeholder = (
+            value[: words[0].start()] + rebuild(0, len(words) - 1) + value[words[-1].end() :]
+            if words
+            else value
+        )
+        spans: set[tuple[int, int]] = set()
+        if len(words) >= 2:
+            spans.add((0, len(words) - 1))
+        if kind == PERSON:
+            ends = [words.index(m) for m in named]
+            spans |= {(i, j) for i in ends for j in ends if i < j and j - i <= 5}
+        elif kind == COMPANY and significant:
+            spans.add((significant[0], significant[-1]))
+            run: list[int] = []
+            for k in [*significant, -1]:
+                if run and k != run[-1] + 1:
+                    if len(run) >= 2:
+                        spans.add((run[0], run[-1]))
+                    run = []
+                if k >= 0:
+                    run.append(k)
+        for i, j in sorted(spans):
+            if i == j:
+                continue
+            real = value[words[i].start() : words[j].end()]
+            fake = rebuild(i, j)
+            if base_form(fake) != base_form(real):
+                form = " ".join(base_form(m[0]) for m in words[i : j + 1])
+                self._token(form, kind, lambda f=fake: f, True)
+        self._known.append((kind, value, model))
         return placeholder
 
     def _person_make(self, _word: str, i: int, n: int) -> str:
@@ -572,11 +869,27 @@ class Pseudonymiser:
     def _street_word(self, word: str) -> None:
         if self.distinctive(word):
             self._token(base_form(word), STREET, lambda: self._street_make(word), True)
-            self._known.append((STREET, word))
+            self._known.append((STREET, word, False))
 
     def street(self, value: str | None, model: bool = False) -> str | None:
         """A street with house number: the street words and the number are replaced."""
         return self._name(value, STREET, self._street_make, model)
+
+    def address(self, value: str | None) -> None:
+        """Register a one-line address as the directory writes it ("Am Hafen 5, 80999
+        Musterstadt"): the street with its house number, the postcode and the town."""
+        if not value:
+            return
+        for part in re.split(r"[,;\n]+", value):
+            part = part.strip()
+            m = re.fullmatch(r"(?:D-)?(\d{5})\s+(.+)", part)
+            if m:
+                self.postcode(m[1])
+                self.city(m[2])
+            elif re.search(r"\d", part):
+                self.street(part)
+            elif part:
+                self.city(part)
 
     def house_number(self, value: str) -> str:
         key = ("house", value)
@@ -721,11 +1034,17 @@ class Pseudonymiser:
                     self.number(text)
                     taken += 1
                 continue
-            if not any(
-                len(base_form(w)) >= 2 and base_form(w) not in GENERIC_WORDS | KEEP_WORDS
-                for w in words
-                if not w.isdigit()
+            registered = self._is_registered(words)
+            letters = [base_form(w) for w in words if not w.isdigit()]
+            if not registered and not any(
+                len(w) >= 2 and w not in GENERIC_WORDS | KEEP_WORDS for w in letters
             ):
+                # Only generic words: taken as a phrase when it has two or more words
+                # that are not all words the agent reads ("Logistik West"), else dropped.
+                if len(letters) < 2 or all(w in KEEP_WORDS | LEGAL_FORMS for w in letters):
+                    continue
+                self.company(text, model=True)
+                taken += 1
                 continue
             if kind == CONTACT and "@" in text:
                 self.email(text)
@@ -733,6 +1052,18 @@ class Pseudonymiser:
                 self.known_text(text, kind if kind in (PERSON, STREET, CITY) else COMPANY, True)
             taken += 1
         return taken
+
+    def _is_registered(self, words: list[str]) -> bool:
+        """Whether a span is a registered value or made of registered name words: such
+        a span is never dropped (add_spans)."""
+        forms = [base_form(w) for w in words]
+        if not forms:
+            return False
+        if " ".join(forms) in self._tokens:
+            return True
+        names = {f for f, t in self._tokens.items() if t.kind == PERSON and " " not in f}
+        known = {" ".join(base_form(w) for w in _WORDS.findall(v)) for _, v, _ in self._known}
+        return " ".join(forms) in known or all(f in names for f in forms)
 
     def keep(self, value: str | None) -> str | None:
         """A public value the case keeps unchanged on purpose (a waste catalogue code
@@ -773,32 +1104,56 @@ class Pseudonymiser:
     def _protect(self, s: str) -> str:
         return PROTECTED.sub(lambda m: self._slot(m[0]), s)
 
-    def _known_numbers(self, s: str, long_only: bool = False) -> str:
-        """Registered numbers with any separators between their characters. Long ones
-        (LONG_NUMBER) go before the protection of dates and quantities, so "500123
-        Container" cannot hide a customer number; shorter ones after it."""
+    def _number_pattern(self, real: str) -> str:
+        return _NUMBER_GAP.join(re.escape(c) for c in real)
+
+    def _protected_spans(self, s: str) -> list[tuple[int, int]]:
+        """Where dates, times, quantities, AVV codes and kept values stand in `s`."""
+        spans = [m.span() for m in PROTECTED.finditer(s)]
+        spans += [m.span() for m in AVV.finditer(s)]
+        for kept in self._kept:
+            spans += [m.span() for m in re.finditer(self._kept_pattern(kept), s)]
+        return spans
+
+    def _registered_numbers(self, s: str) -> str:
+        """Every registered number (any length, also postcodes), with up to three
+        separators of any kind between its characters (spaces, dashes, dots, slashes,
+        underscores, line breaks), before anything is protected:
+
+        - after an identifier cue (NUMBER_LABEL: Kunde, Kd.-Nr., Servicepunkt, Auftrag,
+          Standort, Nr. ...) it is replaced, whatever shape it has ("Kunde 4711
+          Container", "Kunde 17 09 04");
+        - where it coincides with a date, time, quantity, AVV code or kept value without
+          a cue it stays (the agent reads it; the verifier blocks the case for one of four
+          or more characters: ambiguous);
+        - elsewhere it is replaced from three characters on; one or two characters only
+          after a cue ("Servicepunkt 7", never "3 Container")."""
+        if not self._numbers:
+            return s
+        protected = self._protected_spans(s)
+        found: list[tuple[int, int, str]] = []
+        taken: list[tuple[int, int]] = []
         for real in sorted(self._numbers, key=len, reverse=True):
-            if self._number_kinds.get(real) == "postcode":
-                continue  # POSTCODE below, also after "D-"
-            if long_only and len(real) < LONG_NUMBER:
-                continue
             fake = self._numbers[real]
-            pattern = _NUMBER_GAP.join(re.escape(c) for c in real)
-            if len(real) >= MIN_NUMBER:
-                s = re.sub(
-                    rf"(?<![\w]){pattern}(?![\w])",
-                    lambda _m, f=fake: self._slot(f),
-                    s,
-                    flags=re.IGNORECASE,
-                )
-            else:
-                s = re.sub(
-                    rf"({NUMBER_LABEL}){pattern}(?![\w])",
-                    lambda m, f=fake: m[1] + self._slot(f),
-                    s,
-                    flags=re.IGNORECASE,
-                )
-        return s
+            for m in re.finditer(
+                rf"(?<![^\W_]){self._number_pattern(real)}(?![^\W_])", s, re.IGNORECASE
+            ):
+                a, b = m.span()
+                if any(a < tb and ta < b for ta, tb in taken):
+                    continue
+                if self._number_kinds.get(real) == "postcode" and m[0].isdigit():
+                    continue  # POSTCODE below replaces it and learns the town after it
+                cued = re.search(rf"(?:{NUMBER_LABEL})$", s[max(0, a - 40) : a], re.IGNORECASE)
+                inside = any(a < pb and pa < b for pa, pb in protected)
+                if cued or (not inside and len(real) >= MIN_NUMBER):
+                    found.append((a, b, fake))
+                    taken.append((a, b))
+        out, last = [], 0
+        for a, b, fake in sorted(found):
+            out += [s[last:a], self._slot(fake)]
+            last = b
+        out.append(s[last:])
+        return "".join(out)
 
     def _find_names(self, s: str) -> None:
         """Heuristics that find people and places nobody registered."""
@@ -849,12 +1204,7 @@ class Pseudonymiser:
             self._matcher = (re.compile("|".join(parts)), tokens)
         return self._matcher
 
-    def _replace_tokens(self, s: str) -> str:
-        """Every registered word and phrase, longest first, in any spelling."""
-        compiled = self._compiled()
-        if compiled is None:
-            return s
-        rx, tokens = compiled
+    def _replace_with(self, s: str, rx: re.Pattern, tokens: list[_Token]) -> str:
         folded = _fold(s)
         out, last = [], 0
         for m in rx.finditer(folded.text):
@@ -869,10 +1219,60 @@ class Pseudonymiser:
             core_end = folded.original(m.start(), m.end() - len(ending))[1] if ending else b
             out.append(s[last:a])
             replacement = _shape_case(s[a:core_end], token.placeholder) + s[core_end:b]
-            out.append(self._slot(replacement))
+            out.append(self._slot(replacement.replace(_CAMEL_MARK, "")))
             last = b
         out.append(s[last:])
         return "".join(out)
+
+    def _replace_tokens(self, s: str) -> str:
+        """Every registered word and phrase, longest first, in any spelling; then short
+        single words also at a capital inside a word ("KochBau")."""
+        compiled = self._compiled()
+        if compiled is None:
+            return s
+        s = self._replace_with(s, *compiled)
+        short = [
+            t
+            for t in compiled[1]
+            if " " not in t.form and len(t.form) < LONG_TOKEN and t.kind in (PERSON, COMPANY)
+        ]
+        if not short or not _CAMEL.search(s):
+            return s
+        rx = re.compile(
+            "|".join(
+                rf"(?P<t{i}>(?<![^\W_]){re.escape(t.form)}(?![^\W_]))" for i, t in enumerate(short)
+            )
+        )
+        marked = _CAMEL.sub(_CAMEL_MARK, s)
+        return self._replace_with(marked, rx, short).replace(_CAMEL_MARK, "")
+
+    def _replace_context_names(self, s: str) -> str:
+        """Ambiguous person name words ("Damm", "Freitag") where they stand as a name
+        (name_context): NAME always; UNCLEAR unless the agent reads the word and the
+        model did not flag it; COMMON never."""
+        tokens = [t for t in self._tokens.values() if t.context and not t.standalone]
+        if not tokens:
+            return s
+        for t in sorted(tokens, key=lambda t: len(t.form), reverse=True):
+            folded = _fold(s)
+            out, last = [], 0
+            for m in re.finditer(
+                rf"(?<![^\W_]){re.escape(t.form)}(?:'s|\u2019s|s)?(?![^\W_])", folded.text
+            ):
+                a, b = folded.original(m.start(), m.end())
+                where = name_context(s, a, b, t.keep, genitive=m[0] != t.form)
+                if where == NAME or (where == UNCLEAR and (not t.keep or t.model)):
+                    core = s[a:b]
+                    tail = next((e for e in ("'s", "\u2019s", "s") if core.endswith(e)), "")
+                    tail = tail if base_form(core) != t.form else ""
+                    out += [
+                        s[last:a],
+                        _shape_case(core[: len(core) - len(tail)], t.placeholder) + tail,
+                    ]
+                    last = b
+            out.append(s[last:])
+            s = "".join(out)
+        return s
 
     def run(self, values: list[str | None]) -> list[str | None]:
         """Pseudonymise several texts of one case: a first pass registers what the
@@ -897,50 +1297,91 @@ class Pseudonymiser:
             lambda m: m[0][: m.start(1) - m.start(0)] + self._slot(self.phone(m[1])), s
         )
         s = PHONE.sub(lambda m: self._slot(self.phone(m[0])), s)
+        s = self._registered_numbers(s)  # before anything is protected
         s = self._protect_catalogue(s)
-        s = self._known_numbers(s, long_only=True)
         s = self._protect(s)  # what the agent reads, before any number pattern
-        s = self._known_numbers(s)
         self._find_names(s)
         s = STREET.sub(self._street, s)
         s = self._replace_tokens(s)
         s = POSTCODE.sub(lambda m: self._slot(self.postcode(m[0])), s)
         s = CODE_NUMBER.sub(lambda m: self._slot(self.number(m[0])), s)
         s = LONG_DIGITS.sub(lambda m: self._slot(self.number(m[0])), s)
-        return SENTINEL.sub(lambda m: self._slots[ord(m[1]) - _SLOT_BASE], s)
+        s = SENTINEL.sub(lambda m: self._slots[ord(m[1]) - _SLOT_BASE], s)
+        return self._replace_context_names(s)
 
     # --- the verifier ---------------------------------------------------------------
 
     def _mask(self, text: str) -> str:
         """Blank out this case's own placeholders, as whole tokens only (a placeholder
-        house number "41" must not hide a real postcode "41234")."""
+        house number "41" must not hide a real postcode "41234"), keeping every other
+        character where it was."""
         for p in sorted(self.placeholders, key=len, reverse=True):
-            text = re.sub(rf"(?<![^\W_]){re.escape(p)}(?![^\W_])", _MASK, text, flags=re.IGNORECASE)
+            text = re.sub(
+                rf"(?<![^\W_]){re.escape(p)}(?![^\W_])",
+                lambda m: _MASK * len(m[0]),
+                text,
+                flags=re.IGNORECASE,
+            )
         return text
+
+    def _number_leaks(self, clean: str, masked: str) -> set[str]:
+        """Registered numbers, against the text with only separators between their
+        characters, before anything is treated as a date or quantity (the verifier does
+        not trust that protection): a leak after an identifier cue, anywhere from four
+        characters on, and from three where it is not part of a date, time, quantity or
+        AVV code. One or two characters are a leak after a cue only."""
+        leaks: set[str] = set()
+        protected = None
+        for real, kind in self._number_kinds.items():
+            pattern = _VERIFY_GAP.join(re.escape(c) for c in real)
+            for m in re.finditer(rf"(?<![^\W_]){pattern}(?![^\W_])", masked, re.IGNORECASE):
+                a, b = m.span()
+                cued = re.search(rf"(?:{NUMBER_LABEL})$", masked[max(0, a - 40) : a], re.I)
+                if cued or len(real) >= 4:
+                    leaks.add(f"known:{kind}")
+                    break
+                if len(real) == 3:
+                    if protected is None:
+                        protected = self._protected_spans(clean)
+                    if not any(a < pb and pa < b for pa, pb in protected):
+                        leaks.add(f"known:{kind}")
+                        break
+        return leaks
+
+    def _context_leaks(self, masked: str, context: tuple) -> bool:
+        folded = _fold(masked)
+        for word, keep, everywhere in context:
+            for m in re.finditer(
+                rf"(?<![^\W_]){re.escape(word)}(?:'s|\u2019s|s)?(?![^\W_])", folded.text
+            ):
+                if everywhere:
+                    return True
+                a, b = folded.original(m.start(), m.end())
+                if name_context(masked, a, b, keep, genitive=m[0] != word) != COMMON:
+                    return True
+        return False
 
     def verify(self, texts: Iterable[str | None]) -> Verdict:
         """Fail closed: does any registered value or sensitive pattern remain? Does not
         use the replacer's own matching: every registered value is checked again with
-        an independent normalisation (_Check)."""
+        an independent normalisation (_Check), whether or not the replacer chose to
+        replace it. An ambiguous person name word is a leak wherever name_context does
+        not find it to be the common word (also where it cannot decide)."""
         leaks: set[str] = set()
         if self._collision:
             leaks.add("collision")
         checks = []
-        for kind, value in self._known:
-            check = _Check.of(value)
+        for kind, value, model in self._known:
+            check = _Check.of(kind, value, model)
             if check is None:
                 leaks.add(f"known:{kind}:unchecked")
-            elif check.words or check.phrase:
+            elif check.words or check.phrases or check.context:
                 checks.append((kind, check))
-        numbers = [
-            (kind, r"[\W_]{0,3}".join(re.escape(c) for c in real), len(real) >= LONG_NUMBER)
-            for real, kind in self._number_kinds.items()
-            if len(real) >= MIN_NUMBER
-        ]
         for raw in texts:
             if not raw:
                 continue
-            masked = self._mask(INVISIBLE.sub("", raw))
+            clean = INVISIBLE.sub("", raw)
+            masked = self._mask(clean)
             for name, rx in (
                 ("email", EMAIL),
                 ("url", URL),
@@ -952,13 +1393,14 @@ class Pseudonymiser:
             ):
                 if rx.search(masked):
                     leaks.add(f"pattern:{name}")
-            catalogue_free = self._without_catalogue(masked)
             # Dates, times, quantities, AVV codes; recognised before our placeholders are
             # masked, so a placeholder "03" cannot break the date "2026-12-03" apart.
-            public = self._mask(PROTECTED.sub(" ", INVISIBLE.sub("", raw)))
-            form = _Check.form(public)
+            public = self._mask(PROTECTED.sub(" ", clean))
+            plain, camel = _Check.forms(public)
             for kind, check in checks:
-                if check.found_in(form):
+                if check.found_in(plain, camel) or (
+                    check.context and self._context_leaks(masked, check.context)
+                ):
                     leaks.add(f"known:{kind}")
             for m in SALUTATION.finditer(public):
                 name = m["name"] or m["capname"] or m["lowname"]
@@ -967,15 +1409,10 @@ class Pseudonymiser:
             for word in _WORDS.findall(public):
                 if base_form(word) in CITIES and self.distinctive(word):
                     leaks.add("pattern:city")
+            leaks |= self._number_leaks(clean, masked)
             unkept = public
             for kept in sorted(self._kept, key=len, reverse=True):
                 unkept = re.sub(self._kept_pattern(kept), " ", unkept)
-            for kind, pattern, long in numbers:
-                # A long registered number is looked for before anything is treated as
-                # a date or quantity: the verifier does not trust that protection.
-                where = catalogue_free if long else unkept
-                if re.search(rf"(?<![^\W_]){pattern}(?![^\W_])", where, re.IGNORECASE):
-                    leaks.add(f"known:{kind}")
             for name, rx in (
                 ("postcode", POSTCODE),
                 ("number", LONG_DIGITS),
@@ -986,6 +1423,8 @@ class Pseudonymiser:
         return Verdict(not leaks, tuple(sorted(leaks)))
 
 
+# Between the characters of a registered number, for the verifier: separators only.
+_VERIFY_GAP = r"[ \t\r\n>./\-\u2010-\u2015_\u00a0]{0,3}"
 _CHECK_SPECIAL = str.maketrans(
     {"ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe", "\u0131": "i"}
 )
@@ -997,46 +1436,100 @@ class _Check:
     """How the verifier looks for one registered value: its own normalisation, kept
     apart from the replacer's on purpose."""
 
-    phrase: str | None  # all words, for a value of two or more words
+    phrases: tuple[str, ...]  # word runs that must not stand together
     words: tuple[tuple[str, bool], ...]  # (word, inside other words too)
+    # ambiguous person name words: (word, the agent reads it, a leak anywhere)
+    context: tuple[tuple[str, bool, bool], ...] = ()
 
     @staticmethod
     def form(text: str) -> str:
-        """Case, diacritics, ß, ae/oe/ue, whitespace and hyphens folded; words between
-        single spaces."""
+        """Case, diacritics, ß, ae/oe/ue, whitespace, hyphens and words broken at a line
+        end folded; words between single spaces."""
+        text = LINE_BREAK_HYPHEN.sub("", text)
         t = unicodedata.normalize("NFKD", text.casefold())
         t = "".join(c for c in t if not unicodedata.combining(c)).translate(_CHECK_SPECIAL)
         t = re.sub(r"ae|oe|ue|ss", lambda m: m[0][0], t)
         return " " + " ".join(re.split(r"[\W_]+", t)).strip() + " "
 
     @classmethod
-    def of(cls, value: str) -> _Check | None:
+    def forms(cls, text: str) -> tuple[str, str]:
+        """The form, and the form with compounds split at a capital ("KochBau")."""
+        return cls.form(text), cls.form(_CAMEL.sub(" ", text))
+
+    @classmethod
+    def of(cls, kind: str, value: str, model: bool = False) -> _Check | None:
         """None: the value has a name word that cannot be checked safely (a single
         letter, say, of a value with nothing else to check)."""
         words = cls.form(value).split()
         if not words or all(w in LEGAL_FORMS for w in words):
-            return cls(None, ())  # nothing that names anyone
-        named = [w for w in words if w not in GENERIC_WORDS and not w.isdigit()]
-        checks = []
-        for w in named:
-            if w in KEEP_WORDS:
-                if len(words) == 1:
-                    checks.append((w, False))  # a whole name equal to a word we read
-            elif len(w) >= LONG_TOKEN:
+            return cls((), ())  # nothing that names anyone
+        phrases: set[str] = set()
+        checks: list[tuple[str, bool]] = []
+        context: list[tuple[str, bool, bool]] = []
+        if len(words) > 1:
+            phrases.add(" ".join(words))
+
+        def word_check(w: str) -> None:
+            if len(w) >= LONG_TOKEN:
                 checks.append((w, True))
             elif len(w) >= 2:
                 checks.append((w, False))
-        phrase = " ".join(words) if len(words) > 1 else None
-        if named and not checks and phrase is None:
-            return None
-        return cls(phrase, tuple(checks))
 
-    def found_in(self, form: str) -> bool:
-        if self.phrase and re.search(rf" {re.escape(self.phrase)}{_CHECK_ENDING} ", form):
-            return True
+        if kind == PERSON:
+            named = [i for i, w in enumerate(words) if w not in NON_NAME_WORDS and not w.isdigit()]
+            longer = [i for i in named if len(words[i]) >= 2]
+            phrases |= {
+                " ".join(words[i : j + 1]) for i in longer for j in longer if i < j <= i + 5
+            }
+            for i in longer:
+                w = words[i]
+                if w in AMBIGUOUS_NAME_WORDS:
+                    context.append((w, w in KEEP_WORDS, model and w not in KEEP_WORDS))
+                else:
+                    word_check(w)
+            if named and not longer and not phrases:
+                return None
+        elif kind == COMPANY:
+            sig = [
+                i
+                for i, w in enumerate(words)
+                if w not in LEGAL_FORMS and w not in _CONNECTORS and not w.isdigit()
+            ]
+            if sig and sig[-1] > sig[0]:
+                phrases.add(" ".join(words[sig[0] : sig[-1] + 1]))
+            run: list[int] = []
+            for i in [*sig, -1]:
+                if run and i != run[-1] + 1:
+                    if len(run) >= 2:
+                        phrases.add(" ".join(words[run[0] : run[-1] + 1]))
+                    run = []
+                if i >= 0:
+                    run.append(i)
+            for i in sig:
+                if words[i] not in GENERIC_WORDS and words[i] not in KEEP_WORDS:
+                    word_check(words[i])
+            if sig and not checks and not phrases and any(len(words[i]) < 2 for i in sig):
+                return None
+        else:
+            named = [w for w in words if w not in GENERIC_WORDS and not w.isdigit()]
+            for w in named:
+                if w in KEEP_WORDS:
+                    if len(words) == 1:
+                        checks.append((w, False))  # a whole name equal to a word we read
+                else:
+                    word_check(w)
+            if named and not checks and not phrases:
+                return None
+        return cls(tuple(sorted(phrases)), tuple(checks), tuple(context))
+
+    def found_in(self, form: str, camel: str | None = None) -> bool:
+        for phrase in self.phrases:
+            if re.search(rf" {re.escape(phrase)}{_CHECK_ENDING} ", form):
+                return True
         for word, inside in self.words:
             if inside and word in form:
                 return True
-            if re.search(rf" {re.escape(word)}{_CHECK_ENDING} ", form):
-                return True
+            for f in (form, camel) if camel else (form,):
+                if re.search(rf" {re.escape(word)}{_CHECK_ENDING} ", f):
+                    return True
         return False

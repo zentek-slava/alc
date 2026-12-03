@@ -27,6 +27,7 @@ from dataclasses import fields
 from datetime import datetime, time, timedelta
 
 from alc.adapters.llm import LLMError, LLMUnavailable
+from alc.adapters.spans import TooManySpans
 from alc.domain.directory import DirectoryEntry
 from alc.domain.feedback import STORED_NOTE_MAX, Stage, candidate_key
 from alc.domain.orders import BERLIN, DraftState, ReplyKind
@@ -46,8 +47,8 @@ CHUNK_OVERLAP = 400
 MAX_MODEL_CALLS = 8
 
 # How each directory field is pseudonymised; free-text fields (_FREE_ENTRY_FIELDS) go
-# through every layer with the mail; the rest is kept (AVV code and description, dates
-# and quantities).
+# through every layer with the mail; the rest is kept (the AVV code, dates and
+# quantities).
 _COMPANY_FIELDS = (
     "customer_name",
     "customer_name_2",
@@ -55,11 +56,20 @@ _COMPANY_FIELDS = (
     "commissioned_disposer_name",
     "performing_disposer_name",
 )
-# Public catalogue values kept as they are; the verifier must not read their digit
-# groups ("17 09 04") as a personal number.
-_KEPT_FIELDS = ("avv_code", "avv_description")
-# Directory fields that are free text (they may name a person or a site).
-_FREE_ENTRY_FIELDS = ("container", "waste_type", "order_type", "rhythm", "last_order_action")
+# The public catalogue code is kept as it is; the verifier must not read its digit
+# groups ("17 09 04") as a personal number unless a registered number equals it.
+_KEPT_FIELDS = ("avv_code",)
+# Directory fields that are free text (they may name a person or a site). The AVV
+# description is catalogue text, but it is stored as the directory gave it, so it goes
+# through every layer too (its codes are protected like any AVV code).
+_FREE_ENTRY_FIELDS = (
+    "container",
+    "waste_type",
+    "order_type",
+    "rhythm",
+    "last_order_action",
+    "avv_description",
+)
 _FREE_DRAFT_FIELDS = ("action", "container", "waste_type", "location_address")
 _NUMBER_FIELDS = (
     "service_point",
@@ -215,26 +225,32 @@ class CaseBuilder:
             if m.sender_address:
                 p.email(m.sender_address)
 
-        # The candidates the agent saw, as directory entries (resolution and details).
+        # The candidates the agent saw, as directory entries (stored for resolution and
+        # details). The draft's own directory entry is registered for every stage with a
+        # Conversation: its values may stand in the mail and in the stored draft.
         entries: list[DirectoryEntry] = []
-        if view is not None and stage in (Stage.RESOLUTION, Stage.DETAILS):
-            keys = [
-                (cn, lid)
-                for cn, lid, _ in await self._feedback.candidates_seen(view.draft.conversation_id)
-            ]
-            draft_key = (view.draft.customer_number or "", view.draft.location_id or "")
-            if (view.draft.customer_number or view.draft.location_id) and draft_key not in keys:
-                keys.append(draft_key)
-            for cn, lid in keys:
-                entries.extend(await self._directory.location_entries(cn or None, lid or None))
-        for e in entries:
-            self._register_entry(p, e)
         if view is not None:
             d = view.draft
+            draft_key = (d.customer_number or "", d.location_id or "")
+            keys = []
+            if stage in (Stage.RESOLUTION, Stage.DETAILS):
+                keys = [
+                    (cn, lid)
+                    for cn, lid, _ in await self._feedback.candidates_seen(d.conversation_id)
+                ]
+            if (d.customer_number or d.location_id) and draft_key not in keys:
+                keys.append(draft_key)
+            for cn, lid in keys:
+                found = await self._directory.location_entries(cn or None, lid or None)
+                for e in found:
+                    self._register_entry(p, e)
+                if stage in (Stage.RESOLUTION, Stage.DETAILS):
+                    entries.extend(found)
             p.company(d.customer_name)
             p.company(d.location_name)
             for value in (d.customer_number, d.location_id, d.service_point):
                 p.number(value)
+            p.address(d.location_address)
 
         actual = self._actual(stage, mail, view)
         expected = copy.deepcopy(claim["expected"])
@@ -270,8 +286,19 @@ class CaseBuilder:
         if len(parts) > MAX_MODEL_CALLS:
             return await self._block(case_id, "too_long")
         spans: list[tuple[str, str]] = []
-        for part in parts:
-            spans += await self._spans.find(part)
+        calls = 0
+        while parts:
+            part = parts.pop(0)
+            calls += 1
+            try:
+                spans += await self._spans.find(part)
+            except TooManySpans:
+                # More spans than one answer may hold: none is dropped; the part is
+                # shown again in two overlapping halves, within a budget of calls.
+                size = len(part) // 2 + CHUNK_OVERLAP
+                if size >= len(part) or calls + 2 > 2 * MAX_MODEL_CALLS:
+                    return await self._block(case_id, "too_long")
+                parts[:0] = chunks(part, size, CHUNK_OVERLAP)
         p.add_spans(spans, seen)
         for (holder, key), value in zip(refs, p.run(texts), strict=True):
             holder[key] = value
@@ -312,7 +339,7 @@ class CaseBuilder:
             feedback_case_id=str(case_id),
             replaced=p.replaced,
             model_spans=len(spans),
-            model_calls=len(parts),
+            model_calls=calls,
         )
         return "done"
 
