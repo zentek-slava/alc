@@ -1341,13 +1341,29 @@ def _fake_timer_store():
             None,
         )
 
-    async def timer_candidates(self, waiting_before, now, limit=200):
+    async def timer_candidates(self, reminder_before, stall_before, limit=200):
+        from alc.domain.orders import ReplyState
+
         out = []
         for cid, d in self.drafts.items():
             waiting = d.state in WAITING_STATES and d.awaiting_since is not None
-            if waiting and d.awaiting_since <= waiting_before:
+            if not waiting or d.awaiting_since > reminder_before:
+                continue
+            waited_on = await waited_on_mail(self, cid)
+            reminded = any(
+                r.inbound_mail_id == waited_on
+                and r.kind in TIMER_REPLY_KINDS
+                and r.state != ReplyState.SENDING
+                for r in self.replies
+            )
+            if d.awaiting_since <= stall_before or (waited_on is not None and not reminded):
                 out.append(cid)
-            elif d.state == DraftState.STALLED:
+        return out[:limit]
+
+    async def case_candidates(self, now, limit=200):
+        out = []
+        for cid, d in self.drafts.items():
+            if d.state == DraftState.STALLED:
                 case = _case(self, d.id)
                 due = case is not None and (
                     case["state"] == OutboundState.SENDING
@@ -1518,6 +1534,7 @@ def _fake_timer_store():
 
     for f in (
         timer_candidates,
+        case_candidates,
         waited_on_mail,
         sender_mail_pending,
         stall,

@@ -372,7 +372,7 @@ async def test_a_case_cut_off_mid_call_is_unconfirmed_and_never_sent_again():
     request = await w.store.outbound_for(case["draft_id"], OutboundTarget.SALESFORCE)
     assert request.needs_a_person
     assert (await w.store.salesforce_counts())["unconfirmed"] == 1
-    assert await w.store.timer_candidates(w.clock(), w.clock()) == []
+    assert await w.store.case_candidates(w.clock()) == []
     assert (await w.store.draft(conversation.id)).state == DraftState.STALLED
 
 

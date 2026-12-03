@@ -28,7 +28,7 @@ from alc.domain.orders import (
     summary_fingerprint,
 )
 from alc.domain.timers import TimerPolicy
-from alc.timers import Timers
+from alc.timers import BATCH, Timers
 from tests.fakes import FakeCaseCreator, FakeMailSender
 from tests.integration.test_conversations import started
 
@@ -80,17 +80,21 @@ async def test_candidates_are_long_waiting_drafts_and_stalled_ones_without_a_cas
     now = datetime.now(UTC)
     store, _, old = await waiting(sessions, 1, since=now - timedelta(days=4))
     await waiting(sessions, 2, since=now - timedelta(days=1))
-    assert await store.timer_candidates(now - timedelta(days=3), now) == [old.id]
+    assert await store.timer_candidates(now - timedelta(days=3), now - timedelta(days=7)) == [
+        old.id
+    ]
+    assert await store.case_candidates(now) == []
     draft = await store.draft(old.id)
     assert await store.stall(draft.id, now - timedelta(days=7)) is None  # not long enough
     assert await store.stall(draft.id, now) == DraftState.AWAITING_CONFIRMATION
     assert await store.stall(draft.id, now) is None  # once
     assert await store.stalled_from(draft.id) == DraftState.AWAITING_CONFIRMATION
-    assert await store.timer_candidates(now - timedelta(days=3), now) == [old.id]
+    assert await store.timer_candidates(now - timedelta(days=3), now - timedelta(days=7)) == []
+    assert await store.case_candidates(now) == [old.id]
     await store.record_outbound(
         draft.id, OutboundTarget.SALESFORCE, OutboundMode.STUBBED, {"Subject": "x"}
     )
-    assert await store.timer_candidates(now - timedelta(days=3), now) == []
+    assert await store.case_candidates(now) == []
 
 
 async def test_two_schedulers_send_one_reminder_per_waiting_period(sessions):
@@ -294,7 +298,7 @@ async def test_a_case_is_recorded_before_the_call_and_settled_once(sessions):
         await store.begin_outbound(draft.id, OutboundTarget.SALESFORCE, payload, actor="scheduler")
         is None
     )
-    assert await store.timer_candidates(now, now) == [conversation.id]  # found mid-call
+    assert await store.case_candidates(now) == [conversation.id]  # found mid-call
     assert await store.retry_outbound(first.id, payload, actor="scheduler") is None  # not failed
     await store.settle_outbound(
         first.id,
@@ -303,8 +307,8 @@ async def test_a_case_is_recorded_before_the_call_and_settled_once(sessions):
         next_attempt_at=now + timedelta(minutes=10),
         actor="scheduler",
     )
-    assert await store.timer_candidates(now, now) == []  # not due yet
-    assert await store.timer_candidates(now, now + timedelta(minutes=11)) == [conversation.id]
+    assert await store.case_candidates(now) == []  # not due yet
+    assert await store.case_candidates(now + timedelta(minutes=11)) == [conversation.id]
     counts = await store.salesforce_counts()
     assert (counts["retrying"], counts["failed"]) == (1, 0)
     again = await store.retry_outbound(first.id, payload, actor="scheduler")
@@ -314,7 +318,7 @@ async def test_a_case_is_recorded_before_the_call_and_settled_once(sessions):
     (request,) = await store.outbound_requests(OutboundTarget.SALESFORCE)
     assert request.state == OutboundState.UNCONFIRMED and request.needs_a_person
     assert (await store.salesforce_counts())["unconfirmed"] == 1
-    assert await store.timer_candidates(now, now + timedelta(days=9)) == []
+    assert await store.case_candidates(now + timedelta(days=9)) == []
 
 
 async def test_the_timer_pass_logs_reminder_and_stall_in_the_step_log(sessions):
@@ -403,3 +407,33 @@ async def test_stalled_is_set_once_and_never_left(sessions):
         ).all()
     assert [a.detail["to"] for a in audits].count(DraftState.STALLED.value) == 1
     assert (await store.draft(conversation.id)).state == DraftState.STALLED
+
+
+async def test_reminded_drafts_do_not_starve_later_ones_or_stalled_cases(sessions):
+    """More drafts than one batch, all already reminded and not yet due to stall, keep
+    neither a later draft's reminder nor a Stalled draft's Case waiting (S5)."""
+    now = datetime.now(UTC)
+    store = None
+    for n in range(1, BATCH + 2):  # 201 drafts waiting 4 to 5 days
+        store, _, _ = await waiting(sessions, n, since=now - timedelta(days=5, minutes=-n))
+    _, _, stalled = await waiting(sessions, 900, since=now - timedelta(days=8))
+    assert await store.stall((await store.draft(stalled.id)).id, now - timedelta(days=7))
+    sender, cases = FakeMailSender(), FakeCaseCreator(enabled=True)
+    t = timers(store, sender=sender, cases=cases)
+    await t.run_once()  # the Case query is separate: the Stalled draft gets its Case now
+    assert len(cases.payloads) == 1
+    _, _, late = await waiting(sessions, 901, since=now - timedelta(days=3, hours=12))
+    for _ in range(3):  # the reminded ones no longer fill the batch
+        await t.run_once()
+    async with sessions() as s:
+        reminded = set(
+            await s.scalars(
+                select(AgentReplyRow.conversation_id).where(
+                    AgentReplyRow.kind == ReplyKind.REMINDER.value
+                )
+            )
+        )
+    assert len(reminded) == BATCH + 2 and late.id in reminded
+    assert len(sender.sent) == BATCH + 2  # one each, never a second
+    due = await store.timer_candidates(now - timedelta(days=3), now - timedelta(days=7))
+    assert due == []  # all reminded, none due to stall

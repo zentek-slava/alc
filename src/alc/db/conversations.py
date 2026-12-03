@@ -1076,11 +1076,53 @@ class SqlConversationStore:
     # --- timers (alc.timers) -------------------------------------------------------------
 
     async def timer_candidates(
-        self, waiting_before: datetime, now: datetime, limit: int = 200
+        self, reminder_before: datetime, stall_before: datetime, limit: int = 200
     ) -> list[uuid.UUID]:
-        """Conversations the timer pass looks at: drafts waiting for the Sender since
-        before `waiting_before`, and Stalled drafts whose Case is not recorded yet, is
-        due to be tried again, or was found mid-call."""
+        """Conversations whose waiting draft is due something now: Stalled (waiting since
+        before `stall_before`), or its one day-3 mail (waiting since before
+        `reminder_before`, the agent answered a mail, and no day-3 mail of this waiting
+        period has settled yet). A draft already reminded is not picked again until it
+        is due to stall, so reminded drafts never fill the batch and starve the others
+        (S5). One found with its day-3 mail still `sending` is picked (it becomes
+        `unconfirmed`). Oldest wait first."""
+        answer = aliased(AgentReplyRow)
+        timer_reply = aliased(AgentReplyRow)
+        waited_on = (
+            select(answer.inbound_mail_id)
+            .where(
+                answer.conversation_id == OrderDraftRow.conversation_id,
+                answer.inbound_mail_id.is_not(None),
+                answer.kind.not_in([k.value for k in TIMER_REPLY_KINDS]),
+            )
+            .order_by(answer.created_at.desc())
+            .limit(1)
+            .correlate(OrderDraftRow)
+            .scalar_subquery()
+        )
+        reminded = exists().where(
+            timer_reply.inbound_mail_id == waited_on,
+            timer_reply.kind.in_([k.value for k in TIMER_REPLY_KINDS]),
+            timer_reply.state != ReplyState.SENDING.value,
+        )
+        stmt = (
+            select(OrderDraftRow.conversation_id)
+            .where(
+                OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
+                OrderDraftRow.awaiting_since <= reminder_before,
+                or_(
+                    OrderDraftRow.awaiting_since <= stall_before,
+                    and_(waited_on.is_not(None), ~reminded),
+                ),
+            )
+            .order_by(OrderDraftRow.awaiting_since, OrderDraftRow.updated_at)
+            .limit(limit)
+        )
+        async with self._sessions() as s:
+            return list(await s.scalars(stmt))
+
+    async def case_candidates(self, now: datetime, limit: int = 200) -> list[uuid.UUID]:
+        """Stalled drafts whose Case is not recorded yet, is due to be tried again, or
+        was found mid-call. A query of its own, so waiting drafts never crowd it out."""
         case = OutboundRequestRow
         has_case = exists().where(
             case.order_draft_id == OrderDraftRow.id,
@@ -1097,18 +1139,10 @@ class SqlConversationStore:
         stmt = (
             select(OrderDraftRow.conversation_id)
             .where(
-                or_(
-                    and_(
-                        OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
-                        OrderDraftRow.awaiting_since <= waiting_before,
-                    ),
-                    and_(
-                        OrderDraftRow.state == DraftState.STALLED.value,
-                        or_(~has_case, case_due),
-                    ),
-                )
+                OrderDraftRow.state == DraftState.STALLED.value,
+                or_(~has_case, case_due),
             )
-            .order_by(OrderDraftRow.awaiting_since.nulls_last(), OrderDraftRow.updated_at)
+            .order_by(OrderDraftRow.updated_at)
             .limit(limit)
         )
         async with self._sessions() as s:

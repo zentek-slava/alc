@@ -131,9 +131,11 @@ class Timers:
         except Exception as exc:  # the status row is informational only
             log.warning("salesforce_switch_report_failed", error=type(exc).__name__)
         now = self._clock()
+        # Waiting drafts and Stalled drafts without their Case are separate batches, so
+        # neither can crowd out the other (S5).
         candidates = await self._store.timer_candidates(
-            now - self._policy.reminder_after, now, BATCH
-        )
+            now - self._policy.reminder_after, now - self._policy.stall_after, BATCH
+        ) + await self._store.case_candidates(now, BATCH)
         for conversation_id in candidates:
             try:
                 await self.handle(conversation_id, report)
