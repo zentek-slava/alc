@@ -5,7 +5,7 @@
 {% from "components/meter.html" import meter %}
 {% block title %}Inbound Mail{% endblock %}
 {% block content %}
-<header class="glass panel page-head">
+<header class="panel page-head">
   <div>
     <h1>Inbound Mail</h1>
     <p class="muted">What this Inbound Mail says and which Category it was given.</p>
@@ -18,7 +18,7 @@
 </header>
 <div class="detail">
   <div class="detail__aside">
-    {% call panel("Classification", strong=True, id="classification") %}
+    {% call panel("Classification", id="classification") %}
     <dl class="meta">
       <dt>Category</dt>
       <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category), tag=True) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
@@ -40,7 +40,7 @@
       {% endif %}
     </dl>
     {% endcall %}
-    {% call panel("Details", strong=True, id="details") %}
+    {% call panel("Details", id="details") %}
     <dl class="meta">
       <dt>Sender</dt>
       <dd>{% if mail.sender_name or mail.sender_address %}{{ mail.sender_name or "" }}{% if mail.sender_name and mail.sender_address %}<br>{% endif %}<span{% if mail.sender_name %} class="muted"{% endif %}>{{ mail.sender_address or "" }}</span>{% else %}<span class="muted">Unknown Sender</span>{% endif %}</dd>
@@ -52,7 +52,7 @@
     {% endcall %}
   </div>
   <div class="detail__main">
-    {% call panel("Mail", strong=True, id="mail") %}
+    {% call panel("Mail", id="mail") %}
     <p class="mail-head">
       <span class="avatar" aria-hidden="true">{{ (mail.sender_name or mail.sender_address or "?")[:1]|upper }}</span>
       <span class="mail-head__who"><strong>{{ mail.sender_name or mail.sender_address or "Unknown Sender" }}</strong><span class="mail-head__subject">{{ mail.subject or "(no subject)" }}</span></span>

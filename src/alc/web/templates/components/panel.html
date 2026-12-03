@@ -1,9 +1,8 @@
-{# panel(title=None, actions=None, strong=False, heading="h2", id=None, extra_class="") — the
+{# panel(title=None, actions=None, heading="h2", id=None, extra_class="") — the
    paper surface: raised paper, a quiet border, a quiet offset shadow.
    Use with {% call panel(...) %}…{% endcall %}. `actions` is optional HTML-safe markup
-   produced by other macros (e.g. button()). `strong` is kept for callers and has no
-   effect: there is one panel surface. #}
-{% macro panel(title=None, actions=None, strong=False, heading="h2", id=None, extra_class="") -%}
+   produced by other macros (e.g. button()). There is one panel surface. #}
+{% macro panel(title=None, actions=None, heading="h2", id=None, extra_class="") -%}
 <section class="panel{% if extra_class %} {{ extra_class }}{% endif %}"
          {%- if id %} id="{{ id }}"{% endif %}{% if title %} aria-labelledby="{{ id or title|lower|replace(' ', '-') }}-title"{% endif %}>
   {%- if title or actions %}

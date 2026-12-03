@@ -7,7 +7,7 @@
 {% block title %}Mark as incorrect{% endblock %}
 {% block content %}
 {% set back = "/conversations/" ~ view.conversation.id if view else "/inbound-mail/" ~ mail.id %}
-<header class="glass panel page-head">
+<header class="panel page-head">
   <div>
     <h1>Mark as incorrect</h1>
     <p class="muted">Say what the agent got wrong and what would have been right. This becomes a Feedback Case: names, addresses and numbers are replaced before anyone works on it, and the Benchmark replays it after every improvement.</p>
@@ -17,7 +17,7 @@
   </div>
 </header>
 
-{% call panel("What the agent saw and did", strong=True, id="context") %}
+{% call panel("What the agent saw and did", id="context") %}
 <dl class="meta">
   <dt>Mail</dt>
   <dd>{{ mail.subject or "(no subject)" }} <span class="muted tabular">· {{ mail.received_at|local_time }}</span></dd>
@@ -36,7 +36,7 @@
 {% endcall %}
 
 {% if not what %}
-{% call panel("What was wrong?", strong=True, id="what") %}
+{% call panel("What was wrong?", id="what") %}
 <form class="form form--narrow" method="get" action="{{ action }}">
   {{ choices("What was wrong?", "what", options, values.get("what", ""), errors.get("what")) }}
   {% if mails|length > 1 %}
@@ -48,7 +48,7 @@
 </form>
 {% endcall %}
 {% else %}
-{% call panel(what_names[what], strong=True, id="expected") %}
+{% call panel(what_names[what], id="expected") %}
 <p class="feedback-steps"><span class="muted">What was wrong:</span> {{ chip(what_names[what], "amber") }} {{ button("Change", "quiet", href=action ~ ("?mail=" ~ mail.id if view else "")) }}</p>
 {% if errors %}<p class="form__alert" role="alert">Some answers are missing or not valid. Check the fields marked in red.</p>{% endif %}
 <form class="form form--narrow" method="post" action="{{ action }}" data-busy-on-submit>

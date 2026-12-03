@@ -11,7 +11,7 @@
      "Run Benchmark", "primary", id="run-benchmark", icon_name="skip") }}
 {%- endif -%}
 {% endset %}
-{% call panel("Benchmark", run_button, strong=True, id="benchmark") %}
+{% call panel("Benchmark", run_button, id="benchmark") %}
 {% if active %}
 <div class="bench__progress" role="status">
   {{ chip("Queued" if active.state == "queued" else "Running", "blue") }}

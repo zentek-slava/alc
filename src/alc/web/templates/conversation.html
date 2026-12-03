@@ -13,26 +13,61 @@
 {% block title %}Conversation{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice, "green") }}{% endif %}
-<header class="glass panel page-head">
+<header class="page-head">
   <div>
-    <h1>Conversation {{ view.conversation.thread_token }}</h1>
+    <p class="crumbs"><a href="/inbox">Inbox</a><span aria-hidden="true">/</span><span>Conversation</span></p>
+    <h1>Conversation <span class="tabular">{{ view.conversation.thread_token }}</span></h1>
     <p class="muted">What this Order Draft is: the mails with the Sender, what the agent understood, and what would have been sent.</p>
   </div>
   <div class="panel__actions">
     {{ button("Back to Inbox", "quiet", href="/inbox", icon_name="back") }}
-    {{ button("See how the agent handled this", "secondary", href="/agent?conversation=" ~ view.conversation.id, icon_name="agent") }}
     {{ button("Mark as incorrect", "quiet", href="/conversations/" ~ view.conversation.id ~ "/feedback", icon_name="feedback") }}
+    {{ button("See how the agent handled this", "primary", href="/agent?conversation=" ~ view.conversation.id, icon_name="agent") }}
   </div>
 </header>
-<div class="split">
-  {% call panel("Order Draft", strong=True, id="order-draft") %}
-  <dl class="meta">
-    <dt>Draft State</dt>
-    <dd>{{ chip(draft.state.value, draft_state_tone(draft.state)) }}{% if draft.awaiting_since and not final %} <span class="muted">waiting for the Sender since {{ draft.awaiting_since|local_time }}</span>{% endif %}</dd>
-    {% if draft.state.value == "Handed to Human" %}
-    <dt>Why a person</dt>
-    <dd class="run-meta__reason">{{ hand_over_words(draft.handed_over_reason) }}</dd>
-    {% endif %}
+
+<section class="panel" id="timeline" aria-labelledby="timeline-title">
+  <div class="panel__head">
+    <h2 id="timeline-title">Timeline</h2>
+    <p class="muted panel__hint">{{ items|selectattr("side", "equalto", "in")|list|length }} Inbound Mail{{ "" if items|selectattr("side", "equalto", "in")|list|length == 1 else "s" }} · {{ items|selectattr("side", "equalto", "out")|list|length }} Agent Repl{{ "y" if items|selectattr("side", "equalto", "out")|list|length == 1 else "ies" }} · oldest first</p>
+  </div>
+{% if items %}
+{{ timeline(items) }}
+{% else %}
+{{ empty("No mail yet", "Inbound Mails and Agent Replies of this Conversation appear here in the order they happened.", icon_name="mail") }}
+{% endif %}
+</section>
+
+<section class="panel" id="outbound-requests" aria-labelledby="outbound-requests-title">
+  <div class="panel__head">
+    <h2 id="outbound-requests-title">Outbound Requests</h2>
+    <p class="muted panel__hint">What would have been sent</p>
+  </div>
+  {% if view.outbound %}
+  <ul class="stack">
+    {% for o in view.outbound %}
+    {{ outbound_card(o) }}
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ empty("No Outbound Request yet", "Once the Sender confirms the Order Draft, the order-creating requests appear here. They are Stubbed: recorded, never sent. A Stalled draft gets a Salesforce Case here.", icon_name="outbox") }}
+  {% endif %}
+</section>
+{% endblock %}
+{% block aside_class %} content__aside--flow{% endblock %}
+{% block aside_label %}Order Draft and tools{% endblock %}
+{% block aside %}
+<section class="panel" id="order-draft" aria-labelledby="order-draft-title">
+  <div class="panel__head"><h2 id="order-draft-title">Order Draft</h2></div>
+  <p class="draft-state">{{ chip(draft.state.value, draft_state_tone(draft.state)) }}</p>
+  {% if draft.state.value == "Handed to Human" %}
+  <div class="note tone-red"><span class="note__icon" aria-hidden="true">!</span><div><span class="note__label">Why a person</span><p class="run-meta__reason">{{ hand_over_words(draft.handed_over_reason) }}</p></div></div>
+  {% elif draft.state.value == "Stalled" %}
+  <div class="note tone-peach"><span class="note__icon" aria-hidden="true">!</span><div><span class="note__label">Stalled</span><p>The Sender did not answer in time. A person follows up; a Salesforce Case is under Outbound Requests.</p></div></div>
+  {% elif draft.awaiting_since and not final %}
+  <div class="note tone-amber"><span class="note__icon" aria-hidden="true">…</span><div><span class="note__label">Waiting for the Sender</span><p>waiting for the Sender since {{ draft.awaiting_since|local_time }}. A reminder goes out after {{ timer_days.reminder|days }}; after {{ timer_days.stall|days }} the Order Draft is marked Stalled.</p></div></div>
+  {% endif %}
+  <dl class="meta meta--rows">
     <dt>Customer</dt>
     <dd>{% if draft.customer_number %}{{ draft.customer_name or "" }} <span class="muted tabular">({{ draft.customer_number }})</span>{% else %}<span class="muted">Not resolved yet</span>{% endif %}</dd>
     <dt>Location</dt>
@@ -54,31 +89,9 @@
     <dd class="tabular">{{ draft.confirmed_at|local_time }}</dd>
     {% endif %}
   </dl>
-  {% endcall %}
-
-  {% call panel("Outbound Requests", strong=True, id="outbound-requests") %}
-  {% if view.outbound %}
-  <ul class="stack">
-    {% for o in view.outbound %}
-    {{ outbound_card(o) }}
-    {% endfor %}
-  </ul>
-  {% else %}
-  {{ empty("No Outbound Request yet", "Once the Sender confirms the Order Draft, the order-creating requests appear here. They are Stubbed: recorded, never sent. A Stalled draft gets a Salesforce Case here.", icon_name="outbox") }}
-  {% endif %}
-  {% endcall %}
-</div>
-
-{% call panel("Timeline", strong=True, id="timeline") %}
-{% if items %}
-{{ timeline(items) }}
-{% else %}
-{{ empty("No mail yet", "Inbound Mails and Agent Replies of this Conversation appear here in the order they happened.", icon_name="mail") }}
-{% endif %}
-{% endcall %}
-
+</section>
 {% if dev_tools %}
-{% call panel("Simulate Sender reply", strong=True, id="simulate", extra_class="devtool") %}
+{% call panel("Simulate Sender reply", id="simulate", extra_class="devtool") %}
 <p class="muted devtool__note">{{ chip("Developer tool", "amber") }}  adds a synthetic Inbound Mail to this Conversation, marked Simulated, and queues it like a real Sender reply. Nothing is sent to anyone by this form.</p>
 <form class="form form--measure" data-busy-on-submit method="post" action="/conversations/{{ view.conversation.id }}/simulate-reply">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -87,7 +100,7 @@
 </form>
 {% endcall %}
 
-{% call panel("Skip time", strong=True, id="skip-time", extra_class="devtool") %}
+{% call panel("Skip time", id="skip-time", extra_class="devtool") %}
 <p class="muted devtool__note">{{ chip("Developer tool", "amber") }} moves this Conversation's waiting clock into the past, not the system clock. The scheduler's next timer pass then acts on it: the reminder after {{ timer_days.reminder|days }}, Stalled after {{ timer_days.stall|days }} of waiting. Recorded in the audit log as simulated.</p>
 {% if skip_error %}<p class="field__error" role="alert">{{ skip_error }}</p>{% endif %}
 {% if waiting %}

@@ -4,26 +4,26 @@
 {% from "components/icon.html" import icon %}
 {% block title %}Inbox{% endblock %}
 {% block content %}
-<header class="glass panel page-head">
+<header class="page-head">
   <div>
     <h1>Inbox</h1>
     <p class="muted">What came in: every Inbound Mail read from the shared mailbox, newest first, with its Category and, once the agent works on it, the Draft State of its Order Draft.</p>
   </div>
 </header>
 {% if cases_by_hand %}
-<div class="glass callout callout--amber" role="status">
+<div class="callout callout--amber" role="status">
   <span class="callout__icon">{{ icon("alert") }}</span>
   <p><strong class="tabular">{{ cases_by_hand }}</strong> Salesforce {{ "Case" if cases_by_hand == 1 else "Cases" }} to check by hand: the Case for a Stalled Order Draft failed for good or was cut off while being created. <a href="/outbox?target=salesforce">See them in the Outbox</a>.</p>
 </div>
 {% endif %}
 {% if unconfirmed_waits %}
-<div class="glass callout callout--amber" role="status">
+<div class="callout callout--amber" role="status">
   <span class="callout__icon">{{ icon("alert") }}</span>
   <p><strong class="tabular">{{ unconfirmed_waits }}</strong> {{ "Conversation waits" if unconfirmed_waits == 1 else "Conversations wait" }} on a reply that may not have reached the Sender (Unconfirmed): check the Outbox and contact the Sender if needed. They are listed below.</p>
 </div>
 {% endif %}
-{% call panel("Inbound Mails", strong=True, id="inbox") %}
-{{ filter_row(views, view, "/inbox", "view", "Filter Inbound Mails", counts=view_counts) }}
+{% set filters %}{{ filter_row(views, view, "/inbox", "view", "Filter Inbound Mails", counts=view_counts) }}{% endset %}
+{% call panel("Inbound Mails", actions=filters, id="inbox") %}
 <div id="inbox-live" class="live" data-live
      hx-get="/inbox/rows?view={{ view }}" hx-trigger="every 10s" hx-swap="innerHTML" hx-target="#inbox-live">
   {% include "_inbox_rows.html" %}

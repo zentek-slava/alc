@@ -5,15 +5,20 @@
 {% from "components/toast.html" import toast %}
 {% from "components/icon.html" import brand_mark %}
 {% block title %}Sign in{% endblock %}
+{% block scripts %}<script src="/static/js/scene-core.js" defer></script>
+  <script src="/static/js/scene.js" defer></script>
+  <script src="/static/js/login-scene.js" defer></script>{% endblock %}
 {% block body %}
 {% if signed_out %}{{ toast("You are signed out.", "green") }}{% endif %}
 <main class="login" id="main">
+  {# decorative: a mail on its way through ALC (static/js/login-scene.js) #}
+  <div class="login__picture" aria-hidden="true"><svg class="scene" id="login-scene" focusable="false"></svg></div>
   <div class="login__panel">
     <p class="login__brand">
       {{ brand_mark("brand__mark--lg") }}
       <span class="login__brand-text">ALC<small>AL-Customer</small></span>
     </p>
-    {% call panel("Sign in to ALC", strong=True, heading="h1", id="login") %}
+    {% call panel("Sign in to ALC", heading="h1", id="login") %}
     <p class="muted">ALC reads the shared mailbox and assigns each Inbound Mail its Category.</p>
     <form class="login__form" method="post" action="/login{% if next %}?next={{ next|urlencode }}{% endif %}" data-busy-on-submit>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

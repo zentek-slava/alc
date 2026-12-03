@@ -7,7 +7,7 @@
 {% block title %}Knowledge Entry{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
-<header class="glass panel page-head">
+<header class="panel page-head">
   <div>
     <h1>{{ entry.title }}</h1>
     <p class="muted">Knowledge Entry · version {{ entry.version }} · {{ kind_names[entry.kind] }} · applies to {{ applies_names[entry.applies_to]|lower }}</p>
@@ -18,10 +18,10 @@
   </div>
 </header>
 <div class="split">
-  {% call panel("Text", strong=True, id="entry-text") %}
+  {% call panel("Text", id="entry-text") %}
   <p class="knowledge-body">{{ entry.body }}</p>
   {% endcall %}
-  {% call panel("Details", strong=True, id="entry-details") %}
+  {% call panel("Details", id="entry-details") %}
   <dl class="meta">
     <dt>Status</dt>
     <dd><span class="chips">{{ chip("Active" if entry.status.value == "active" else "Archived", "green" if entry.status.value == "active" else "neutral") }}{% if entry.status.value == "active" and not entry.searchable %} {{ chip("Not yet searchable", "amber") }}{% endif %}</span>{% if entry.status.value == "active" and not entry.searchable %}<br><span class="muted">The worker embeds this version shortly; until then the agent finds it only when its title appears in a mail.</span>{% endif %}</dd>
@@ -47,7 +47,7 @@
   </form>
   {% endcall %}
 </div>
-{% call panel("Version history", strong=True, id="versions") %}
+{% call panel("Version history", id="versions") %}
 {% if versions %}
 <ol class="versions">
   {% for v in versions %}

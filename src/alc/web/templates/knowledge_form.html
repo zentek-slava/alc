@@ -4,14 +4,14 @@
 {% from "components/field.html" import field, textarea_field, select_field, char_count %}
 {% block title %}{% if entry %}Edit Knowledge Entry{% else %}New Knowledge Entry{% endif %}{% endblock %}
 {% block content %}
-<header class="glass panel page-head">
+<header class="panel page-head">
   <div>
     <h1>{% if entry %}Edit Knowledge Entry{% else %}New Knowledge Entry{% endif %}</h1>
     <p class="muted">Write it as you would explain it to a new colleague. The agent reads it as trusted guidance when it interprets a matching mail; it can never change who receives a reply or skip the Sender's confirmation.</p>
   </div>
   <div class="panel__actions">{{ button("Cancel", "quiet", href=("/knowledge/entries/" ~ entry.id) if entry else "/knowledge", icon_name="back") }}</div>
 </header>
-{% call panel("Entry", strong=True, id="entry-form") %}
+{% call panel("Entry", id="entry-form") %}
 {% if stale %}
 <p class="form__alert" role="alert">Someone changed this entry while you were editing. Your text is kept below; it now replaces version {{ entry.version }} when you save again.</p>
 {% endif %}

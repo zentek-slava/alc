@@ -9,7 +9,7 @@
 {% block title %}Feedback{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
-<header class="glass panel page-head">
+<header class="panel page-head">
   <div>
     <h1>Feedback</h1>
     <p class="muted">Mails the agent handled wrongly, as people marked them, and the Benchmark that replays them. Every case shows only replaced names, addresses and numbers.</p>
@@ -21,7 +21,7 @@
 {{ filter_row(stage_filters, stage, "/feedback", "stage", "Feedback Case stage", extra="status=" ~ status) }}
 </div>
 
-{% call panel("Feedback Cases", strong=True, id="cases") %}
+{% call panel("Feedback Cases", id="cases") %}
 {% if cases %}
 {% call table([("Case", "col-fb-case nowrap"), ("Reported", "col-time nowrap hide-narrow"), ("Stage", "col-fb-stage"), ("What was wrong", "col-fb-what hide-narrow"), ("Status", "col-fb-status"), ("Latest Benchmark", "col-fb-result")], caption="Feedback Cases", extra_class="table--fixed table--stack", sticky=True) %}
   {% for c in cases %}

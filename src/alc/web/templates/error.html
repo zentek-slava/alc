@@ -5,7 +5,7 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <div class="notice-page">
-  {% call panel(None, strong=True, id="error", extra_class="notice") %}
+  {% call panel(None, id="error", extra_class="notice") %}
   <span class="notice__icon" aria-hidden="true">{{ icon("info") }}</span>
   <h1 id="error-title">{{ title }}</h1>
   <p>{{ message }}</p>

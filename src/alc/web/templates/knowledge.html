@@ -14,7 +14,7 @@
 {% block title %}Knowledge{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
-<header class="glass panel page-head">
+<header class="panel page-head">
   <div>
     <h1>Knowledge</h1>
     <p class="muted">What the agent knows: definitions, rules and examples from Zentek staff that it consults while reading an Inbound Mail. Knowledge Proposals wait here for a person's approval.</p>
@@ -25,7 +25,7 @@
 {{ filter_row(tabs, tab, "/knowledge", "tab", "Knowledge sections") }}
 
 {% if tab == "entries" %}
-{% call panel("Knowledge Entries", strong=True, id="entries") %}
+{% call panel("Knowledge Entries", id="entries") %}
 {% if total == 0 and not q %}
 {{ empty("No Knowledge Entry yet", "Knowledge Entries teach the agent what Zentek staff know: what an abbreviation in a Customer's mail means, how a kind of request is meant, or an example of a tricky mail. The agent looks up the relevant entries for every mail it reads; they inform how it interprets the mail, never who receives a reply or whether the Sender must confirm.", icon_name="knowledge", action_label="Create the first entry", action_href="/knowledge/new") }}
 {% else %}
@@ -77,7 +77,7 @@
 {% endif %}
 
 {% else %}
-{% call panel("Open Knowledge Proposals", strong=True, id="open-proposals") %}
+{% call panel("Open Knowledge Proposals", id="open-proposals") %}
 {% if open %}
 <ul class="stack stack--cards">
   {% for v in open %}
@@ -124,7 +124,7 @@
 {% endif %}
 {% endcall %}
 
-{% call panel("Decided Knowledge Proposals", strong=True, id="decided-proposals") %}
+{% call panel("Decided Knowledge Proposals", id="decided-proposals") %}
 {% if decided %}
 {% call table([("Decided", "col-time nowrap"), ("Proposal", "col-k-title"), ("Source", "col-k-source hide-narrow"), ("Decision", "col-k-decision"), ("By", "col-k-by hide-narrow")], caption="Decided Knowledge Proposals", extra_class="table--fixed table--stack") %}
   {% for p in decided %}
