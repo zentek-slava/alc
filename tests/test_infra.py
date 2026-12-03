@@ -429,20 +429,52 @@ def test_make_skill_env_output_is_safe_to_eval(tmp_path):
     assert not (tmp_path / "PWNED").exists() and not (tmp_path / "PWNED2").exists()
 
 
-def _gitleaks(source: str, cwd: Path) -> subprocess.CompletedProcess:
-    args = ["gitleaks", "detect", "--no-banner", "--redact", "--no-git"]
+def _gitleaks(source: str, cwd: Path, *, git: bool = False) -> subprocess.CompletedProcess:
+    args = ["gitleaks", "detect", "--no-banner", "--redact"]
+    args += [] if git else ["--no-git"]
     args += ["--config", str(ROOT / ".gitleaks.toml"), "--source", source]
     return subprocess.run(args, capture_output=True, text=True, cwd=cwd)  # noqa: S603
 
 
+def _orders_copy(root: Path, extra: str = "") -> None:
+    """A copy of orders.py at its repository path under `root`, with `extra` appended."""
+    target = root / "src/alc/domain/orders.py"
+    target.parent.mkdir(parents=True)
+    target.write_text((ROOT / "src/alc/domain/orders.py").read_text() + extra)
+
+
+def _git_commit_all(repo: Path) -> None:
+    for cmd in (
+        ["git", "init", "-q", "."],
+        ["git", "add", "-A"],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x"],
+    ):
+        subprocess.run(cmd, check=True, cwd=repo, capture_output=True)  # noqa: S603
+
+
 @pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks not installed")
-def test_gitleaks_allows_the_thread_token_alphabet_and_nothing_near_it(tmp_path):
-    """The allowlist in .gitleaks.toml covers the one known false positive only."""
-    clean = _gitleaks("src/alc/domain/orders.py", ROOT)
-    assert clean.returncode == 0, clean.stderr
+@pytest.mark.parametrize("git", [False, True], ids=["no-git", "git"])
+def test_gitleaks_allows_the_thread_token_alphabet_line_and_nothing_else(tmp_path, git):
+    """The allowlist in .gitleaks.toml hides one line (path AND exact content), in both modes."""
+    import secrets
+
     from alc.domain.orders import _TOKEN_ALPHABET
 
+    clean, dirty, other = tmp_path / "clean", tmp_path / "dirty", tmp_path / "other"
+    _orders_copy(clean)
+    # A synthetic key on another line of the same file, made up here and never stored.
+    _orders_copy(dirty, f'\napi_key = "{secrets.token_hex(16)}"\n')
     # The same line in another file (built here, so this file holds no such literal).
-    (tmp_path / "other.py").write_text(f'_TOKEN_ALPHABET = "{_TOKEN_ALPHABET}"\n')
-    found = _gitleaks("other.py", tmp_path)
-    assert found.returncode == 1, found.stderr
+    other.mkdir()
+    (other / "other.py").write_text(f'_TOKEN_ALPHABET = "{_TOKEN_ALPHABET}"  # noqa: S105\n')
+    for repo in (clean, dirty, other) if git else ():
+        _git_commit_all(repo)
+    source = "." if git else None
+
+    ok = _gitleaks(source or "src/alc/domain/orders.py", clean, git=git)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    leak = _gitleaks(source or "src/alc/domain/orders.py", dirty, git=git)
+    assert leak.returncode == 1, leak.stdout + leak.stderr
+    assert "leaks found: 1" in leak.stderr
+    moved = _gitleaks(source or "other.py", other, git=git)
+    assert moved.returncode == 1, moved.stdout + moved.stderr
