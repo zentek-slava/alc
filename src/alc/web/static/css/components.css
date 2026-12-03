@@ -775,8 +775,8 @@ tr:hover .row-link { text-decoration: underline; }
 .rail__item--amber.is-done .rail__num, .rail__item--amber.is-current .rail__num { background: var(--amber-200); }
 .rail__item--red.is-done .rail__num, .rail__item--red.is-current .rail__num { background: var(--red-200); }
 .rail--dense .rail__label { font-size: var(--text-2xs); max-width: 3.6rem; overflow-wrap: anywhere; }
-/* the current label is bold and wider: it may reach over its neighbours rather than break inside a word */
-.rail--dense .rail__item.is-current .rail__label { overflow-wrap: normal; max-width: none; width: max-content; }
+/* the current label is bold and wider: it wraps between words and may reach a little past its box rather than break inside a word */
+.rail--dense .rail__item.is-current .rail__label { overflow-wrap: normal; }
 .rail--dense .rail__item { min-width: 3rem; }
 
 /* the step panel */
