@@ -243,6 +243,9 @@ test('a state always has every part', () => {
   assert.deepEqual([s.ghost, s.near, s.callouts, s.packets], [[], [], [], []]);
   assert.deepEqual([s.edges, s.slots, s.status], [{}, {}, {}]);
   assert.deepEqual(C.fullState(null).show, []);
+  // palette overrides (a replica that is Starting) are always there to read
+  assert.deepEqual(C.fullState(null).pal, {});
+  assert.deepEqual(C.fullState({ pal: { w3: 'amber' } }).pal, { w3: 'amber' });
 });
 
 test('the step controller\'s labels and the location hash', () => {

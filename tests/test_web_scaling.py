@@ -186,3 +186,64 @@ def test_burst_routes_need_a_signed_in_user(env):
         r = c.post("/architecture/burst", data={"count": "20"}, follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"].startswith("/login")
     assert env.burst.inserted == []
+
+
+# --- the Scaling demo: recorded, or observed after a real burst ------------------------------
+
+
+def test_the_demo_sends_a_real_burst_and_then_shows_what_is_observed(client, env):
+    from tests.test_web import scene_of, scene_update
+
+    page = client.get("/architecture/scaling").text
+    assert "Recorded sequence" in page and "Observed now" not in page
+    # the burst tool is on the page and sends the person back to the demo
+    assert 'id="burst-20"' in page and '<input type="hidden" name="next" value="scaling">' in page
+    token = csrf_from(page)
+    r = client.post(
+        "/architecture/burst",
+        data={"count": "20", "next": "scaling", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/architecture/scaling?sent=20#step=3"
+    assert env.burst.inserted == [(20, "admin")]
+
+    env.queue = QueueDepth(18, 0)  # the burst waits; nothing asked for yet
+    page = client.get("/architecture/scaling?sent=20").text
+    assert "Observed now" in page and "Recorded sequence" not in page
+    assert 'hx-get="/architecture/scaling/live?sent=20" hx-trigger="every 5s"' in page
+    steps = scene_of(page)["steps"]
+    assert steps[2]["tiles"] == {
+        "depth": 18,
+        "replicas": "2",
+        "processed": "2 of 20",
+        "mode": "observed now",
+    }
+    data = re.search(r'id="scaling-data">(.*?)</script>', page, re.S)[1]
+    assert '"live":true' in data and '"phase":2' in data
+
+    # a refresh brings the steps, the samples and the stage that is observed
+    update = scene_update(client.get("/architecture/scaling/live?sent=20").text)
+    assert set(update) == {"steps", "series", "phase"}
+    assert update["phase"] == 2
+    assert update["series"]["depth"][-1][1] == 0 and update["series"]["floor"] == 2
+    env.queue = QueueDepth(0, 0)
+    assert scene_update(client.get("/architecture/scaling/live?sent=20").text)["phase"] == 5
+
+    # removing burst mail from the demo returns to the demo
+    r = client.post(
+        "/architecture/burst/remove",
+        data={"next": "scaling", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.headers["location"] == "/architecture/scaling?removed=20"
+
+
+def test_without_dev_tools_the_demo_is_a_recording_and_never_observes(env):
+    with make_client(env, dev_tools=False) as off:
+        login(off)
+        page = off.get("/architecture/scaling?sent=20").text
+        assert "Recorded sequence" in page and "Observed now" not in page
+        assert 'id="burst"' not in page and "hx-get" not in page.split("<main", 1)[1]
+        assert "The Live page shows this system's numbers." in page
+        assert off.get("/architecture/scaling/live?sent=20").status_code == 404

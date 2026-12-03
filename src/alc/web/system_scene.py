@@ -974,8 +974,8 @@ def scaling_document(
         (
             "KEDA asks for more replicas, up to the ceiling. New Workers start within "
             "seconds and take mail as soon as they are ready.",
-            "The replicas at the floor are green; the added ones are drawn in blue, one "
-            "still starting in amber.",
+            "The replicas at the floor are green; the added ones are blue, and amber "
+            "while they are still starting.",
         ),
         (
             "More Workers empty the queue faster than the floor could.",
@@ -1017,7 +1017,12 @@ def scaling_document(
             processed = max(0, burst - depth)
             step_facts = (
                 ("Waiting now", str(depth)),
-                ("Running now", f"{ready} of {desired} wanted"),
+                (
+                    "Running now",
+                    f"{ready} of {desired} wanted"
+                    if live.ready is not None
+                    else "unknown: replica counts are not available",
+                ),
                 ("Floor / ceiling", f"{floor} / {ceiling}"),
                 ("Rule", rule),
             )
