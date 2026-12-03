@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 
@@ -35,6 +35,13 @@ def category_tone(category: Category | str | None) -> str:
     return _CATEGORY_TONES.get(Category(category), "neutral")
 
 
+# The longest mail body stored (characters). Generous for real order mail, and it bounds
+# what any later step has to read: the agent's model calls see at most the first 12,000
+# (alc.adapters.llm.MAX_BODY_CHARS); a Feedback Case's model pass sees all of it in at
+# most a handful of chunks (alc.feedback). The rest of a longer body is not stored.
+MAX_STORED_BODY_CHARS = 64_000
+
+
 @dataclass(frozen=True, slots=True)
 class FetchedMail:
     """An Inbound Mail as read from the mailbox, before it is stored."""
@@ -47,6 +54,12 @@ class FetchedMail:
     subject: str
     body_text: str
     received_at: datetime
+
+    def capped(self) -> FetchedMail:
+        """This mail with its body cut at MAX_STORED_BODY_CHARS."""
+        if len(self.body_text) <= MAX_STORED_BODY_CHARS:
+            return self
+        return replace(self, body_text=self.body_text[:MAX_STORED_BODY_CHARS])
 
 
 @dataclass(frozen=True, slots=True)

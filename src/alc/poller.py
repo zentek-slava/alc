@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from alc.adapters.graph import GraphError
+from alc.domain import MAX_STORED_BODY_CHARS
 from alc.domain.orders import is_own_agent_reply
 from alc.logging import get_logger
 from alc.ports import MailSource, MailStore, Publisher, StatusStore
@@ -91,6 +92,12 @@ class Poller:
         if own:
             log.info("own_replies_ignored", count=len(own))
             mails = [m for m in mails if m not in own]
+
+        # Ingestion cap: a body longer than MAX_STORED_BODY_CHARS is stored cut.
+        too_long = sum(len(m.body_text) > MAX_STORED_BODY_CHARS for m in mails)
+        if too_long:
+            log.info("mail_body_capped", count=too_long)
+        mails = [m.capped() for m in mails]
 
         # Commit first; only then publish (a crash in between is healed by the
         # scheduler's sweep, and JetStream de-duplicates by mail id and attempt count).
