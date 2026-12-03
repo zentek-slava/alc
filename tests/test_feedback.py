@@ -815,10 +815,10 @@ async def test_execute_run_marks_a_budget_stop_as_stopped_and_fills_the_cost():
         async def start_run(self, run_id, **kw):
             pass
 
-        async def save_result(self, run_id, case_id, passed, detail):
+        async def save_result(self, run_id, case_id, passed, detail, claim=None):
             self.saved.append(case_id)
 
-        async def finish_run(self, run_id, totals, state="finished", error=None):
+        async def finish_run(self, run_id, totals, state="finished", error=None, claim=None):
             self.finished = (state, error, totals)
 
         async def run_cost(self, run_id):

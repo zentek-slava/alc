@@ -400,7 +400,9 @@ async def _run() -> None:
         from alc.jobs import build_jobs
 
         jobs = asyncio.create_task(
-            build_jobs(sessions=sessions, settings=settings, meter=meter).run(queue, stop)
+            build_jobs(sessions=sessions, settings=settings, meter=meter, status=status).run(
+                queue, stop
+            )
         )
         async with open_pooled_checkpointer(settings.database_url) as checkpointer:
             steps = OrderDraftSteps(
@@ -454,7 +456,7 @@ async def _run() -> None:
         if configuration is not None:
             await configuration
         if jobs is not None:
-            jobs.cancel()  # a Benchmark run in progress is taken over by another worker
+            jobs.cancel()  # a Benchmark run in progress goes back to queued for another worker
             with contextlib.suppress(BaseException):
                 await jobs
         await queue.close()

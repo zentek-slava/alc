@@ -13,13 +13,15 @@ Feedback Case, and nothing of the content is logged.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import random
 import secrets
 import uuid
 from dataclasses import fields
 from datetime import timedelta
 
-from alc.adapters.llm import LLMError
+from alc.adapters.llm import LLMError, LLMUnavailable
 from alc.domain.directory import DirectoryEntry
 from alc.domain.feedback import Stage, candidate_key
 from alc.domain.orders import DraftState, ReplyKind
@@ -88,6 +90,7 @@ class CaseBuilder:
         spans,  # alc.adapters.spans.OpenAISpanFinder
         prompt_version: str,
         rng_factory=lambda: random.Random(secrets.randbits(64)),  # noqa: S311
+        status=None,  # StatusStore: a refused model call shows OpenAI degraded
     ) -> None:
         self._feedback = feedback
         self._mails = mails
@@ -97,6 +100,7 @@ class CaseBuilder:
         self._spans = spans
         self._prompt_version = prompt_version
         self._rng_factory = rng_factory
+        self._status = status
 
     async def process(self, case_id: uuid.UUID) -> str:
         """done | blocked | retry | paused (the daily language-model budget is used up:
@@ -105,13 +109,24 @@ class CaseBuilder:
         claim = await self._feedback.claim_pending(case_id, CLAIM_TTL)
         if claim is None:
             return "skipped"
+        if claim["attempts"] > MAX_ATTEMPTS:  # earlier attempts ended without a word
+            return await self._block(case_id, "failed")
         try:
             return await self._process(claim)
+        except asyncio.CancelledError:
+            # Shutting down: free the claim at once and give the attempt back.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._feedback.release_pending(case_id, refund=True))
+            raise
         except BudgetExceeded:
             await self._feedback.release_pending(case_id, refund=True)
             log.info("feedback_case_paused", feedback_case_id=str(case_id), reason="budget")
             return "paused"
         except LLMError as exc:
+            if isinstance(exc, LLMUnavailable):
+                from alc.benchmark.runner import report_model_failure
+
+                await report_model_failure(self._status, "Feedback Case pseudonymisation", exc)
             if claim["attempts"] >= MAX_ATTEMPTS:
                 await self._feedback.block_case(case_id, "model_unavailable")
                 return "blocked"
@@ -140,6 +155,8 @@ class CaseBuilder:
         mail = await self._mails.get(claim["inbound_mail_id"]) if claim["inbound_mail_id"] else None
         if mail is None:
             return await self._block(case_id, "source_purged")
+        if mail.load_test:  # synthetic burst mail: never a Feedback Case, never to the model
+            return await self._block(case_id, "load_test")
         stage: Stage = claim["stage"]
         view = None
         if claim["conversation_id"] is not None:

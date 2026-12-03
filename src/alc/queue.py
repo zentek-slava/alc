@@ -271,6 +271,16 @@ class JetStreamQueue:
         headers = {"Nats-Msg-Id": dedup_id} if dedup_id else None
         await self._jetstream().publish(SUBJECT, str(mail_id).encode(), headers=headers)
 
+    async def republish(self, msg: Msg) -> None:
+        """Publish a fresh copy of a handed-back message, so a graceful hand-back does not
+        use up one of its deliveries (MAX_DELIVER counts failures only). The copy's
+        de-duplication id comes from the original's stream sequence: handing the same
+        message back twice yields one copy."""
+        seq = msg.metadata.sequence.stream
+        await self._jetstream().publish(
+            msg.subject, msg.data, headers={"Nats-Msg-Id": f"handback:{msg.subject}:{seq}"}
+        )
+
     async def depth(self) -> QueueDepth:
         info = await self._jetstream().consumer_info(STREAM, CONSUMER)
         return QueueDepth(pending=info.num_pending or 0, ack_pending=info.num_ack_pending or 0)
@@ -304,7 +314,12 @@ class JetStreamQueue:
                     continue
                 for msg in msgs:
                     await _settle_or_hand_back(
-                        msg, handler, stop, max_deliver=self._max_deliver, on_progress=on_tick
+                        msg,
+                        handler,
+                        stop,
+                        max_deliver=self._max_deliver,
+                        on_progress=on_tick,
+                        republish=self.republish,
                     )
         finally:
             # An open pull subscription makes drain() wait for its full timeout.
@@ -332,9 +347,12 @@ async def _settle_or_hand_back(
     grace: float = SHUTDOWN_GRACE_SECONDS,
     max_deliver: int = MAX_DELIVER,
     on_progress: Callable[[], None] | None = None,
+    republish: Callable[[Msg], Awaitable[None]] | None = None,
 ) -> None:
     """Settle `msg` from its handler; if `stop` is set meanwhile, wait at most `grace`
-    seconds for the handler, then cancel it and nak the message for prompt redelivery."""
+    seconds for the handler, then cancel it and hand the message back for prompt
+    redelivery: as a fresh copy (`republish`, then the original is acked), so the
+    hand-back does not count as one of its deliveries, or by nak when that fails."""
     settling = asyncio.ensure_future(_settle(msg, handler, max_deliver, on_progress))
     stopping = asyncio.ensure_future(stop.wait())
     try:
@@ -348,6 +366,13 @@ async def _settle_or_hand_back(
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await settling
         log.warning("shutdown_handed_back", grace=grace, delivery=msg.metadata.num_delivered)
+        if republish is not None:
+            try:
+                await republish(msg)
+                await msg.ack()
+                return
+            except Exception as exc:  # the nak below still hands it back
+                log.warning("hand_back_republish_failed", error=type(exc).__name__)
         with contextlib.suppress(Exception):
             await msg.nak(delay=SHUTDOWN_NAK_DELAY_SECONDS)
     finally:

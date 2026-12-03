@@ -9,14 +9,14 @@ path writes nothing after the transition: the fields an end needs (`confirmed_at
 Same rule as SqlConversationStore.update_draft.
 
 Revision ID: 0016
-Revises: 0013
+Revises: 0015
 Create Date: 2026-12-03
 """
 
 from alembic import op
 
 revision = "0016"
-down_revision = "0013"
+down_revision = "0015"
 branch_labels = None
 depends_on = None
 

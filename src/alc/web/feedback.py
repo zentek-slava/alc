@@ -4,8 +4,9 @@ Inbound Mail and a Conversation, and the improvement skill's API for both.
 UI routes need a session and every form post a CSRF token. The web stores what a person
 reported and queues the case; the worker pseudonymises it (the web has no model
 access) and runs the Benchmark. The skill API (same bearer guard as /api/knowledge)
-reads only pseudonymised cases, queues or records Benchmark runs and marks a case
-addressed only with a run that proves it; it cannot approve proposals, edit entries,
+reads only pseudonymised cases, queues or records Benchmark runs (one in-cluster run at
+a time, at most API_RUNS_PER_DAY a day) and marks a case addressed only with a run that
+proves it; it cannot approve proposals, edit entries,
 dismiss or create cases, or read any mail.
 """
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -24,7 +26,8 @@ from alc.domain import Category
 from alc.domain.feedback import (
     DETAIL_FIELDS,
     DETAIL_NAMES,
-    DISMISS_REASON_MAX,
+    DISMISS_REASON_NAMES,
+    DISMISS_REASONS,
     INTENT_NAMES,
     NONE_OF_THESE,
     NOTE_MAX,
@@ -48,10 +51,12 @@ from alc.domain.feedback import (
     stage_for,
     summarise,
 )
-from alc.domain.knowledge import ProposalStatus, clean_reason, word_diff
+from alc.domain.knowledge import ProposalStatus, word_diff
 from alc.domain.orders import ACTIONS
 from alc.jobs import BENCHMARK_SUBJECT, FEEDBACK_SUBJECT, publish_job
+from alc.llm_usage import berlin_day_start
 from alc.logging import get_logger
+from alc.web.api_input import parse_json
 from alc.web.security import check_csrf, require_user
 
 log = get_logger(__name__)
@@ -60,6 +65,9 @@ SKILL_ACTOR = "improvement_skill"
 API_MAX_RUN_BODY = 512 * 1024
 API_MAX_DETAIL = 8 * 1024
 HISTORY_RUNS = 15
+# Benchmark runs the skill API may create per calendar day (Europe/Berlin), queued and
+# recorded together; an in-cluster run is also refused while another is queued or running.
+API_RUNS_PER_DAY = 20
 
 STATUS_FILTERS = (
     ("open", "Open"),
@@ -227,6 +235,67 @@ def case_json(case: FeedbackCase, latest=None) -> dict:
     return out
 
 
+_DETAIL_KEYS = {"fields", "observed", "knowledge", "calls", "error"}
+_FIELD_KEYS = {"ok", "expected", "observed"}
+_SNAPSHOT_KEYS = {"entries", "proposals", "working_copy"}
+_SCALAR = (str, int, float, bool, type(None))
+
+
+def detail_problem(detail: object) -> str | None:
+    """Why an external result's detail cannot be stored, or None. Its shape is what
+    alc.benchmark.runner.score_case writes, so the case page can show it."""
+    if not isinstance(detail, dict):
+        return "must be an object"
+    if set(detail) - _DETAIL_KEYS:
+        return f"only {', '.join(sorted(_DETAIL_KEYS))}"
+    if len(json.dumps(detail)) > API_MAX_DETAIL:
+        return "too large"
+    error = detail.get("error")
+    if error is not None and (not isinstance(error, str) or len(error) > 64):
+        return "error is a short string"
+    fields = detail.get("fields", {})
+    if not isinstance(fields, dict):
+        return "fields is an object"
+    for f in fields.values():
+        if not isinstance(f, dict) or set(f) - _FIELD_KEYS or not isinstance(f.get("ok"), bool):
+            return "each field is {ok, expected, observed}"
+        if not all(isinstance(f.get(k), _SCALAR) for k in ("expected", "observed")):
+            return "expected and observed are plain values"
+    if not isinstance(detail.get("observed", {}), dict):
+        return "observed is an object"
+    knowledge = detail.get("knowledge", [])
+    if not isinstance(knowledge, list) or not all(isinstance(k, dict) for k in knowledge):
+        return "knowledge is a list of objects"
+    calls = detail.get("calls", 0)
+    if not isinstance(calls, int) or isinstance(calls, bool) or calls < 0:
+        return "calls is a count"
+    return None
+
+
+def snapshot_problem(snapshot: object) -> str | None:
+    if not isinstance(snapshot, dict):
+        return "must be an object"
+    if set(snapshot) - _SNAPSHOT_KEYS:
+        return f"only {', '.join(sorted(_SNAPSHOT_KEYS))}"
+    if len(json.dumps(snapshot)) > API_MAX_DETAIL * 2:
+        return "too large"
+    entries = snapshot.get("entries", [])
+    if not isinstance(entries, list) or not all(
+        isinstance(e, dict)
+        and set(e) == {"id", "version"}
+        and isinstance(e["id"], str)
+        and isinstance(e["version"], int)
+        for e in entries
+    ):
+        return "entries is a list of {id, version}"
+    proposals = snapshot.get("proposals", [])
+    if not isinstance(proposals, list) or not all(isinstance(p, str) for p in proposals):
+        return "proposals is a list of ids"
+    if not isinstance(snapshot.get("working_copy", False), bool):
+        return "working_copy is true or false"
+    return None
+
+
 def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) -> None:
     def store(request: Request):
         feedback = svc(request).feedback
@@ -249,6 +318,17 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
 
     def not_found(request: Request, title: str, message: str):
         return render(request, "error.html", status_code=404, title=title, message=message)
+
+    def burst_refused(request: Request):
+        # Burst mail is synthetic load-test mail: never a Feedback Case (nor the Benchmark).
+        return render(
+            request,
+            "error.html",
+            status_code=409,
+            title="Test mail",
+            message="This Inbound Mail is burst mail from the load test; it cannot be marked "
+            "as incorrect. Go back to the Inbox and pick another.",
+        )
 
     async def queue_job(request: Request, subject: str, job_id: uuid.UUID) -> None:
         publisher = await svc(request).publisher()
@@ -345,6 +425,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
             default = mails[-1] if what is WhatWrong.REPLY_UNDERSTANDING else mails[0]
             chosen = next((m for m in mails if str(m.id) == values.get("mail")), None)
             mail = chosen or default
+        if mail is not None and mail.load_test:
+            return burst_refused(request)
         choices = await _choices(request, view) if what is WhatWrong.CUSTOMER_LOCATION else []
         expected, errors = expected_from_form(what, values, [c.key for c in choices])
         note, note_error = clean_note(values.get("note"))
@@ -397,6 +479,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 "Inbound Mail not found",
                 "This Inbound Mail does not exist. Go back to the Inbox and pick another.",
             )
+        if mail.load_test:
+            return burst_refused(request)
         return await _form(
             request, action=f"/inbound-mail/{mail_id}/feedback", mail=mail, view=view, mails=mails
         )
@@ -448,6 +532,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 "Conversation not found",
                 "This Conversation does not exist. Go back to the Inbox and pick another.",
             )
+        if mail.load_test:
+            return burst_refused(request)
         return await _form(
             request,
             action=f"/conversations/{conversation_id}/feedback",
@@ -581,7 +667,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
             latest=latest,
             latest_run=latest_run,
             current_prompts=prompt_version(),
-            reason_max=DISMISS_REASON_MAX,
+            dismiss_reasons=list(DISMISS_REASONS.items()),
+            reason_names=DISMISS_REASON_NAMES,
             detail_names=RESULT_NAMES,
             notice=DONE_MESSAGES.get(request.query_params.get("done", "")),
         )
@@ -592,17 +679,21 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         fb = store(request)
         form = await request.form()
         check_csrf(request, form)
-        reason = clean_reason(form.get("reason"), DISMISS_REASON_MAX)
-        if status is CaseStatus.DISMISSED and not reason:
-            return render(
-                request,
-                "error.html",
-                status_code=400,
-                title="Reason missing",
-                message="Say why the case is dismissed. Go back and fill in the reason.",
-            )
+        reason = None
+        if status is CaseStatus.DISMISSED:
+            reason = str(form.get("reason") or "")
+            if reason not in DISMISS_REASONS:
+                return render(
+                    request,
+                    "error.html",
+                    status_code=400,
+                    title="Reason missing",
+                    message="Choose why the case is dismissed. Go back and pick a reason.",
+                )
+        # Dismissed or addressed only from open: a dismissed case is reopened first.
+        expected = None if status is CaseStatus.OPEN else CaseStatus.OPEN
         try:
-            await fb.set_status(case_id, status, user, reason=reason or None)
+            await fb.set_status(case_id, status, user, reason=reason, expected=expected)
         except NotFound:
             return not_found(
                 request,
@@ -687,10 +778,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         raw = await request.body()
         if len(raw) > limit:
             raise HTTPException(status_code=413, detail="Request body too large.")
-        try:
-            return json.loads(raw or b"null")
-        except ValueError:
-            return None
+        return parse_json(raw)
 
     async def _open_proposals(request: Request, ids) -> list[str] | None:
         if not isinstance(ids, list) or len(ids) > 20:
@@ -719,10 +807,21 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 {"detail": "proposal_ids must list open Knowledge Proposals (at most 20)."},
                 status_code=422,
             )
+        used = await fb.runs_created_since(berlin_day_start(datetime.now(UTC)), trigger="skill")
+        if used >= API_RUNS_PER_DAY:
+            return JSONResponse(
+                {"detail": f"At most {API_RUNS_PER_DAY} Benchmark runs per day through the API."},
+                status_code=429,
+            )
         if "results" in data:
             return await _record_external(request, fb, data, proposals)
         if not await fb.benchmark_cases():
             return JSONResponse({"detail": "No Feedback Case to replay."}, status_code=409)
+        if await fb.active_run() is not None:
+            return JSONResponse(
+                {"detail": "A Benchmark run is already in progress; wait for it to finish."},
+                status_code=409,
+            )
         run_id = await fb.create_run(trigger="skill", actor=SKILL_ACTOR, proposal_ids=proposals)
         await queue_job(request, BENCHMARK_SUBJECT, run_id)
         return JSONResponse({"id": str(run_id), "state": "queued"}, status_code=202)
@@ -742,18 +841,25 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 case_id = uuid.UUID(str(item.get("case_id")))
             except (AttributeError, ValueError):
                 return JSONResponse({"detail": "Each result needs a case_id."}, status_code=422)
-            passed, detail = item.get("passed"), item.get("detail") or {}
+            passed, detail = item.get("passed"), item.get("detail")
+            detail = {} if detail is None else detail
             if case_id not in known or (passed is not None and not isinstance(passed, bool)):
                 return JSONResponse(
                     {"detail": f"Result for {case_id} is not valid."}, status_code=422
                 )
-            if not isinstance(detail, dict) or len(json.dumps(detail)) > API_MAX_DETAIL:
-                return JSONResponse({"detail": "detail is too large."}, status_code=422)
+            if any(case_id == seen for seen, _, _ in parsed):
+                return JSONResponse(
+                    {"detail": f"More than one result for {case_id}."}, status_code=422
+                )
+            problem = detail_problem(detail)
+            if problem:
+                return JSONResponse({"detail": f"detail: {problem}"}, status_code=422)
             parsed.append((case_id, passed, detail))
             scored.append(CaseResult(case_id, known[case_id].stage, passed, detail))
-        snapshot = data.get("knowledge_snapshot")
-        if not isinstance(snapshot, dict) or len(json.dumps(snapshot)) > API_MAX_DETAIL * 2:
-            snapshot = {}
+        snapshot = data.get("knowledge_snapshot") or {}
+        problem = snapshot_problem(snapshot)
+        if problem:
+            return JSONResponse({"detail": f"knowledge_snapshot: {problem}"}, status_code=422)
         run_id = await fb.record_external_run(
             actor=SKILL_ACTOR,
             prompt_version=version,
@@ -800,6 +906,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
     async def api_runs(request: Request) -> JSONResponse:
         fb = api_store(request)
         runs = await fb.list_runs(20)
+        await _audit(request, "skill_api_runs_read", count=len(runs))
         return JSONResponse(
             {
                 "runs": [
@@ -823,6 +930,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         run = await fb.get_run(run_id)
         if run is None:
             return JSONResponse({"detail": "No such Benchmark run."}, status_code=404)
+        await _audit(request, "skill_api_runs_read", count=1)
         return JSONResponse(await _run_json(fb, run))
 
     @app.get("/api/knowledge/proposals", dependencies=[Depends(skill_caller)])
@@ -831,6 +939,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         kb = svc(request).knowledge
         chosen = ProposalStatus.OPEN if status == "open" else None
         proposals = await kb.list_proposals(chosen, limit=200)
+        await _audit(request, "skill_api_proposals_read", count=len(proposals))
         return JSONResponse(
             {
                 "proposals": [

@@ -57,6 +57,7 @@ from alc.status.scaling import WINDOW as SCALING_WINDOW
 from alc.status.scaling import ScalingView, scaling_view
 from alc.web import throttle
 from alc.web.agent_layout import AgentPicture, agent_picture
+from alc.web.api_input import ApiBodyLimit
 from alc.web.feedback import add_feedback_routes
 from alc.web.graph_layout import GraphLayout, layout_graph
 from alc.web.knowledge import add_knowledge_routes
@@ -361,6 +362,8 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         same_site="lax",
         https_only=settings.session_cookie_secure,
     )
+
+    app.add_middleware(ApiBodyLimit)  # /api/* bodies: 413 before anything is buffered
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

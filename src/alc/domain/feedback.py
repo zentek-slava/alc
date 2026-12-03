@@ -20,7 +20,6 @@ from alc.domain import Category
 from alc.domain.orders import ACTIONS
 
 NOTE_MAX = 500
-DISMISS_REASON_MAX = 500
 FIELD_MAX = 120
 
 
@@ -75,6 +74,18 @@ STATUS_NAMES = {
     CaseStatus.ADDRESSED: "Addressed",
     CaseStatus.DISMISSED: "Dismissed",
 }
+# Why a case was dismissed: a fixed code, never free text (the case outlives the purge
+# and the reason is not pseudonymised). "other" only marks reasons written before the
+# list existed, whose text was removed (migration 0015); it cannot be chosen.
+DISMISS_REASONS = {
+    "duplicate": "Duplicate of another case",
+    "not_a_mistake": "The agent was right",
+    "cannot_be_fixed": "Cannot be fixed",
+    "out_of_scope": "Outside what the agent handles",
+    "test_mail": "Test mail",
+}
+LEGACY_DISMISS_REASON = "other"
+DISMISS_REASON_NAMES = {**DISMISS_REASONS, LEGACY_DISMISS_REASON: "Other (earlier text removed)"}
 STATUS_TONES = {
     CaseStatus.OPEN: "amber",
     CaseStatus.ADDRESSED: "green",
@@ -305,6 +316,11 @@ def score(stage: Stage | str, expected: Mapping, observed: Mapping) -> Score:
 # --- runs --------------------------------------------------------------------------------
 
 
+class RunLost(Exception):
+    """This worker's claim of a Benchmark run is no longer current (taken over, handed
+    back or ended): it must stop writing to the run."""
+
+
 @dataclass(frozen=True)
 class CaseResult:
     case_id: uuid.UUID
@@ -406,6 +422,7 @@ class BenchmarkRun:
     progress_total: int = 0
     cost_usd: Decimal | None = None  # estimated, from llm_usage (in-cluster runs)
     error: str | None = None
+    claim: uuid.UUID | None = None  # the current claim of a running run (who may write)
 
     @property
     def what_if(self) -> bool:
