@@ -227,7 +227,7 @@ def benchmark_adapters(settings, meter):
     )
 
 
-def build_jobs(*, sessions, settings, meter) -> Jobs:
+def build_jobs(*, sessions, settings, meter, status=None) -> Jobs:
     """The production wiring (worker): stores, metered model adapters and knowledge
     retrieval. `meter` is the worker's alc.llm_usage.LlmMeter: pseudonymisation and
     Benchmark calls are guarded by the daily budget and recorded under their purpose."""
@@ -254,6 +254,7 @@ def build_jobs(*, sessions, settings, meter) -> Jobs:
         # Its calls are guarded, capped and recorded as Purpose.PSEUDONYMISATION.
         spans=OpenAISpanFinder(OpenAIAgentModel.from_settings(settings, meter=meter)),
         prompt_version=prompt_version(),
+        status=status,
     )
 
     async def run(run_id):
@@ -264,6 +265,7 @@ def build_jobs(*, sessions, settings, meter) -> Jobs:
             embedder=bench.embedder,
             classifier=bench.classifier,
             model=bench.model,
+            status=status,
         )
 
     jobs = Jobs(builder=builder, feedback=feedback, execute_run=run)

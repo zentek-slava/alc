@@ -254,3 +254,52 @@ async def test_a_deferred_run_keeps_its_message_and_a_finished_one_is_acked():
     runs.state = "finished"  # nothing left to do for this message
     await jobs.settle(Msg(), defer_seconds=7)
     assert events == [("nak", 7), "ack"]
+
+
+# --- job failures show on the OpenAI status ---------------------------------------------------
+
+
+async def test_a_benchmark_call_the_provider_refuses_shows_openai_degraded():
+    from alc.adapters.llm import LLMUnavailable
+    from alc.status import components as c
+    from tests.fakes import FakeStatusStore
+
+    status = FakeStatusStore()
+    model = FakeAgentModel()
+    model.fail = LLMUnavailable("RateLimitError", status=429)
+    results = await score_cases(
+        [_case()], classifier=None, model=model, retriever=None, pause=0, status=status
+    )
+    assert results[0].passed is None
+    row = status.last(c.OPENAI)
+    assert row["state"] == "degraded" and not row["ok"] and "Benchmark" in row["detail"]
+    assert "RateLimitError" in row["detail"]
+
+
+async def test_a_pseudonymisation_call_the_provider_refuses_shows_openai_degraded():
+    from alc.adapters.llm import LLMUnavailable
+    from alc.feedback import CaseBuilder
+    from alc.status import components as c
+    from tests.fakes import FakeStatusStore
+
+    class Feedback:
+        released = False
+
+        async def claim_pending(self, case_id, ttl):
+            return {"id": case_id, "attempts": 1, "inbound_mail_id": None}
+
+        async def release_pending(self, case_id, refund=False):
+            self.released = True
+
+    class Builder(CaseBuilder):
+        async def _process(self, claim):
+            raise LLMUnavailable("APITimeoutError")
+
+    status = FakeStatusStore()
+    builder = Builder(
+        feedback=Feedback(), mails=None, conversations=None, directory=None, knowledge=None,
+        spans=None, prompt_version="p", status=status,
+    )  # fmt: skip
+    assert await builder.process(uuid.uuid4()) == "retry"
+    row = status.last(c.OPENAI)
+    assert row["state"] == "degraded" and "pseudonymis" in row["detail"]

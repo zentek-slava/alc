@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 
-from alc.adapters.llm import LLMError
+from alc.adapters.llm import LLMError, LLMUnavailable
 from alc.benchmark import harness, prompt_version
 from alc.benchmark.knowledge import WhatIfStore, proposal_as_entry
 from alc.domain.feedback import CaseResult, RunLost, Stage, score, summarise
@@ -32,6 +32,7 @@ from alc.domain.knowledge import EntryStatus, ProposalStatus
 from alc.knowledge import KnowledgeBase
 from alc.llm_usage import BudgetExceeded
 from alc.logging import get_logger
+from alc.status import components as c
 
 log = get_logger(__name__)
 
@@ -53,7 +54,20 @@ HEARTBEAT_STALE = timedelta(minutes=3)
 HEARTBEAT_EVERY_SECONDS = 30.0  # well inside HEARTBEAT_STALE
 
 
-async def score_case(case, *, classifier, model, retriever) -> CaseResult:
+async def report_model_failure(status, what: str, exc: Exception) -> None:
+    """A job's model call the provider refused shows on the OpenAI status (degraded), as
+    the worker's own failed calls do. Best effort: the status row is informational."""
+    if status is None:
+        return
+    try:
+        await status.report(
+            c.OPENAI, c.SINGLETON, "degraded", f"Last {what} call failed ({exc})", ok=False
+        )
+    except Exception as report_exc:
+        log.warning("status_report_failed", error=type(report_exc).__name__)
+
+
+async def score_case(case, *, classifier, model, retriever, status=None) -> CaseResult:
     """Replay one case (any object with id, stage, input, expected) and score it.
 
     Any failure of the replay (the provider, or a case the current code cannot replay)
@@ -68,7 +82,9 @@ async def score_case(case, *, classifier, model, retriever) -> CaseResult:
     except BudgetExceeded:
         raise
     except Exception as exc:
-        if not isinstance(exc, LLMError):
+        if isinstance(exc, LLMUnavailable):
+            await report_model_failure(status, "Benchmark", exc)
+        elif not isinstance(exc, LLMError):
             log.warning("benchmark_case_failed", case_id=str(case.id), error=type(exc).__name__)
         return CaseResult(case.id, stage, None, {"error": type(exc).__name__})
     detail = {
@@ -89,6 +105,7 @@ async def score_cases(
     on_result: Callable[[CaseResult], Awaitable[None]] | None = None,
     concurrency: int = CONCURRENCY,
     pause: float = PAUSE_SECONDS,
+    status=None,
 ) -> list[CaseResult]:
     """Replay and score `cases`. Raises BudgetReached (with the results so far) once the
     daily budget refuses a call; cases not started by then are not replayed."""
@@ -101,7 +118,7 @@ async def score_cases(
                 return None
             try:
                 result = await score_case(
-                    case, classifier=classifier, model=model, retriever=retriever
+                    case, classifier=classifier, model=model, retriever=retriever, status=status
                 )
             except BudgetExceeded:
                 stopped.set()
@@ -172,6 +189,7 @@ async def execute_run(
     stale_after: timedelta = HEARTBEAT_STALE,
     pause: float = PAUSE_SECONDS,
     heartbeat_every: float = HEARTBEAT_EVERY_SECONDS,
+    status=None,
 ) -> uuid.UUID | None:
     """Claim and execute one queued run (that run, or the oldest). None if none could be
     claimed (another run is in progress, or it is not queued any more).
@@ -194,6 +212,7 @@ async def execute_run(
             classifier=classifier,
             model=model,
             pause=pause,
+            status=status,
         )
     )
     beat = asyncio.ensure_future(_keep_claim(feedback, run, heartbeat_every))
@@ -234,7 +253,9 @@ async def _keep_claim(feedback, run, every: float) -> None:
             log.warning("benchmark_heartbeat_failed", error=type(exc).__name__)
 
 
-async def _replay_run(run, *, feedback, knowledge_store, embedder, classifier, model, pause):
+async def _replay_run(
+    run, *, feedback, knowledge_store, embedder, classifier, model, pause, status=None
+):
     claim = run.claim
     try:
         retriever, snapshot = await knowledge_for_run(knowledge_store, embedder, run.proposal_ids)
@@ -259,6 +280,7 @@ async def _replay_run(run, *, feedback, knowledge_store, embedder, classifier, m
             retriever=retriever,
             on_result=save,
             pause=pause,
+            status=status,
         )
     except RunLost:
         raise

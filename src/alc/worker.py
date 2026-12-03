@@ -375,7 +375,9 @@ async def _run() -> None:
         from alc.jobs import build_jobs
 
         jobs = asyncio.create_task(
-            build_jobs(sessions=sessions, settings=settings, meter=meter).run(queue, stop)
+            build_jobs(sessions=sessions, settings=settings, meter=meter, status=status).run(
+                queue, stop
+            )
         )
         async with open_pooled_checkpointer(settings.database_url) as checkpointer:
             steps = OrderDraftSteps(
