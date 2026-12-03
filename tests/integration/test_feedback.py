@@ -246,6 +246,18 @@ async def test_without_a_model_or_when_the_verifier_objects_nothing_is_stored(se
     assert case.blocked_reason == "verifier:pattern:number" and case.input is None
 
 
+async def test_a_note_that_grows_past_500_characters_is_stored(sessions):
+    """A person types at most 500 characters; placeholders can be longer than what they
+    replace (an e-mail address becomes kontaktN@beispielN.invalid)."""
+    note = " ".join(f"a{i}@k.example" for i in range(60))[:500]
+    feedback, case_id, _, _ = await _resolution_case(sessions, note=note)
+    assert await _builder(sessions).process(case_id) == "done"
+    case = await feedback.get_case(case_id)
+    assert case.pseudonymisation is Pseudonymisation.DONE
+    assert len(case.note) > 500 and "k.example" not in case.note
+    assert case.input["mail"]["received_at"].endswith("T12:00:00+01:00")  # the day only
+
+
 async def test_the_purge_nulls_the_references_and_keeps_the_case(sessions):
     feedback, case_id, _, _ = await _resolution_case(sessions)
     await _builder(sessions).process(case_id)

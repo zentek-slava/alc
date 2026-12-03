@@ -51,6 +51,7 @@ class Row:
     draft: dict = field(default_factory=dict)
     expected: dict = field(default_factory=dict)
     model: dict = field(default_factory=dict)
+    received_at: datetime = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
 
 
 ROWS = [
@@ -207,7 +208,7 @@ async def build(row: Row, finder: FakeSpanFinder | None = None):
         body_text=row.body,
         sender_name=row.sender,
         sender_address=row.address,
-        received_at=datetime(2026, 12, 1, 8, 0, tzinfo=UTC),
+        received_at=row.received_at,
         category=None,
         category_confidence=None,
     )
@@ -348,3 +349,25 @@ async def test_the_span_finder_takes_one_chunk_whole_and_refuses_more():
     assert "Yilmaz" in Model.seen  # not cut
     with pytest.raises(ValueError):
         await finder.find(text + "!")
+
+
+@pytest.mark.parametrize(
+    "received,kept",
+    [
+        (datetime(2026, 12, 1, 8, 0, tzinfo=UTC), "2026-12-01T12:00:00+01:00"),
+        (datetime(2026, 11, 30, 23, 30, tzinfo=UTC), "2026-12-01T12:00:00+01:00"),
+        (datetime(2026, 6, 30, 22, 30, tzinfo=UTC), "2026-07-01T12:00:00+02:00"),
+    ],
+)
+async def test_a_case_keeps_the_received_day_in_berlin_not_the_minute(received, kept):
+    from alc.benchmark.harness import _mail
+    from alc.domain.orders import berlin_date
+
+    row = Row("received", "Bitte morgen tauschen.", received_at=received)
+    outcome, feedback, _ = await build(row)
+    assert outcome == "done"
+    stored = feedback.done["pseudonymised_input"]["mail"]
+    assert stored["received_at"] == kept
+    # the replay reads the same Berlin day and weekday as the live agent did
+    replayed = _mail(feedback.done["pseudonymised_input"]).received_at
+    assert berlin_date(replayed) == berlin_date(received)

@@ -22,12 +22,12 @@ import random
 import secrets
 import uuid
 from dataclasses import fields
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from alc.adapters.llm import LLMError
 from alc.domain.directory import DirectoryEntry
-from alc.domain.feedback import Stage, candidate_key
-from alc.domain.orders import DraftState, ReplyKind
+from alc.domain.feedback import STORED_NOTE_MAX, Stage, candidate_key
+from alc.domain.orders import BERLIN, DraftState, ReplyKind
 from alc.domain.pseudonymise import Pseudonymiser, chunks
 from alc.llm_usage import BudgetExceeded
 from alc.logging import get_logger
@@ -77,6 +77,14 @@ _INTENT_BY_STATE = {
     DraftState.HANDED_TO_HUMAN: "unclear",
     DraftState.STALLED: "unclear",
 }
+
+
+def replay_time(received_at: datetime) -> str:
+    """What a case keeps of the mail's received time: its day in Europe/Berlin, at noon.
+    The Benchmark replay needs the date and weekday (relative dates, the plausible-date
+    window, all by Berlin day); the exact minute would only help to find the mail."""
+    day = received_at.astimezone(BERLIN).date()
+    return datetime.combine(day, time(12), tzinfo=BERLIN).isoformat()
 
 
 def _free_text(record_input: dict, actual: dict, expected: dict, notes: dict) -> list:
@@ -220,7 +228,7 @@ class CaseBuilder:
             "mail": {
                 "subject": mail.subject or "",
                 "body": mail.body_text or "",
-                "received_at": mail.received_at.isoformat(),
+                "received_at": replay_time(mail.received_at),
                 "is_reply": first is not None and first.id != mail.id,
             }
         }
@@ -250,7 +258,7 @@ class CaseBuilder:
         p.add_spans(spans, seen)
         for (holder, key), value in zip(refs, p.run(texts), strict=True):
             holder[key] = value
-        note = notes["note"]
+        note = notes["note"][:STORED_NOTE_MAX] if notes["note"] else notes["note"]
 
         verdict = p.verify(_strings(record_input) + _strings(actual) + _strings(expected) + [note])
         if not verdict.ok:
