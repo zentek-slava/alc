@@ -102,6 +102,34 @@ def _outbound(row: OutboundRequestRow, conversation_id, token) -> OutboundReques
     )
 
 
+def unconfirmed_wait(conversation_id):
+    """The Order Draft is not final and waits on a reply that may not have left: the
+    Conversation's latest reply is `unconfirmed` (review 7). A person checks whether
+    the Sender got it. `OrderDraftRow` must be in the query, joined to the Conversation."""
+    latest = (
+        select(AgentReplyRow.state)
+        .where(AgentReplyRow.conversation_id == conversation_id)
+        .order_by(AgentReplyRow.created_at.desc(), AgentReplyRow.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return and_(
+        OrderDraftRow.state.not_in([s.value for s in FINAL_STATES]),
+        latest == ReplyState.UNCONFIRMED.value,
+    )
+
+
+def needs_a_person(conversation_id):
+    """The one definition of the Inbox's "Needs a person": the Order Draft is Handed to
+    Human or Stalled, or it waits on an unconfirmed reply. The view's rows, its summary
+    and the navigation tree's count all use it. Failed or unconfirmed Salesforce Cases
+    belong to Stalled Order Drafts and are covered by the state. NULL without a draft."""
+    return or_(
+        OrderDraftRow.state.in_([s.value for s in NEEDS_A_PERSON]),
+        unconfirmed_wait(conversation_id),
+    )
+
+
 def _audit(actor: str, action: str, subject_type: str, subject_id, detail: dict) -> AuditLogRow:
     return AuditLogRow(
         actor=actor,
@@ -139,6 +167,7 @@ class InboxRow:
     draft_state: DraftState | None
     thread_token: str | None
     follows_token: str | None = None  # the finished Conversation this mail follows
+    needs_a_person: bool = False  # listed under "Needs a person" (needs_a_person below)
 
 
 @dataclass(frozen=True)
@@ -868,40 +897,25 @@ class SqlConversationStore:
 
     # --- the web's side ----------------------------------------------------------------
 
-    @staticmethod
-    def _unconfirmed_wait(conversation_id):
-        """The Order Draft is not final and waits on a reply that may not have left: the
-        Conversation's latest reply is `unconfirmed` (review 7). A person checks whether
-        the Sender got it."""
-        latest = (
-            select(AgentReplyRow.state)
-            .where(AgentReplyRow.conversation_id == conversation_id)
-            .order_by(AgentReplyRow.created_at.desc(), AgentReplyRow.id.desc())
-            .limit(1)
-            .scalar_subquery()
-        )
-        return and_(
-            OrderDraftRow.state.not_in([s.value for s in FINAL_STATES]),
-            latest == ReplyState.UNCONFIRMED.value,
-        )
-
     async def unconfirmed_waits(self) -> int:
         """Conversations waiting on a reply that may not have left (Needs a person)."""
         async with self._sessions() as s:
             return await s.scalar(
                 select(func.count())
                 .select_from(OrderDraftRow)
-                .where(self._unconfirmed_wait(OrderDraftRow.conversation_id))
+                .where(unconfirmed_wait(OrderDraftRow.conversation_id))
             )
 
     async def inbox(self, view: str = "all", limit: int = 200) -> list[InboxRow]:
         followed = aliased(ConversationRow)
+        needs = needs_a_person(ConversationRow.id)
         stmt = (
             select(
                 InboundMailRow,
                 OrderDraftRow.state,
                 ConversationRow.thread_token,
                 followed.thread_token,
+                func.coalesce(needs, False),
             )
             .outerjoin(ConversationRow, ConversationRow.id == InboundMailRow.conversation_id)
             .outerjoin(OrderDraftRow, OrderDraftRow.conversation_id == ConversationRow.id)
@@ -910,12 +924,7 @@ class SqlConversationStore:
             .limit(limit)
         )
         if view == "needs-person":
-            stmt = stmt.where(
-                or_(
-                    OrderDraftRow.state.in_([s.value for s in NEEDS_A_PERSON]),
-                    self._unconfirmed_wait(ConversationRow.id),
-                )
-            )
+            stmt = stmt.where(needs)
         elif view == "waiting":
             stmt = stmt.where(
                 OrderDraftRow.awaiting_since.is_not(None),
@@ -931,9 +940,13 @@ class SqlConversationStore:
             rows = await s.execute(stmt)
             return [
                 InboxRow(
-                    _mail_to_domain(mail), DraftState(state) if state else None, token, follows
+                    _mail_to_domain(mail),
+                    DraftState(state) if state else None,
+                    token,
+                    follows,
+                    bool(needs_person),
                 )
-                for mail, state, token, follows in rows
+                for mail, state, token, follows, needs_person in rows
             ]
 
     async def view(self, conversation_id: uuid.UUID) -> ConversationView | None:

@@ -36,7 +36,6 @@ from alc.domain.feedback import STATUS_TONES as FEEDBACK_STATUS_TONES
 from alc.domain.orders import (
     ACTION_NAMES,
     FINAL_STATES,
-    NEEDS_A_PERSON,
     TARGET_NAMES,
     DraftState,
     OutboundMode,
@@ -228,6 +227,7 @@ class _PlainRow:
     mail: object
     draft_state: DraftState | None = None
     thread_token: str | None = None
+    needs_a_person: bool = False
 
 
 AGENT_NOTICES = {
@@ -271,7 +271,6 @@ def make_templates() -> Jinja2Templates:
     env.filters["json_island"] = json_island
     env.globals["category_tone"] = category_tone
     env.globals["draft_state_tone"] = draft_state_tone
-    env.globals["needs_person_states"] = NEEDS_A_PERSON
     env.globals["reply_state_tone"] = reply_state_tone
     env.globals["outbound_status"] = _outbound_status
     env.globals["target_names"] = {t.value: n for t, n in TARGET_NAMES.items()}

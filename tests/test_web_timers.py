@@ -269,6 +269,25 @@ async def test_cases_to_check_by_hand_are_named_under_needs_a_person(client, env
     assert "to check by hand" not in client.get("/inbox").text  # only under Needs a person
 
 
+async def test_the_needs_a_person_summary_counts_every_row_it_lists(client, env):
+    """Handed to Human, Stalled and a wait on an unconfirmed reply are all listed, and
+    the list's summary counts each of them (it once left out the unconfirmed waits)."""
+    await conversation(env, DraftState.HANDED_TO_HUMAN, n=11)
+    await conversation(env, DraftState.STALLED, n=12)
+    conv = await waiting(env, n=13)
+    replies = env.conversations.replies
+    (i,) = [i for i, r in enumerate(replies) if r.conversation_id == conv.id]
+    replies[i] = replace(replies[i], state=ReplyState.UNCONFIRMED)
+    await conversation(env, DraftState.CONFIRMED, n=14)
+    login(client)
+    for url in ("/inbox?view=needs-person", "/inbox/rows?view=needs-person"):
+        page = client.get(url).text
+        assert page.count('id="mail-') == 3
+        assert ">3</strong> need a person" in page, url
+    all_rows = client.get("/inbox/rows").text
+    assert all_rows.count('id="mail-') == 4 and ">3</strong> need a person" in all_rows
+
+
 async def test_a_wait_on_an_unconfirmed_reply_is_shown_under_needs_a_person(client, env):
     """Review 7: a question that may not have reached the Sender is not a silent wait."""
     conv = await waiting(env)

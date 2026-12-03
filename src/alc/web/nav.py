@@ -317,7 +317,7 @@ PAGES: tuple[tuple[str, str, str], ...] = (
     ("Inbox", "Every Inbound Mail, newest first", "/inbox"),
     (
         "Inbox: needs a person",
-        "Handed to Human and Stalled Order Drafts",
+        "Handed to Human, Stalled, or waiting on an unconfirmed reply",
         "/inbox?view=needs-person",
     ),
     ("Inbox: waiting for Sender", "Order Drafts waiting for an answer", "/inbox?view=waiting"),

@@ -901,16 +901,20 @@ def _fake_web_reads():
     async def unconfirmed_waits(self):
         return sum(self._unconfirmed_wait(c) for c in self.drafts)
 
+    def _needs_a_person(self, conversation_id) -> bool:
+        """Mirrors alc.db.conversations.needs_a_person."""
+        draft = self.drafts.get(conversation_id) if conversation_id else None
+        return draft is not None and (
+            draft.state in NEEDS_A_PERSON or self._unconfirmed_wait(conversation_id)
+        )
+
     async def inbox(self, view="all", limit=200):
         rows = []
         for m in sorted(self.mails.rows.values(), key=lambda m: m.received_at, reverse=True):
             draft = self.drafts.get(m.conversation_id) if m.conversation_id else None
             state = draft.state if draft else None
-            if (
-                view == "needs-person"
-                and state not in NEEDS_A_PERSON
-                and not (draft and self._unconfirmed_wait(m.conversation_id))
-            ):
+            needs = self._needs_a_person(m.conversation_id)
+            if view == "needs-person" and not needs:
                 continue
             if view == "waiting" and (
                 draft is None
@@ -928,7 +932,8 @@ def _fake_web_reads():
                 continue
             token = self.conversations[m.conversation_id].thread_token if draft else None
             followed = self.conversations.get(m.follows_conversation_id)
-            rows.append(InboxRow(m, state, token, followed.thread_token if followed else None))
+            follows = followed.thread_token if followed else None
+            rows.append(InboxRow(m, state, token, follows, needs))
         return rows[:limit]
 
     async def view(self, conversation_id):
@@ -1008,6 +1013,7 @@ def _fake_web_reads():
     for f in (
         _unconfirmed_wait,
         unconfirmed_waits,
+        _needs_a_person,
         inbox,
         view,
         outbound_requests,

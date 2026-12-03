@@ -8,6 +8,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from alc.db.conversations import needs_a_person
 from alc.db.models import (
     AgentReplyRow,
     FeedbackCaseRow,
@@ -17,7 +18,7 @@ from alc.db.models import (
     OrderDraftRow,
     OutboundRequestRow,
 )
-from alc.domain.orders import FINAL_STATES, NEEDS_A_PERSON, DraftState
+from alc.domain.orders import FINAL_STATES, DraftState
 
 _ENDED = [s.value for s in (*FINAL_STATES, DraftState.STALLED)]
 
@@ -31,7 +32,8 @@ class SqlNavCounts:
         inbox = (
             select(
                 func.count(InboundMailRow.id),
-                func.count().filter(state.in_([s.value for s in NEEDS_A_PERSON])),
+                # the Inbox's own "Needs a person" rule, shared with its list
+                func.count().filter(needs_a_person(OrderDraftRow.conversation_id)),
                 # the Inbox's own "waiting" rule (alc.db.conversations.inbox)
                 func.count().filter(
                     OrderDraftRow.awaiting_since.is_not(None), state.not_in(_ENDED)

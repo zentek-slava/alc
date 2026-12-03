@@ -6,7 +6,7 @@
 <div class="stale-note">{{ status("unknown", "Could not refresh. Showing the last list; it will retry automatically.") }}</div>
 {% if rows %}
 {% set waiting = rows|selectattr("mail.category", "none")|rejectattr("mail.conversation_id")|list|length %}
-{% set needs_person = rows|selectattr("draft_state", "in", needs_person_states)|list|length %}
+{% set needs_person = rows|selectattr("needs_a_person")|list|length %}
 <p class="list-meta">
   <span><strong class="tabular">{{ rows|length }}</strong> Inbound {{ "Mail" if rows|length == 1 else "Mails" }}</span>
   {%- if waiting %}<span><strong class="tabular">{{ waiting }}</strong> Unclassified</span>{% endif %}
