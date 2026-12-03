@@ -8,6 +8,7 @@ graph again with a fresh `awaiting_since`, which starts a new waiting period.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -19,6 +20,10 @@ WAITING_STATES = (
     DraftState.COLLECTING_DETAILS,
     DraftState.AWAITING_CONFIRMATION,
 )
+
+# The bounds TimerPolicy.from_days accepts, in days.
+MIN_DAYS = 1 / (24 * 60)
+MAX_DAYS = 365
 
 
 class TimerAction(StrEnum):
@@ -33,8 +38,17 @@ class TimerPolicy:
 
     @classmethod
     def from_days(cls, reminder_after_days: float, stall_after_days: float) -> TimerPolicy:
-        if not 0 < reminder_after_days < stall_after_days:
-            raise ValueError("REMINDER_AFTER_DAYS must be positive and below STALL_AFTER_DAYS")
+        """Checked: both finite numbers between a minute and a year, the reminder first
+        (NaN, infinity, zero or a negative number would silently disable or break the
+        timers)."""
+        days = (reminder_after_days, stall_after_days)
+        if not all(isinstance(d, int | float) and math.isfinite(d) for d in days):
+            raise ValueError("REMINDER_AFTER_DAYS and STALL_AFTER_DAYS must be finite numbers")
+        if not MIN_DAYS <= reminder_after_days < stall_after_days <= MAX_DAYS:
+            raise ValueError(
+                "REMINDER_AFTER_DAYS must be at least a minute and below STALL_AFTER_DAYS, "
+                "which must be at most 365"
+            )
         return cls(timedelta(days=reminder_after_days), timedelta(days=stall_after_days))
 
 

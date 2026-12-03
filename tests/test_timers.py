@@ -91,7 +91,9 @@ def test_a_draft_that_is_not_parked_has_no_timer():
 
 def test_policy_from_days_is_checked():
     assert TimerPolicy.from_days(3, 7) == POLICY
-    for bad in ((0, 7), (7, 7), (8, 7)):
+    nan, inf = float("nan"), float("inf")
+    bad_pairs = ((0, 7), (7, 7), (8, 7), (-1, 7), (3, inf), (inf, inf), (nan, 7), (3, nan))
+    for bad in (*bad_pairs, (1e-9, 1e-8), (3, 1e9)):
         with pytest.raises(ValueError):
             TimerPolicy.from_days(*bad)
 
