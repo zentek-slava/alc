@@ -2,6 +2,7 @@
 the LangGraph Postgres checkpointer. All data is invented."""
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -482,9 +483,28 @@ async def test_no_final_draft_state_is_ever_left(sessions):
                     )
         assert (await store.draft(conversation.id)).state == final
         assert await _audit_count(sessions) == audits  # nothing audited
-        # Other fields of a final draft can still be written.
-        await store.update_draft(draft.id, state=final, handed_over_reason="processing_failed")
-        assert (await store.draft(conversation.id)).handed_over_reason == "processing_failed"
+        # No other field of a final draft changes either, in code and in the database;
+        # writing what it already holds, and clearing awaiting_since, are no change.
+        before = await store.draft(conversation.id)
+        for field, value in (
+            ("handed_over_reason", "processing_failed"),
+            ("customer_name", "Umgeschrieben GmbH"),
+            ("requested_date", date(2027, 1, 4)),
+            ("awaiting_since", datetime.now(UTC)),
+        ):
+            with pytest.raises(DraftIsFinal):
+                await store.update_draft(draft.id, **{field: value})
+            with pytest.raises(DBAPIError, match="final"):
+                async with sessions.begin() as s:
+                    await s.execute(
+                        update(OrderDraftRow)
+                        .where(OrderDraftRow.id == draft.id)
+                        .values(**{field: value})
+                    )
+        await store.update_draft(draft.id, state=final, awaiting_since=None)
+        await store.update_draft(draft.id, handed_over_reason=before.handed_over_reason)
+        after = await store.draft(conversation.id)
+        assert replace(after, updated_at=before.updated_at) == before
 
 
 async def test_pending_mails_are_seen_in_received_order_and_detached_once(sessions):

@@ -494,7 +494,13 @@ class FakeConversationStore:
 
         (cid,) = [k for k, d in self.drafts.items() if d.id == draft_id]
         draft = self.drafts[cid]
-        if draft.state in FINAL_STATES and state is not None and state != draft.state:
+        changes_field = any(
+            not (k == "awaiting_since" and v is None) and getattr(draft, k) != v
+            for k, v in values.items()
+        )
+        if draft.state in FINAL_STATES and (
+            (state is not None and state != draft.state) or changes_field
+        ):
             raise DraftIsFinal(draft.state.value)
         if state is not None and draft.state != state:
             self.audit.append(

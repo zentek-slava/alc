@@ -176,6 +176,16 @@ def _sender_query(conversation_id: uuid.UUID):
     )
 
 
+def _final_write(name: str, current: Any, new: Any) -> bool:
+    """Whether writing `new` changes a final draft. Writing what it holds, and clearing
+    `awaiting_since` (a final draft never waits), are no change. The end-reply path
+    writes nothing after the transition: what an end needs (confirmed_at,
+    handed_over_reason, awaiting_since) goes in the same update as its Draft State."""
+    if name == "awaiting_since" and new is None:
+        return False
+    return new != current
+
+
 class SqlConversationStore:
     def __init__(self, sessions: async_sessionmaker, classify_max_attempts: int = 5) -> None:
         self._sessions = sessions
@@ -308,8 +318,12 @@ class SqlConversationStore:
             raise ValueError(f"unknown Order Draft fields: {sorted(unknown)}")
         async with self._sessions.begin() as s:
             row = await s.get(OrderDraftRow, draft_id, with_for_update=True)
-            if row.state in _FINAL_VALUES and state is not None and state.value != row.state:
-                # No final Draft State is ever left; nothing is written or audited.
+            if row.state in _FINAL_VALUES and (
+                (state is not None and state.value != row.state)
+                or any(_final_write(name, getattr(row, name), v) for name, v in values.items())
+            ):
+                # A final draft is never changed (its Draft State nor any field); nothing
+                # is written or audited. The database refuses it too (migration 0016).
                 raise DraftIsFinal(row.state)
             for name, value in values.items():
                 setattr(row, name, value)
