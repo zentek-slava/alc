@@ -222,6 +222,7 @@ class Timers:
     async def _remind(
         self, conversation_id: uuid.UUID, draft: OrderDraft, waited_on: uuid.UUID
     ) -> bool:
+        """Send the day-3 mail. True only when it left (the report's `reminded`)."""
         conversation = await self._store.get(conversation_id)
         reply, fingerprint = await self._day_three_mail(
             conversation_id, draft, conversation.thread_token
@@ -242,7 +243,7 @@ class Timers:
         finally:  # also when the send was cut off: the reply row exists either way
             await self._step(conversation_id, draft, outcome, None, reply_state=state)
         log.info("reminder", conversation_id=str(conversation_id), kind=reply.kind, state=state)
-        return True
+        return state == ReplyState.SENT  # a failed or refused one did not reach the Sender
 
     async def _step(
         self,

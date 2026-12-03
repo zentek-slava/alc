@@ -536,6 +536,20 @@ async def test_a_refused_reminder_is_recorded_once_and_not_retried():
     assert reminder.state == ReplyState.REFUSED and len(w.sender.sent) == 1
 
 
+@pytest.mark.parametrize("outcome", ["failed", "refused"])
+async def test_a_reminder_that_did_not_leave_is_not_counted_as_reminded(outcome):
+    w = World()
+    w.sender.state = outcome
+    await w.waiting()
+    w.clock.advance(days=3)
+    report = await w.timers.run_once()
+    assert report.reminded == 0 and len(w.reminders()) == 1
+    w2 = World()
+    await w2.waiting()
+    w2.clock.advance(days=3)
+    assert (await w2.timers.run_once()).reminded == 1
+
+
 async def test_skip_time_moves_the_waiting_clock_and_nudges_the_pass():
     w = World()
     conversation = await w.waiting()
