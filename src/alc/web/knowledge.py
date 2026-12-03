@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import json
 import secrets
 import time
 import uuid
@@ -46,6 +45,7 @@ from alc.domain.knowledge import (
     word_diff,
 )
 from alc.logging import get_logger
+from alc.web.api_input import parse_json
 from alc.web.security import check_csrf, require_user
 
 log = get_logger(__name__)
@@ -563,12 +563,17 @@ def add_knowledge_routes(app: FastAPI, *, settings, render, svc):
         raw = await request.body()
         if len(raw) > API_MAX_BODY:
             return JSONResponse({"detail": "Request body too large."}, status_code=413)
-        try:
-            data = json.loads(raw or b"null")
-        except ValueError:
-            data = None
+        data = parse_json(raw)
         if not isinstance(data, dict):
             return JSONResponse({"detail": "Send a JSON object."}, status_code=422)
+        wrong = [
+            k
+            for k in ("title", "body", "kind", "applies_to", "rationale", "source_ref", "entry_id")
+            if data.get(k) is not None and not isinstance(data[k], str)
+        ]
+        if wrong:
+            errors = {k: f"{k} must be a string." for k in wrong}
+            return JSONResponse({"detail": "Invalid proposal.", "errors": errors}, status_code=422)
         draft, errors = validate_entry(
             data.get("title"), data.get("body"), data.get("kind"), data.get("applies_to")
         )

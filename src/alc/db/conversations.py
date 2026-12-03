@@ -176,9 +176,21 @@ def _sender_query(conversation_id: uuid.UUID):
     )
 
 
+def _final_write(name: str, current: Any, new: Any) -> bool:
+    """Whether writing `new` changes a final draft. Writing what it holds, and clearing
+    `awaiting_since` (a final draft never waits), are no change. The end-reply path
+    writes nothing after the transition: what an end needs (confirmed_at,
+    handed_over_reason, awaiting_since) goes in the same update as its Draft State."""
+    if name == "awaiting_since" and new is None:
+        return False
+    return new != current
+
+
 class SqlConversationStore:
-    def __init__(self, sessions: async_sessionmaker) -> None:
+    def __init__(self, sessions: async_sessionmaker, classify_max_attempts: int = 5) -> None:
         self._sessions = sessions
+        # CLASSIFY_MAX_ATTEMPTS: a token mail with no attempt left is no longer pending.
+        self._classify_max_attempts = classify_max_attempts
 
     # --- the worker's side ---------------------------------------------------------
 
@@ -306,8 +318,12 @@ class SqlConversationStore:
             raise ValueError(f"unknown Order Draft fields: {sorted(unknown)}")
         async with self._sessions.begin() as s:
             row = await s.get(OrderDraftRow, draft_id, with_for_update=True)
-            if row.state in _FINAL_VALUES and state is not None and state.value != row.state:
-                # No final Draft State is ever left; nothing is written or audited.
+            if row.state in _FINAL_VALUES and (
+                (state is not None and state.value != row.state)
+                or any(_final_write(name, getattr(row, name), v) for name, v in values.items())
+            ):
+                # A final draft is never changed (its Draft State nor any field); nothing
+                # is written or audited. The database refuses it too (migration 0016).
                 raise DraftIsFinal(row.state)
             for name, value in values.items():
                 setattr(row, name, value)
@@ -1080,11 +1096,53 @@ class SqlConversationStore:
     # --- timers (alc.timers) -------------------------------------------------------------
 
     async def timer_candidates(
-        self, waiting_before: datetime, now: datetime, limit: int = 200
+        self, reminder_before: datetime, stall_before: datetime, limit: int = 200
     ) -> list[uuid.UUID]:
-        """Conversations the timer pass looks at: drafts waiting for the Sender since
-        before `waiting_before`, and Stalled drafts whose Case is not recorded yet, is
-        due to be tried again, or was found mid-call."""
+        """Conversations whose waiting draft is due something now: Stalled (waiting since
+        before `stall_before`), or its one day-3 mail (waiting since before
+        `reminder_before`, the agent answered a mail, and no day-3 mail of this waiting
+        period has settled yet). A draft already reminded is not picked again until it
+        is due to stall, so reminded drafts never fill the batch and starve the others
+        (S5). One found with its day-3 mail still `sending` is picked (it becomes
+        `unconfirmed`). Oldest wait first."""
+        answer = aliased(AgentReplyRow)
+        timer_reply = aliased(AgentReplyRow)
+        waited_on = (
+            select(answer.inbound_mail_id)
+            .where(
+                answer.conversation_id == OrderDraftRow.conversation_id,
+                answer.inbound_mail_id.is_not(None),
+                answer.kind.not_in([k.value for k in TIMER_REPLY_KINDS]),
+            )
+            .order_by(answer.created_at.desc())
+            .limit(1)
+            .correlate(OrderDraftRow)
+            .scalar_subquery()
+        )
+        reminded = exists().where(
+            timer_reply.inbound_mail_id == waited_on,
+            timer_reply.kind.in_([k.value for k in TIMER_REPLY_KINDS]),
+            timer_reply.state != ReplyState.SENDING.value,
+        )
+        stmt = (
+            select(OrderDraftRow.conversation_id)
+            .where(
+                OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
+                OrderDraftRow.awaiting_since <= reminder_before,
+                or_(
+                    OrderDraftRow.awaiting_since <= stall_before,
+                    and_(waited_on.is_not(None), ~reminded),
+                ),
+            )
+            .order_by(OrderDraftRow.awaiting_since, OrderDraftRow.updated_at)
+            .limit(limit)
+        )
+        async with self._sessions() as s:
+            return list(await s.scalars(stmt))
+
+    async def case_candidates(self, now: datetime, limit: int = 200) -> list[uuid.UUID]:
+        """Stalled drafts whose Case is not recorded yet, is due to be tried again, or
+        was found mid-call. A query of its own, so waiting drafts never crowd it out."""
         case = OutboundRequestRow
         has_case = exists().where(
             case.order_draft_id == OrderDraftRow.id,
@@ -1101,18 +1159,10 @@ class SqlConversationStore:
         stmt = (
             select(OrderDraftRow.conversation_id)
             .where(
-                or_(
-                    and_(
-                        OrderDraftRow.state.in_([st.value for st in WAITING_STATES]),
-                        OrderDraftRow.awaiting_since <= waiting_before,
-                    ),
-                    and_(
-                        OrderDraftRow.state == DraftState.STALLED.value,
-                        or_(~has_case, case_due),
-                    ),
-                )
+                OrderDraftRow.state == DraftState.STALLED.value,
+                or_(~has_case, case_due),
             )
-            .order_by(OrderDraftRow.awaiting_since.nulls_last(), OrderDraftRow.updated_at)
+            .order_by(OrderDraftRow.updated_at)
             .limit(limit)
         )
         async with self._sessions() as s:
@@ -1133,12 +1183,14 @@ class SqlConversationStore:
                 .limit(1)
             )
 
-    @staticmethod
-    def _pending_mail(conversation_id):
+    def _pending_mail(self, conversation_id):
         """A Sender mail the worker has not got to yet: attached but not handled (queued,
         being retried, paused by the daily budget), or not attached yet but carrying the
-        Conversation's thread token (not categorised, not linked as "follows"). Burst
-        mail (`load_test`) never counts: it is never attached to a Conversation."""
+        Conversation's thread token (not categorised, not linked as "follows") with a
+        classify attempt left. One whose attempts are used up is never taken again by
+        the worker or the sweep, so it would hold the reminder, the stall and the Case
+        forever (S9); a person sees it as Unclassified. Burst mail (`load_test`) never
+        counts: it is never attached to a Conversation."""
         token = (
             select(ConversationRow.thread_token)
             .where(ConversationRow.id == conversation_id)
@@ -1155,6 +1207,7 @@ class SqlConversationStore:
                     InboundMailRow.category.is_(None),
                     InboundMailRow.follows_conversation_id.is_(None),
                     InboundMailRow.load_test.is_(False),
+                    InboundMailRow.classify_attempts < self._classify_max_attempts,
                     InboundMailRow.subject.ilike(func.concat("%[", token, "]%")),
                 ),
             )
@@ -1374,8 +1427,9 @@ async def purge_conversations(s, retention_days: int, max_age_days: int | None =
     """Delete Conversations without activity for `retention_days`, and any Conversation
     started more than `max_age_days` ago however active it still is (a cap, so a thread
     kept alive by mail cannot keep its data forever). Their mails, Order Draft, Agent
-    Replies and Outbound Requests go with them, and their LangGraph checkpoint threads.
-    Returns the purged ids. Runs inside the caller's transaction."""
+    Replies and Outbound Requests go with them, and their LangGraph checkpoint threads
+    (as does every checkpoint thread without a Conversation). Returns the purged ids.
+    Runs inside the caller's transaction."""
     expired = ConversationRow.last_activity_at < func.now() - timedelta(days=retention_days)
     if max_age_days is not None:
         expired = or_(
@@ -1383,12 +1437,17 @@ async def purge_conversations(s, retention_days: int, max_age_days: int | None =
         )
     result = await s.execute(delete(ConversationRow).where(expired).returning(ConversationRow.id))
     ids = [str(i) for i in result.scalars()]
-    if ids:
-        for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
-            await s.execute(
-                text(f"DELETE FROM {table} WHERE thread_id = ANY(:ids)"),  # noqa: S608 - fixed names
-                {"ids": ids},
-            )
+    for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+        # The purged threads, and any thread whose Conversation is gone already (a
+        # checkpoint written after its Conversation was purged): orphans hold mail-
+        # derived state no other purge reaches.
+        await s.execute(
+            text(
+                f"DELETE FROM {table} t WHERE t.thread_id = ANY(:ids) "  # noqa: S608 - fixed names
+                "OR NOT EXISTS (SELECT 1 FROM conversation c WHERE c.id::text = t.thread_id)"
+            ),
+            {"ids": ids},
+        )
     return ids
 
 

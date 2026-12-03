@@ -91,7 +91,9 @@ def test_a_draft_that_is_not_parked_has_no_timer():
 
 def test_policy_from_days_is_checked():
     assert TimerPolicy.from_days(3, 7) == POLICY
-    for bad in ((0, 7), (7, 7), (8, 7)):
+    nan, inf = float("nan"), float("inf")
+    bad_pairs = ((0, 7), (7, 7), (8, 7), (-1, 7), (3, inf), (inf, inf), (nan, 7), (3, nan))
+    for bad in (*bad_pairs, (1e-9, 1e-8), (3, 1e9)):
         with pytest.raises(ValueError):
             TimerPolicy.from_days(*bad)
 
@@ -338,6 +340,40 @@ async def test_switch_on_creates_exactly_one_case_and_stores_its_id():
     assert w.sender.sent == []  # Stalled directly: no reminder at day 8
 
 
+async def test_a_created_case_is_sent_even_when_the_status_store_fails():
+    """The real adapter with a status store that raises: the Case Salesforce created is
+    settled `sent` with its id, never left `sending` and later `unconfirmed` (S6)."""
+    import httpx
+
+    from alc.adapters.salesforce import SalesforceCaseCreator
+
+    class BrokenStatus:
+        async def report(self, *args, **kwargs):
+            raise ConnectionError("status store down")
+
+    def salesforce(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "tok-not-real"})
+        return httpx.Response(201, json={"id": "500TEST000000009AAA"})
+
+    w = World()
+    w.timers._cases = SalesforceCaseCreator(
+        enabled=True,
+        base_url="https://example-org--test.sandbox.my.salesforce.com",
+        client_id="id-not-real",
+        client_secret="secret-not-real",
+        status=BrokenStatus(),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(salesforce)),
+    )
+    await w.waiting()
+    w.clock.advance(days=8)
+    report = await w.timers.run_once()
+    await w.timers.run_once()
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.SENT and case["external_id"] == "500TEST000000009AAA"
+    assert report.cases == {"created": 1}
+
+
 async def test_the_case_is_recorded_as_sending_before_salesforce_is_called():
     w = World(switch_on=True)
     seen = []
@@ -372,7 +408,7 @@ async def test_a_case_cut_off_mid_call_is_unconfirmed_and_never_sent_again():
     request = await w.store.outbound_for(case["draft_id"], OutboundTarget.SALESFORCE)
     assert request.needs_a_person
     assert (await w.store.salesforce_counts())["unconfirmed"] == 1
-    assert await w.store.timer_candidates(w.clock(), w.clock()) == []
+    assert await w.store.case_candidates(w.clock()) == []
     assert (await w.store.draft(conversation.id)).state == DraftState.STALLED
 
 
@@ -536,6 +572,20 @@ async def test_a_refused_reminder_is_recorded_once_and_not_retried():
     assert reminder.state == ReplyState.REFUSED and len(w.sender.sent) == 1
 
 
+@pytest.mark.parametrize("outcome", ["failed", "refused"])
+async def test_a_reminder_that_did_not_leave_is_not_counted_as_reminded(outcome):
+    w = World()
+    w.sender.state = outcome
+    await w.waiting()
+    w.clock.advance(days=3)
+    report = await w.timers.run_once()
+    assert report.reminded == 0 and len(w.reminders()) == 1
+    w2 = World()
+    await w2.waiting()
+    w2.clock.advance(days=3)
+    assert (await w2.timers.run_once()).reminded == 1
+
+
 async def test_skip_time_moves_the_waiting_clock_and_nudges_the_pass():
     w = World()
     conversation = await w.waiting()
@@ -601,3 +651,66 @@ async def test_graph_loop_reminder_then_answer_then_stalled_and_a_late_answer_fo
     assert await h.state(conversation) == DraftState.STALLED
     assert len(h.sender.sent) == sent
     assert [o["target"] for o in h.store.outbound] == [OutboundTarget.SALESFORCE]
+
+
+async def test_a_hanging_call_is_cut_off_and_the_pass_keeps_its_time_budget():
+    """S7: the scheduler's main loop touches the liveness file once per turn, so a timer
+    pass must not hang past the probe: each Conversation gets HANDLE_TIMEOUT, and the
+    pass stops taking new ones after its PASS_BUDGET."""
+    import asyncio
+    import time
+
+    from alc import timers as timers_module
+
+    class HangingSender(FakeMailSender):
+        async def send(self, reply):
+            self.sent.append(reply)
+            await asyncio.sleep(3600)
+
+    w = World()
+    w.timers = Timers(
+        store=w.store,
+        sender=HangingSender(),
+        cases=w.cases,
+        policy=POLICY,
+        clock=w.clock,
+        pass_budget=0.25,
+        handle_timeout=0.1,
+    )
+    for n in range(1, 8):
+        await w.waiting(n=n)
+    w.clock.advance(days=3)
+    started = time.monotonic()
+    async with asyncio.timeout(5):
+        report = await w.timers.run_once()
+    elapsed = time.monotonic() - started
+    assert report.reminded == 0 and elapsed < 0.25 + 0.1 + 0.1
+    handled = len(w.timers._sender.sent)
+    assert 2 <= handled < 7  # cut off per Conversation, then out of budget
+    assert all(r.state == ReplyState.SENDING for r in w.reminders())  # unconfirmed next pass
+    from alc.scheduler import TIMER_PASS_LIMIT
+    from tests.test_queue import liveness_max_age
+
+    budget = timers_module.PASS_BUDGET + timers_module.HANDLE_TIMEOUT
+    assert budget < TIMER_PASS_LIMIT < liveness_max_age() - 60
+
+
+async def test_the_scheduler_cuts_off_a_timer_pass_that_hangs_anyway(monkeypatch):
+    import asyncio
+
+    from alc import scheduler as scheduler_module
+    from alc.scheduler import Scheduler
+
+    class Hanging:
+        async def nudged(self):
+            return False
+
+        async def run_once(self):
+            await asyncio.sleep(3600)
+
+    monkeypatch.setattr(scheduler_module, "TIMER_PASS_LIMIT", 0.05)
+    s = Scheduler(store=None, maintenance=None, publisher=None, max_attempts=5, retention_days=90)
+    s.attach_timers(Hanging(), every_seconds=300)
+    async with asyncio.timeout(5):
+        await s._run_timers_if_due(0.0)
+    assert s._next_timers == 0.0 + scheduler_module.SWEEP_EVERY  # tried again soon

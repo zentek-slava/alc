@@ -47,6 +47,7 @@ from alc.logging import get_logger
 from alc.ports import Classifier, MailStore, StatusStore
 from alc.queue import Ack, Nak, Outcome
 from alc.status import components as c
+from alc.status.refusals import report_refusal
 
 log = get_logger(__name__)
 
@@ -170,8 +171,14 @@ class Worker:
 
     async def _classify(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
         if not self._classifier.configured:
-            await self._status.report(c.OPENAI, c.SINGLETON, "offline", "not configured", ok=False)
-            log.info("left_unclassified", inbound_mail_id=str(mail_id), reason="not configured")
+            reason = getattr(self._classifier, "not_configured_reason", None) or "not configured"
+            if reason == "not configured":
+                await self._status.report(
+                    c.OPENAI, c.SINGLETON, "offline", "not configured", ok=False
+                )
+            else:  # configured, but refused (OPENAI_BASE_URL without https)
+                await report_refusal(self._status, c.OPENAI, c.SINGLETON, reason)
+            log.info("left_unclassified", inbound_mail_id=str(mail_id), reason=reason)
             return Ack()
         mail = await self._store.claim(mail_id, self._max_attempts, self._claim_ttl)
         if mail is None:
@@ -206,8 +213,10 @@ class Worker:
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._release(mail_id, timedelta(0)))
             raise
+        # The paid-for answer is stored before anything else, so a shutdown cut-off that
+        # lands now does not lose it; cut off while storing, the claim is given back.
+        stored = await self._store_or_release(mail_id, result)
         await self._status.report(c.OPENAI, c.SINGLETON, "online", "Last call succeeded")
-        stored = await self._store.store_classification(mail_id, result, self._clock())
         log.info(
             "classified",
             inbound_mail_id=str(mail_id),
@@ -217,6 +226,15 @@ class Worker:
             stored=stored,
         )
         return Ack()
+
+    async def _store_or_release(self, mail_id: uuid.UUID, result) -> bool:
+        try:
+            return await self._store.store_classification(mail_id, result, self._clock())
+        except BaseException:
+            # Cancelled at shutdown (or the database failed): free the claim at once.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._release(mail_id, timedelta(0)))
+            raise
 
     async def _classify_burst(self, mail_id: uuid.UUID, delivery: int) -> Outcome:
         """Burst mail: the stand-in decides the Category; nothing else happens."""
@@ -232,7 +250,7 @@ class Worker:
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._release(mail_id, timedelta(0)))
             raise
-        stored = await self._store.store_classification(mail_id, result, self._clock())
+        stored = await self._store_or_release(mail_id, result)
         log.info(
             "classified",
             inbound_mail_id=str(mail_id),
@@ -276,7 +294,7 @@ class Worker:
 async def _run() -> None:
     from alc import liveness
     from alc.adapters.embeddings import OpenAIEmbedder
-    from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier
+    from alc.adapters.llm import OpenAIAgentModel, OpenAIClassifier, openai_problem
     from alc.adapters.order_history import HttpOrderHistory
     from alc.adapters.sendgrid import SendGridMailSender
     from alc.adapters.zentek_connect import ZentekConnectReader
@@ -304,6 +322,7 @@ async def _run() -> None:
         run_heartbeat,
         stop_event,
     )
+    from alc.status.refusals import report_configuration, run_configuration_reports
 
     settings = get_settings()
     stop = stop_event()
@@ -359,23 +378,31 @@ async def _run() -> None:
     )
     embedding = asyncio.create_task(knowledge.run_embedding(stop))
     jobs = None
+    configuration = None
     try:
         if not await queue.connect_with_retry(stop, on_waiting=lambda _: liveness.touch(alive)):
             return
-        try:
-            await sender.report_readiness()
-            if zentek.not_configured_reason and zentek.not_configured_reason != "not configured":
-                why = f"Not configured ({zentek.not_configured_reason})"
-                await status.report(c.ZENTEK_CONNECT, "lookup", "degraded", why, ok=False)
-        except Exception as exc:  # the status row is informational only
-            log.warning("readiness_report_failed", error=type(exc).__name__)
+        # Configuration refusals (OPENAI_BASE_URL or Zentek Connect URL without https, a
+        # SendGrid allowlist that refuses every reply), now and every hour, so they do
+        # not expire from the Architecture page (alc.status.refusals).
+        openai_reason = openai_problem(settings)
+        configuration = asyncio.create_task(
+            run_configuration_reports(
+                stop,
+                lambda: report_configuration(
+                    status, openai_reason=openai_reason, sender=sender, zentek=zentek
+                ),
+            )
+        )
         # Feedback Case pseudonymisation and Benchmark runs (alc.jobs), beside the mail loop.
         from alc.candidates import RecordingAgent, RecordingDirectory
         from alc.db.feedback import SqlFeedbackStore
         from alc.jobs import build_jobs
 
         jobs = asyncio.create_task(
-            build_jobs(sessions=sessions, settings=settings, meter=meter).run(queue, stop)
+            build_jobs(sessions=sessions, settings=settings, meter=meter, status=status).run(
+                queue, stop
+            )
         )
         async with open_pooled_checkpointer(settings.database_url) as checkpointer:
             steps = OrderDraftSteps(
@@ -426,8 +453,10 @@ async def _run() -> None:
         await heartbeat
         await embedding
         await announcer
+        if configuration is not None:
+            await configuration
         if jobs is not None:
-            jobs.cancel()  # a Benchmark run in progress is taken over by another worker
+            jobs.cancel()  # a Benchmark run in progress goes back to queued for another worker
             with contextlib.suppress(BaseException):
                 await jobs
         await queue.close()

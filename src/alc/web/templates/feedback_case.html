@@ -6,7 +6,7 @@
 {% from "components/toast.html" import toast %}
 {% from "components/confirm.html" import confirm_dialog %}
 {% from "components/diff.html" import diff_side %}
-{% from "components/field.html" import textarea_field %}
+{% from "components/field.html" import select_field %}
 {% from "components/icon.html" import icon %}
 {% block title %}Feedback Case{% endblock %}
 {% block content %}
@@ -17,6 +17,8 @@
   "source_purged": "The mail was deleted by the retention rules before the case could be prepared.",
   "pending_too_long": "The case could not be prepared within a day.",
   "failed": "Preparing the case failed several times.",
+  "load_test": "The mail was burst mail from the load test.",
+  "too_long": "The mail was too long to be checked completely for names.",
 } %}
 <header class="panel page-head">
   <div>
@@ -28,7 +30,7 @@
     {% call confirm_dialog("Dismiss…", "/feedback/cases/" ~ case.id ~ "/dismiss", csrf_token,
          "This dismisses the case: the Benchmark stops replaying it and the improvement skill no longer works on it. It stays listed under Dismissed.",
          "Dismiss case", "danger", id="dismiss", trigger_kind="quiet", icon_name="archive") %}
-      {{ textarea_field("Reason", "reason", rows=2, maxlength=reason_max, required=True, hint="For example: the mail was ambiguous, or the report was a mistake.") }}
+      {{ select_field("Reason", "reason", dismiss_reasons, hint="Only these reasons are kept: the case outlives the mail, so no free text is stored.") }}
     {% endcall %}
     {% if case.pseudonymisation.value == "done" %}
     {{ confirm_dialog("Mark addressed…", "/feedback/cases/" ~ case.id ~ "/addressed", csrf_token,
@@ -44,7 +46,7 @@
 </header>
 
 {% if case.status_reason or (case.status.value != "open" and case.status_changed_by) %}
-<div class="panel callout{% if case.status.value == 'dismissed' %} callout--amber{% endif %}" role="status"><span class="callout__icon" aria-hidden="true">{{ icon("check" if case.status.value == "addressed" else "info") }}</span><p>{{ status_names[case.status] }} by {{ case.status_changed_by or "" }}{% if case.status_changed_at %} on <span class="tabular">{{ case.status_changed_at|local_time }}</span>{% endif %}{% if case.addressed_by_run %} with Benchmark run <span class="tabular">{{ (case.addressed_by_run|string)[:8] }}</span>{% endif %}{% if case.status_reason %}: {{ case.status_reason }}{% endif %}</p></div>
+<div class="panel callout{% if case.status.value == 'dismissed' %} callout--amber{% endif %}" role="status"><span class="callout__icon" aria-hidden="true">{{ icon("check" if case.status.value == "addressed" else "info") }}</span><p>{{ status_names[case.status] }} by {{ case.status_changed_by or "" }}{% if case.status_changed_at %} on <span class="tabular">{{ case.status_changed_at|local_time }}</span>{% endif %}{% if case.addressed_by_run %} with Benchmark run <span class="tabular">{{ (case.addressed_by_run|string)[:8] }}</span>{% endif %}{% if case.status_reason %}: {{ reason_names.get(case.status_reason, "") }}{% endif %}</p></div>
 {% endif %}
 
 <div id="case-body" class="feedback-case"{% if case.pseudonymisation.value == "pending" %} hx-get="/feedback/cases/{{ case.id }}" hx-trigger="every 3s" hx-select="#case-body" hx-swap="outerHTML"{% endif %}>
@@ -121,12 +123,13 @@
 {% if case.stage.value == "other" %}
 <p class="muted">The Benchmark does not replay cases of this kind.</p>
 {% elif latest %}
-<p>{% if latest[1] is none %}{{ chip("Not scored", "neutral") }} The replay failed{% if latest[2].get("error") %} ({{ latest[2]["error"] }}){% endif %}; the next run tries again.{% elif latest[1] %}{{ chip("Passes", "green") }}{% else %}{{ chip("Fails", "red") }}{% endif %}
+{% set detail = latest[2] if latest[2] is mapping else {} %}
+<p>{% if latest[1] is none %}{{ chip("Not scored", "neutral") }} The replay failed{% if detail.get("error") is string %} ({{ detail["error"] }}){% endif %}; the next run tries again.{% elif latest[1] %}{{ chip("Passes", "green") }}{% else %}{{ chip("Fails", "red") }}{% endif %}
   <span class="muted">in the run of <span class="tabular">{{ latest_run.created_at|local_time if latest_run else "" }}</span>{% if latest_run and latest_run.what_if %} (what-if){% endif %}</span></p>
-{% set fields = latest[2].get("fields") or {} %}
+{% set fields = detail.get("fields") if detail.get("fields") is mapping else {} %}
 {% if fields %}
 <dl class="meta">
-  {% for name, f in fields.items() %}
+  {% for name, f in fields.items() if f is mapping %}
   <dt>{{ detail_names.get(name, name) }}</dt>
   <dd>{{ chip("Right" if f.ok else "Wrong", "green" if f.ok else "red") }} <span class="tabular">expected {{ f.expected if f.expected is not none else "nothing" }}, got {{ f.observed if f.observed is not none else "nothing" }}</span></dd>
   {% endfor %}

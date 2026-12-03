@@ -60,7 +60,7 @@ The app chart is installed twice. The `alc-postgres` release renders only Postgr
 - Every ALC pod runs as UID/GID 10001, non-root, with a read-only root filesystem (writable `emptyDir` at `/tmp`), all capabilities dropped, no privilege escalation, seccomp `RuntimeDefault`, and resource requests and limits. PostgreSQL gets the same hardening as UID 999.
 - NetworkPolicies, enforced by k3s's embedded controller, deny all ingress and egress in `alc` by default. The only allowed traffic is:
   - DNS, to kube-dns
-  - ALC services to PostgreSQL :5432 and NATS :4222
+  - ALC services to PostgreSQL :5432, and all but the migration job to NATS :4222 (the migration never uses the queue)
   - poller, worker and scheduler out on TCP 443 to addresses outside the cluster networks, for external APIs over TLS (web and the migration job get no external egress; Knowledge Entries saved in the web are embedded by the worker, so the web needs neither the OpenAI key nor egress)
   - traefik to web :8000
   - web to the Kubernetes API (:6443)

@@ -54,6 +54,7 @@ from alc.domain.orders import (
     Conversation,
     DraftIsFinal,
     DraftState,
+    Hints,
     OrderDraft,
     ReplyKind,
 )
@@ -108,9 +109,13 @@ class DryRunStore:
         return self.draft_
 
     async def update_draft(self, draft_id, **values) -> None:
-        state = values.get("state")
-        if self.draft_.state in FINAL_STATES and state is not None and state != self.draft_.state:
-            raise DraftIsFinal(self.draft_.state.value)  # as SqlConversationStore
+        if self.draft_.state in FINAL_STATES and any(
+            # as SqlConversationStore: a final draft keeps its state and every field
+            not (name == "awaiting_since" and value is None)
+            and value != getattr(self.draft_, name, value)
+            for name, value in values.items()
+        ):
+            raise DraftIsFinal(self.draft_.state.value)
         self.draft_ = replace(self.draft_, **{k: v for k, v in values.items() if k in self._fields})
 
     async def later_mail_pending(self, conversation_id, mail_id) -> bool:
@@ -495,7 +500,7 @@ async def replay(stage: Stage | str, case_input: dict, *, classifier, model, ret
 
     state.update(await steps.extract(state))
     if stage is Stage.EXTRACTION:
-        hints = recording.hints
+        hints = recording.hints or Hints()  # no text of its own to read: nothing extracted
         observed = {
             "fields": {
                 "action": hints.action,

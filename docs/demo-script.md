@@ -74,7 +74,7 @@ Open **Knowledge**: Knowledge Entries the agent consults (each shows whether it 
 
 Open the Conversation from step 4 (or any Conversation) and choose **Mark as incorrect**. In "What was wrong?" pick the stage (e.g. order details), enter the right value, and save. The case appears on **Feedback** with "Being pseudonymised" and within seconds without it: a Worker has pseudonymised it. Open the case: "What the agent saw and did" shows the mail with names, addresses and numbers replaced by placeholders; "What the agent did and what would have been right" shows the correction.
 
-Say: the mail is pseudonymised before it is stored, and a fail-closed check keeps nothing if anything recognisable is left; cases outlive the 90-day mail purge because they hold no personal data.
+Say: the mail is pseudonymised before it is stored, and a fail-closed check keeps nothing if anything recognisable is left; cases outlive the mail retention purge because they hold no personal data.
 
 On Feedback choose **Run Benchmark…**; the confirmation states the number of model calls and that they count against today's budget. Progress shows "n of N cases"; the run's row shows its score, Regressions and cost.
 
@@ -88,7 +88,7 @@ On Feedback choose **Run Benchmark…**; the confirmation states the number of m
 Say, pointing at the README sections:
 
 - Remote systems are read-only except two Real writes: Agent Replies to an allowlist, and a Salesforce Case in the test org behind a switch that is off.
-- Mail content is personal data: deleted after 90 days, never in logs, never in this public repository.
+- Mail content is personal data: deleted 90 days after the Conversation's last activity (at most 180 days after it started), never in logs, never in this public repository.
 - Every change passes the DSGVO/NIS2 compliance review before it reaches `main`.
 - A Sender who does not answer gets one Reminder after 3 days; after 7 days the draft is Stalled and a Salesforce Case asks a person to follow up (Stubbed while its switch is off). With developer tools on, "Skip time" on a waiting Conversation shows this without waiting.
 - Not built yet: Sender identity verification, single sign-on, a data processing agreement for the language model (see `docs/architecture.md`, "Deliberately not built yet").

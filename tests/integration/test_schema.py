@@ -14,6 +14,15 @@ from alc.db.session import make_engine, make_sessionmaker
 from alc.migrate import run as run_migrations
 
 
+def _head() -> str:
+    """The newest migration revision."""
+    from alembic.script import ScriptDirectory
+
+    from alc.migrate import alembic_config
+
+    return ScriptDirectory.from_config(alembic_config()).get_current_head()
+
+
 def _diff(sync_conn):
     from alc.agent.checkpoint import CHECKPOINT_TABLES
 
@@ -132,7 +141,7 @@ async def test_upgrade_from_0009_with_data_then_down_and_up_again(postgres_url):
             ).one()
             assert tuple(row) == ("recorded", 0, None)
             version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-            assert version == "0013"  # review fixes: final Draft States kept
+            assert version == _head()  # review fixes: final Draft States kept
         async with engine.begin() as conn:
             await conn.run_sync(migrate("0009", down=True))
             await conn.run_sync(migrate("head"))
@@ -177,7 +186,7 @@ async def test_upgrade_from_0010_the_clusters_state_keeps_data_and_round_trips(p
             )
         async with engine.begin() as conn:
             await conn.run_sync(migrate("head"))
-            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == _head()
             assert await conn.scalar(text("SELECT load_test FROM inbound_mail")) is False
             await conn.execute(
                 text(
@@ -230,7 +239,7 @@ async def test_upgrade_from_0012_the_clusters_state_keeps_final_drafts_final(pos
                 await conn.execute(text(statement), {"final": final, "open": open_one})
         async with engine.begin() as conn:
             await conn.run_sync(migrate("head"))
-            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0013"
+            assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == _head()
             assert await conn.scalar(text("SELECT count(*) FROM order_draft")) == 2
             await conn.execute(
                 text("UPDATE order_draft SET state = 'Handed to Human' WHERE id = :id"),
@@ -253,5 +262,68 @@ async def test_upgrade_from_0012_the_clusters_state_keeps_final_drafts_final(pos
             await conn.run_sync(migrate("head"))
             states = (await conn.execute(text("SELECT state FROM order_draft ORDER BY id"))).all()
             assert [s for (s,) in states] == ["Stalled", "Handed to Human"]
+    finally:
+        await engine.dispose()
+
+
+async def test_upgrade_from_0013_feedback_cases_keep_the_day_and_a_longer_note(postgres_url):
+    """0014: a stored case keeps its mail's received day (Europe/Berlin, at noon), not
+    the minute; a pseudonymised note may be longer than the 500 characters a person
+    types (placeholders are longer than some real values). Round-trips to 0013, where
+    a longer note is cut back to 500."""
+    from alembic import command
+
+    from alc.migrate import alembic_config
+
+    url = await _fresh_database(postgres_url, "from_0013")
+    engine = make_engine(url)
+
+    def migrate(target: str, down: bool = False):
+        def run(sync_conn):
+            cfg = alembic_config()
+            cfg.attributes["connection"] = sync_conn
+            (command.downgrade if down else command.upgrade)(cfg, target)
+
+        return run
+
+    case = "00000000-0000-0000-0000-000000000031"
+    stored = (
+        '{"mail": {"subject": "Tausch", "body": "Bitte tauschen.", '
+        '"received_at": "2026-11-30T23:30:00+00:00", "is_reply": false}}'
+    )
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0013"))
+            await conn.execute(
+                text(
+                    "INSERT INTO feedback_case (id, created_by, stage, what_wrong, "
+                    "pseudonymisation, pseudonymised_input, note) VALUES (:id, 'admin', "
+                    "'details', 'order_details', 'done', CAST(:input AS jsonb), 'kurz'), "
+                    "('00000000-0000-0000-0000-000000000032', 'admin', 'other', 'other', "
+                    "'blocked', NULL, NULL)"
+                ),
+                {"id": case, "input": stored},
+            )
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("head"))
+            received = await conn.scalar(
+                text(
+                    "SELECT pseudonymised_input->'mail'->>'received_at' FROM feedback_case "
+                    "WHERE id = :id"
+                ),
+                {"id": case},
+            )
+            assert received == "2026-12-01T12:00:00+01:00"  # Berlin day, at noon
+            await conn.execute(
+                text("UPDATE feedback_case SET note = :note WHERE id = :id"),
+                {"note": "x" * 2000, "id": case},
+            )
+        async with engine.begin() as conn:
+            await conn.run_sync(migrate("0013", down=True))
+            assert (
+                await conn.scalar(text("SELECT max(char_length(note)) FROM feedback_case")) == 500
+            )
+            await conn.run_sync(migrate("head"))
+            assert await conn.scalar(text("SELECT count(*) FROM feedback_case")) == 2
     finally:
         await engine.dispose()

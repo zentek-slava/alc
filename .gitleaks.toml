@@ -1,0 +1,15 @@
+# gitleaks configuration (auto-loaded from the repository root by `gitleaks detect`).
+# The default rules apply; the allowlist below names single known false positives, as
+# narrowly as possible: the file and the exact line.
+
+minVersion = "v8.25.0"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Thread-token alphabet (Crockford base32), not a credential: src/alc/domain/orders.py"
+condition = "AND"
+paths = ['''^src/alc/domain/orders\.py$''']
+regexTarget = "line"
+regexes = ['''_TOKEN_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"''']

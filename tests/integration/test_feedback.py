@@ -29,7 +29,14 @@ from alc.domain.feedback import CaseStatus, Pseudonymisation, Stage, WhatWrong, 
 from alc.domain.knowledge import AppliesTo, EntryDraft, Kind, ProposalSource
 from alc.feedback import CaseBuilder
 from alc.web.app import create_app
-from tests.fakes import BASE_TIME, FakeAgentModel, FakeClassifier, FakeEmbedder, fetched_mail
+from tests.fakes import (
+    BASE_TIME,
+    FakeAgentModel,
+    FakeClassifier,
+    FakeEmbedder,
+    FakeSpanFinder,
+    fetched_mail,
+)
 
 SENDER = "Wiebke Quandtmeier"
 COMPANY = "Kranzhuber Bau GmbH"
@@ -51,22 +58,7 @@ RAW_VALUES = (
 )
 
 
-class FakeSpans:
-    """The model's span pass: lists what a pattern cannot know (here: nothing more)."""
-
-    def __init__(self, spans=(), configured=True, fail=None):
-        self._spans, self._configured, self._fail = list(spans), configured, fail
-        self.texts: list[str] = []
-
-    @property
-    def configured(self) -> bool:
-        return self._configured
-
-    async def find(self, text: str):
-        self.texts.append(text)
-        if self._fail:
-            raise self._fail
-        return self._spans
+FakeSpans = FakeSpanFinder  # the model's span pass: here it finds nothing more
 
 
 def _entry(cn, lid, company, street, **values) -> DirectoryEntry:
@@ -254,6 +246,18 @@ async def test_without_a_model_or_when_the_verifier_objects_nothing_is_stored(se
     assert case.blocked_reason == "verifier:pattern:number" and case.input is None
 
 
+async def test_a_note_that_grows_past_500_characters_is_stored(sessions):
+    """A person types at most 500 characters; placeholders can be longer than what they
+    replace (an e-mail address becomes kontaktN@beispielN.invalid)."""
+    note = " ".join(f"a{i}@k.example" for i in range(60))[:500]
+    feedback, case_id, _, _ = await _resolution_case(sessions, note=note)
+    assert await _builder(sessions).process(case_id) == "done"
+    case = await feedback.get_case(case_id)
+    assert case.pseudonymisation is Pseudonymisation.DONE
+    assert len(case.note) > 500 and "k.example" not in case.note
+    assert case.input["mail"]["received_at"].endswith("T12:00:00+01:00")  # the day only
+
+
 async def test_the_purge_nulls_the_references_and_keeps_the_case(sessions):
     feedback, case_id, _, _ = await _resolution_case(sessions)
     await _builder(sessions).process(case_id)
@@ -358,7 +362,7 @@ async def test_benchmark_runs_score_cases_and_guard_marking_addressed(sessions):
         await feedback.mark_addressed_by_run(complaint, final.id, "improvement_skill")
     # addressed cases keep being replayed; dismissed ones are not
     assert {c.id for c in await feedback.benchmark_cases()} == {complaint, inquiry}
-    await feedback.set_status(inquiry, CaseStatus.DISMISSED, "admin", reason="Mistake.")
+    await feedback.set_status(inquiry, CaseStatus.DISMISSED, "admin", reason="not_a_mistake")
     assert {c.id for c in await feedback.benchmark_cases()} == {complaint}
 
 
@@ -530,7 +534,7 @@ def test_feedback_page_case_view_dismiss_and_benchmark_queue(web):
 
     r = client.post(
         f"/feedback/cases/{case_id}/dismiss",
-        data={"csrf_token": token, "reason": "The mail was ambiguous."},
+        data={"csrf_token": token, "reason": "not_a_mistake"},
         follow_redirects=False,
     )
     assert r.status_code == 303
@@ -729,3 +733,48 @@ async def test_the_cases_of_a_conversation_are_listed_for_its_run(sessions):
     feedback, case_id, _, conversation_id = await _resolution_case(sessions)
     assert [c.id for c in await feedback.cases_for_conversation(conversation_id)] == [case_id]
     assert await feedback.cases_for_conversation(uuid.uuid4()) == []
+
+
+async def test_the_retention_purge_blocks_and_clears_a_case_pending_for_a_day(sessions):
+    """Compliance F2: the raw note and expected values of a case nobody pseudonymised
+    (no worker running, the job message lost) are cleared by the scheduler's purge
+    after 24 hours; no worker or queue takes part here. A younger case is left alone."""
+    from alc.db.repositories import SqlMaintenance
+
+    feedback, old_id, _, _ = await _resolution_case(sessions, n=1)
+    _, young_id, _, _ = await _resolution_case(sessions, n=2)
+    async with sessions.begin() as s:
+        await s.execute(
+            text("UPDATE feedback_case SET created_at = now() - interval '25 hours' WHERE id = :i"),
+            {"i": old_id},
+        )
+    await SqlMaintenance(sessions).purge_inbound_mail(90, 90)
+    old, young = await feedback.get_case(old_id), await feedback.get_case(young_id)
+    assert old.pseudonymisation is Pseudonymisation.BLOCKED
+    assert old.blocked_reason == "pending_too_long"
+    assert young.pseudonymisation is Pseudonymisation.PENDING
+    async with sessions() as s:
+        row = await s.get(FeedbackCaseRow, old_id)
+        assert row.pending_note is None and row.pending_expected is None
+        assert (await s.get(FeedbackCaseRow, young_id)).pending_note
+        audit = list(
+            await s.scalars(
+                select(AuditLogRow).where(AuditLogRow.action == "feedback_case_blocked")
+            )
+        )
+    assert [(a.actor, a.subject_id, a.detail) for a in audit] == [
+        ("scheduler", str(old_id), {"reason": "pending_too_long"})
+    ]
+    purge = await _last_purge_audit(sessions)
+    assert purge.detail["feedback_cases_blocked"] == 1
+    assert "Kranzhuber" not in str(purge.detail) + str(audit[0].detail)
+
+
+async def _last_purge_audit(sessions):
+    async with sessions() as s:
+        return await s.scalar(
+            select(AuditLogRow)
+            .where(AuditLogRow.action == "retention_purge")
+            .order_by(AuditLogRow.id.desc())
+            .limit(1)
+        )

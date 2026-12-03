@@ -257,7 +257,11 @@ class FakeClassifier:
         result: Classification | None = None,
         error: Exception | None = None,
         configured: bool = True,
+        not_configured_reason: str | None = None,
     ):
+        self.not_configured_reason = (
+            None if configured else not_configured_reason or "not configured"
+        )
         self.result = result or Classification(
             Category.NEW_ORDER_REQUEST, 0.92, "The Sender asks for a container pickup."
         )
@@ -494,7 +498,13 @@ class FakeConversationStore:
 
         (cid,) = [k for k, d in self.drafts.items() if d.id == draft_id]
         draft = self.drafts[cid]
-        if draft.state in FINAL_STATES and state is not None and state != draft.state:
+        changes_field = any(
+            not (k == "awaiting_since" and v is None) and getattr(draft, k) != v
+            for k, v in values.items()
+        )
+        if draft.state in FINAL_STATES and (
+            (state is not None and state != draft.state) or changes_field
+        ):
             raise DraftIsFinal(draft.state.value)
         if state is not None and draft.state != state:
             self.audit.append(
@@ -785,6 +795,10 @@ class FakeZentekConnect:
         self.fail = fail
         self.lookups: list[str] = []
         self.configured = True
+        self.not_configured_reason: str | None = None
+
+    def refuse(self, reason: str) -> None:
+        self.configured, self.not_configured_reason = False, reason
 
     async def has_order(self, order_number):
         self.lookups.append(order_number)
@@ -1356,13 +1370,29 @@ def _fake_timer_store():
             None,
         )
 
-    async def timer_candidates(self, waiting_before, now, limit=200):
+    async def timer_candidates(self, reminder_before, stall_before, limit=200):
+        from alc.domain.orders import ReplyState
+
         out = []
         for cid, d in self.drafts.items():
             waiting = d.state in WAITING_STATES and d.awaiting_since is not None
-            if waiting and d.awaiting_since <= waiting_before:
+            if not waiting or d.awaiting_since > reminder_before:
+                continue
+            waited_on = await waited_on_mail(self, cid)
+            reminded = any(
+                r.inbound_mail_id == waited_on
+                and r.kind in TIMER_REPLY_KINDS
+                and r.state != ReplyState.SENDING
+                for r in self.replies
+            )
+            if d.awaiting_since <= stall_before or (waited_on is not None and not reminded):
                 out.append(cid)
-            elif d.state == DraftState.STALLED:
+        return out[:limit]
+
+    async def case_candidates(self, now, limit=200):
+        out = []
+        for cid, d in self.drafts.items():
+            if d.state == DraftState.STALLED:
                 case = _case(self, d.id)
                 due = case is not None and (
                     case["state"] == OutboundState.SENDING
@@ -1392,7 +1422,8 @@ def _fake_timer_store():
             if m.conversation_id == conversation_id and m.agent_handled_at is None:
                 return True
             unattached = m.conversation_id is None and m.category is None
-            if unattached and m.follows_conversation_id is None:
+            attempts_left = m.classify_attempts < 5  # CLASSIFY_MAX_ATTEMPTS
+            if unattached and m.follows_conversation_id is None and attempts_left:
                 if parse_thread_token(m.subject) == token:
                     return True
         return False
@@ -1533,6 +1564,7 @@ def _fake_timer_store():
 
     for f in (
         timer_candidates,
+        case_candidates,
         waited_on_mail,
         sender_mail_pending,
         stall,
@@ -1578,3 +1610,42 @@ class FakeCaseCreator:
         if self.state != "created":
             return CaseResult(self.state, status_code=400, reason="HTTP 400")
         return CaseResult("created", case_id=f"500TEST{len(self.payloads):011d}", status_code=201)
+
+
+class FakeSpanFinder:
+    """The model pass of Feedback Case pseudonymisation (alc.adapters.spans).
+
+    Like the real finder it takes at most `max_chars` characters per call (more is an
+    error, never a silent cut) and returns (text, kind) spans. It plays the model by
+    "finding" each of `words` that occurs in the text it is shown (in any case, returned
+    as written in `words`), and returns the fixed
+    `spans` on every call. `texts` records what each call saw."""
+
+    def __init__(
+        self,
+        spans: Sequence[tuple[str, str]] = (),
+        *,
+        words: dict[str, str] | None = None,
+        configured: bool = True,
+        fail: Exception | None = None,
+        max_chars: int = 12_000,
+    ) -> None:
+        self._spans = list(spans)
+        self._words = dict(words or {})
+        self._configured = configured
+        self._fail = fail
+        self.max_chars = max_chars
+        self.texts: list[str] = []
+
+    @property
+    def configured(self) -> bool:
+        return self._configured
+
+    async def find(self, text: str) -> list[tuple[str, str]]:
+        if len(text) > self.max_chars:
+            raise ValueError("text longer than one model pass")
+        self.texts.append(text)
+        if self._fail:
+            raise self._fail
+        found = [(w, kind) for w, kind in self._words.items() if w.casefold() in text.casefold()]
+        return self._spans + found

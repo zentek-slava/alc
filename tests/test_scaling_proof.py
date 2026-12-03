@@ -43,7 +43,10 @@ if "-o name" in joined:
 if "DEV_TOOLS_ENABLED" in joined:
     print("true"); sys.exit(0)
 if "minReplicaCount" in joined:
-    print(scenario["floor"]); sys.exit(0)
+    # "floor" from the start, or "demo_floor" once the stub make applied the demo values
+    demo = os.path.exists(os.path.join(state_dir, "demo-applied"))
+    print(scenario["demo_floor"] if demo and "demo_floor" in scenario else scenario["floor"])
+    sys.exit(0)
 if "maxReplicaCount" in joined:
     print(6); sys.exit(0)
 if "get hpa -l" in joined:
@@ -77,6 +80,24 @@ sys.exit(3)
 '''
 
 
+MAKE_STUB = r'''#!PYTHON
+"""A stub make: logs its targets; demo-scaling marks the demo values as applied."""
+import json, os, sys
+
+state_dir = os.environ["STUB_STATE"]
+target = sys.argv[-1]
+with open(os.path.join(state_dir, "make.log"), "a") as log:
+    log.write(target + "\n")
+scenario = json.load(open(os.path.join(state_dir, "scenario.json")))
+if target in scenario.get("make_fails", []):
+    sys.exit(2)
+if target == "demo-scaling":
+    open(os.path.join(state_dir, "demo-applied"), "w").write("1")
+elif target == "default-scaling":
+    os.remove(os.path.join(state_dir, "demo-applied"))
+'''
+
+
 def sample(wanted, ready, queue, done, **extra):
     return {"wanted": wanted, "ready": ready, "queue": queue, "done": done, **extra}
 
@@ -102,6 +123,9 @@ def run(tmp_path, scenario, *args, tick="5"):
     stub = bin_dir / "kubectl"
     stub.write_text(STUB.replace("PYTHON", sys.executable, 1))
     stub.chmod(0o755)
+    make = bin_dir / "make"
+    make.write_text(MAKE_STUB.replace("PYTHON", sys.executable, 1))
+    make.chmod(0o755)
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
     (state / "scenario.json").write_text(json.dumps(scenario))
@@ -121,6 +145,11 @@ def run(tmp_path, scenario, *args, tick="5"):
     calls = (state / "calls.log").read_text().splitlines() if (state / "calls.log").exists() else []
     reports = sorted((tmp_path / "out").glob("scaling-proof-*.md"))
     return result, calls, reports
+
+
+def make_targets(tmp_path) -> list[str]:
+    log = tmp_path / "state" / "make.log"
+    return log.read_text().splitlines() if log.exists() else []
 
 
 def test_a_full_run_prints_the_timeline_and_writes_the_report(tmp_path):
@@ -196,3 +225,47 @@ def test_bad_options_are_refused(tmp_path, args):
 
 def test_the_report_directory_is_git_ignored():
     assert "scaling-proof/" in (ROOT / ".gitignore").read_text().splitlines()
+
+
+# --- --apply-demo-values puts the previous values back ---------------------------------
+
+DEMO = {
+    **SCALE_UP_AND_BACK,
+    "floor": 2,
+    "demo_floor": 0,
+    "initial": 0,
+    "samples": [sample(1, 0, 50, 0), sample(4, 4, 0, 50), sample(0, 0, 0, 50)],
+}
+
+
+def test_the_demo_values_are_restored_after_the_run(tmp_path):
+    result, _, _ = run(tmp_path, DEMO, "--apply-demo-values")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert make_targets(tmp_path) == ["demo-scaling", "default-scaling"]
+    assert "Restoring the previous values" in result.stdout
+
+
+def test_the_demo_values_are_restored_after_a_failed_run_too(tmp_path):
+    stuck = {**DEMO, "samples": [sample(4, 4, 30, 20)]}
+    result, _, _ = run(tmp_path, stuck, "--apply-demo-values", "--timeout", "10")
+    assert result.returncode == 1
+    assert make_targets(tmp_path) == ["demo-scaling", "default-scaling"]
+
+
+def test_demo_values_already_in_place_are_left_as_they_were(tmp_path):
+    already = {**DEMO, "floor": 0}
+    result, _, _ = run(tmp_path, already, "--apply-demo-values")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert make_targets(tmp_path) == ["demo-scaling"]
+
+
+def test_a_failed_restore_is_loud_and_fails_the_run(tmp_path):
+    result, _, _ = run(tmp_path, {**DEMO, "make_fails": ["default-scaling"]}, "--apply-demo-values")
+    assert result.returncode != 0
+    assert "make default-scaling" in result.stderr
+    assert "STILL" in result.stderr
+
+
+def test_without_the_option_make_is_never_run(tmp_path):
+    run(tmp_path, SCALE_UP_AND_BACK)
+    assert make_targets(tmp_path) == []

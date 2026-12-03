@@ -74,6 +74,7 @@ from alc.llm_usage import attributed
 from alc.logging import get_logger
 from alc.reply_sending import send_reply_once
 from alc.status import components as c
+from alc.status.refusals import is_refusal, report_refusal
 
 log = get_logger(__name__)
 
@@ -676,7 +677,7 @@ class OrderDraftSteps:
             if text
             else "unclear"
         )
-        return checked_intent(intent, text, draft.requested_date)
+        return checked_intent(intent, text)
 
     async def interpret(self, state: AgentState) -> dict:
         """Classify the Sender's answer to the summary.
@@ -769,7 +770,12 @@ class OrderDraftSteps:
 
     async def _known_to_zentek_connect(self, point: DirectoryEntry) -> bool:
         """Whether the service point's last order exists in Zentek Connect (GET only)."""
-        if not point.last_order_number or not self.d.zentek.configured:
+        if not point.last_order_number:
+            return False
+        if not self.d.zentek.configured:
+            reason = getattr(self.d.zentek, "not_configured_reason", None)
+            if is_refusal(reason):  # a URL without https: visible, not skipped silently (B9)
+                await report_refusal(self.d.status, c.ZENTEK_CONNECT, "lookup", reason)
             return False
         try:
             found = await self.d.zentek.has_order(point.last_order_number)

@@ -16,7 +16,7 @@ from alc.domain.pseudonymise import (
     PERSON,
     Pseudonymiser,
     base_form,
-    variant_pattern,
+    chunks,
 )
 
 
@@ -24,11 +24,12 @@ def p(seed: int = 7) -> Pseudonymiser:
     return Pseudonymiser(random.Random(seed))  # noqa: S311 - deterministic test seeds
 
 
-def test_base_form_folds_case_umlauts_and_sharp_s():
+def test_base_form_folds_case_diacritics_umlauts_and_sharp_s():
     assert base_form("Müller") == base_form("MUELLER") == base_form("muller") == "muller"
-    assert base_form("Straße") == base_form("STRASSE") == "strasse"
-    assert re.fullmatch(variant_pattern("muller"), "Mueller", re.IGNORECASE)
-    assert re.fullmatch(variant_pattern("strasse"), "Straße", re.IGNORECASE)
+    assert base_form("Straße") == base_form("STRASSE") == base_form("Strase")
+    assert base_form("André") == base_form("ANDRE") == "andre"
+    assert base_form("Nørgaard") == base_form("Norgaard")
+    assert base_form("Çelik") == base_form("celik")
 
 
 def test_same_company_gets_the_same_placeholder_everywhere_in_a_case():
@@ -156,14 +157,14 @@ def test_names_equal_to_words_the_agent_needs_are_a_known_limit():
 
 def test_model_spans_are_registered_and_applied_everywhere():
     ps = p()
-    first = ps.run(["Die Firma Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
+    first = ps.run(["Die Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
     assert "Okonomo" in first[0]  # nothing knew it yet
     taken = ps.add_spans(
         [("Okonomo", COMPANY), ("Halde Wiesgrund", "other"), ("not in text", PERSON)],
         "\n".join(first),
     )
     assert taken == 2
-    final = ps.run(["Die Firma Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
+    final = ps.run(["Die Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
     assert all("Okonomo" not in t and "Wiesgrund" not in t for t in final)
     assert ps.verify(final).ok
 
@@ -253,3 +254,189 @@ def test_iso_timestamps_are_kept_and_pass_the_verifier():
     assert ps.text(f"Eingang {stamp}, Kunde 4711203").startswith(f"Eingang {stamp}, Kunde ")
     assert ps.verify([stamp, "2026-12-01T08:15:00.123456Z"]).ok
     assert not ps.verify(["2026-12-01 4711203"]).ok
+
+
+def test_the_verifier_does_not_trust_the_replacer(monkeypatch):
+    """Every registered value is checked again with the verifier's own normalisation:
+    a replacer that misses a spelling cannot make the verifier miss it too."""
+    ps = p()
+    ps.person("André Kowalczyk")
+    ps.company("Bau Service Nord GmbH")
+    ps.person("Mei Li")
+    ps.number("123")
+    monkeypatch.setattr(Pseudonymiser, "_replace_tokens", lambda self, s: s)
+    monkeypatch.setattr(Pseudonymiser, "_known_numbers", lambda self, s, **_: s)
+    for leak, kind in (
+        ("Gruß, ANDRE KOWALCZYK", "known:person"),
+        ("Gruss, Kowalczyks Team", "known:person"),
+        ("die Bau-Service  Nord GmbH", "known:company"),
+        ("Rückfragen an Li.", "known:person"),
+        ("Kunde 1 23", "known:number"),
+    ):
+        out = ps.text(leak)
+        assert kind in ps.verify([out]).leaks, leak
+
+
+def test_a_registered_value_the_verifier_cannot_check_fails_closed():
+    ps = p()
+    ps.person("A.")  # a single letter: no safe way to look for it
+    assert "known:person:unchecked" in ps.verify(["Bitte tauschen."]).leaks
+    ps = p()
+    ps.person("Disposition")  # only a role word: nothing personal to look for
+    assert ps.verify(["Bitte tauschen."]).ok
+
+
+def test_short_names_are_replaced_in_context_and_block_when_alone():
+    ps = p()
+    ps.person("Mei Li")
+    out = ps.text("Frau Li ruft an. Gruß, Mei Li")
+    assert not re.search(r"\bLi\b", out) and ps.verify([out]).ok
+    alone = ps.text("Li ruft an.")
+    assert "Li ruft" in alone and "known:person" in ps.verify([alone]).leaks
+    seen = ps.text("Li ruft an.")
+    ps.add_spans([("Li", PERSON)], seen)  # the model flagged it: replaced everywhere
+    final = ps.text("Li ruft an.")
+    assert "Li " not in final and ps.verify([final]).ok
+
+
+def test_names_equal_to_words_the_agent_reads_are_replaced_in_context_only():
+    ps = p()
+    ps.person("Paul Freitag")
+    out = ps.text("Bitte am Freitag holen, Herr Freitag. Gruß Paul Freitag")
+    assert "am Freitag holen" in out
+    assert "Herr Freitag" not in out and "Paul" not in out
+    assert ps.verify([out]).ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["0171 17 09 04", "17 09 04@kranz.example", "Tel 17 09 04", "17 09 04 55", "+49.17 09 04.5"],
+)
+def test_a_kept_code_does_not_hide_a_phone_number_or_address_around_it(text):
+    ps = p()
+    ps.keep("17 09 04")
+    out = ps.text(text)
+    assert ps.verify([out]).ok
+    assert out != text
+    assert not ps.verify([text]).ok
+
+
+def test_reply_readable_content_survives_and_known_numbers_inside_it_do_not_block():
+    ps = p()
+    ps.number("2026")  # a registered number equal to a year
+    ps.number("170904")  # and one equal to a catalogue code
+    text = (
+        "Gesendet: Montag, 3. März 2026 10:00\n"
+        "AVV 17 09 04 und Abfallschlüssel 170904, KW 50, 3 x 7 cbm, 1.100 l, 14 Uhr"
+    )
+    out = ps.text(text)
+    assert out == text and ps.verify([out]).ok
+
+
+def test_a_postcode_after_d_is_replaced_with_its_town():
+    ps = p()
+    ps.postcode("80999")
+    out = ps.text("D-80999 Kleinmoorstedt und D-25746 Heide")
+    assert "80999" not in out and "25746" not in out
+    assert "Kleinmoorstedt" not in out and "Heide" not in out
+    assert out.startswith("D-80") and ps.verify([out]).ok
+    assert "pattern:postcode" in ps.verify(["D-25746"]).leaks
+
+
+@pytest.mark.parametrize("size,overlap", [(10, 3), (12_000, 400), (50, 49)])
+def test_chunks_cover_every_short_span_whole(size, overlap):
+    text = "".join(chr(65 + i % 26) for i in range(3 * size + 7))
+    parts = chunks(text, size, overlap)
+    assert all(len(c) <= size for c in parts)
+    assert "".join(c[: size - overlap] for c in parts[:-1]) + parts[-1] == text
+    for start in range(0, len(text) - overlap, max(1, size // 7)):
+        span = text[start : start + overlap]
+        assert any(span in c for c in parts)
+    assert chunks("", 10, 3) == [] and chunks("kurz", 10, 3) == ["kurz"]
+
+
+# --- found live and by the second review --------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["GmbH & Co. KG", "GmbH", "AG", "e.K."])
+def test_a_value_of_legal_forms_only_is_not_a_name_and_does_not_block(value):
+    # A directory field holding nothing but a legal form identifies nobody.
+    ps = p()
+    ps.company(value)
+    ps.company("Brandtwerk Tiefbau GmbH & Co. KG")
+    out = ps.run([f"Gruß\nBrandtwerk Tiefbau {value}\nund {value}"])
+    assert "Brandtwerk" not in out[0]
+    assert ps.verify(out).ok, ps.verify(out).leaks
+
+
+def test_a_model_span_with_one_of_our_placeholders_still_registers_the_rest():
+    ps = p()
+    ps.person("Uli Marquardt")
+    first = ps.run(["Uli Marquardt und Ewa Nowak kommen."])
+    placeholder = first[0].split(" und ")[0]
+    ps.add_spans([(f"{placeholder} und Ewa Nowak", "person")], first[0])
+    out = ps.run(["Uli Marquardt und Ewa Nowak kommen."])
+    assert "Nowak" not in out[0] and "Ewa" not in out[0]
+
+
+@pytest.mark.parametrize("spelling", ["4711 - 08", "4711\u201308", "4711_08", "4711 / 08"])
+def test_a_registered_number_in_any_separator_spelling_is_replaced(spelling):
+    ps = p()
+    ps.number("4711-08")
+    out = ps.run([f"Kundennummer {spelling} bitte"])
+    assert "4711" not in out[0]
+    # And the verifier finds it on its own if the replacer had missed it.
+    assert not ps.verify([f"Kundennummer {spelling} bitte"]).ok
+
+
+@pytest.mark.parametrize(
+    "text", ["bitte 500123 Container", "Nr 123456 Stück", "Nr. 12.34.56", "am 123456 Uhr"]
+)
+def test_a_registered_number_that_looks_like_a_quantity_is_still_replaced(text):
+    ps = p()
+    ps.number("500123")
+    ps.number("123456")
+    out = ps.run([text])
+    assert "500123" not in out[0] and "123456" not in out[0].replace(".", "")
+    assert not ps.verify([text]).ok  # the verifier does not trust the protection
+
+
+def test_liebe_gruesse_is_a_closing_not_a_name():
+    ps = p()
+    out = ps.run(["Ja, passt so.\n\nLiebe Grüße\nAnna"])
+    assert "Liebe Grüße" in out[0]
+    assert "Anna" not in out[0]
+
+
+@pytest.mark.parametrize("placeholder", ["03", "12", "2026", "10"])
+def test_a_placeholder_equal_to_part_of_a_date_does_not_break_the_date_for_the_verifier(
+    placeholder,
+):
+    # Found live: a fake house number "03" masked the day of "2026-12-03", and the rest
+    # read as a long number: the case was blocked at random.
+    ps = p()
+    ps._remember(placeholder)
+    assert ps.verify(["letzte Bestellung 2026-12-03, am 03.12.2026 um 10:03"]).ok
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_real_streets_and_towns_never_equal_a_placeholder_given_out_earlier(seed):
+    # Found live: placeholders were built from common street stems ("Linden" + "straße"),
+    # so a real "Lindenstraße" registered after the placeholder "Lindenstraße" was given
+    # out collided, and the case failed closed at random.
+    from alc.domain.pseudonymise import CITY_NAMES, STREET_STEMS
+
+    ps = p(seed)
+    for i in range(6):
+        ps.street(f"Weidenstraße {i + 1}")
+        ps.city(f"Altdorf{i}")
+    common = ["Ahorn", "Birken", "Eschen", "Linden", "Ulmen", "Erlen", "Kastanien", "Lerchen"]
+    for stem in common:
+        ps.street(f"{stem}straße 4")
+        ps.street(f"{stem}weg 4")
+    for town in ["Birkenfelde", "Lerchenau", "Steinmarkt", "Rabenfurt", "Talhausen"]:
+        ps.city(town)
+    out = ps.run(["Lindenstraße 4, Ahornweg 4, Birkenfelde"])
+    assert ps.verify(out).ok, ps.verify(out).leaks
+    assert not any(stem in common for stem in STREET_STEMS)
+    assert not any(name in ("Birkenfelde", "Lerchenau", "Steinmarkt") for name in CITY_NAMES)

@@ -163,9 +163,9 @@ def validate_entry(
         errors["body"] = "Write what the agent should know."
     elif len(b) > BODY_MAX:
         errors["body"] = f"Keep the text to {BODY_MAX} characters or fewer."
-    if kind not in {k.value for k in Kind}:
+    if not isinstance(kind, str) or kind not in {k.value for k in Kind}:
         errors["kind"] = "Choose a kind: definition, rule or example."
-    if applies_to not in {a.value for a in AppliesTo}:
+    if not isinstance(applies_to, str) or applies_to not in {a.value for a in AppliesTo}:
         errors["applies_to"] = "Choose the step this entry applies to."
     if errors:
         return None, errors

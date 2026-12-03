@@ -78,6 +78,22 @@ async def test_no_api_key_leaves_mail_unclassified_acks_and_spends_no_attempt():
     assert openai["detail"] == "not configured"
 
 
+async def test_a_refused_base_url_is_reported_degraded_with_its_reason():
+    """F5: OPENAI_BASE_URL without https is a configuration refusal, shown as such."""
+    store, status = FakeMailStore(), FakeStatusStore()
+    mail_id = await stored_mail(store)
+    classifier = FakeClassifier(configured=False, not_configured_reason="URL must use https")
+
+    outcome = await make_worker(store, classifier, status).handle(mail_id, delivery=1)
+
+    assert outcome == Ack()
+    assert classifier.calls == []
+    assert store.rows[mail_id].classify_attempts == 0
+    openai = status.last("openai")
+    assert openai["state"] == "degraded"
+    assert openai["detail"] == "Not configured (URL must use https)"
+
+
 async def test_provider_error_naks_with_growing_backoff_and_reports_offline():
     store, status = FakeMailStore(), FakeStatusStore()
     mail_id = await stored_mail(store)
@@ -205,3 +221,54 @@ async def test_budget_reached_counts_no_attempt_and_holds_the_mail_for_later():
     store.expire_claim(mail_id)
     assert await worker.handle(mail_id, delivery=1) == Ack()
     assert store.rows[mail_id].category is not None
+
+
+async def test_a_classification_finished_just_before_the_shutdown_cut_off_is_kept():
+    """SIGTERM: the model answered, then the handler is cancelled while a slow status
+    write is in flight. The paid-for Category is stored first, so the claim is free and
+    the redelivered message is acked without a second model call."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from alc.queue import _settle_or_hand_back
+    from tests.test_queue import FakeMsg
+
+    class SlowStatus(FakeStatusStore):
+        async def report(self, *args, **kwargs):
+            await asyncio.sleep(3600)  # the database is slow at shutdown
+
+    store = FakeMailStore()
+    store.now = lambda: datetime.now(UTC)
+    mail_id = await stored_mail(store)
+    classifier = FakeClassifier(Classification(Category.REKLAMATION, 0.8, "x"))
+    worker = make_worker(store, classifier, SlowStatus())
+    stop = asyncio.Event()
+    stop.set()
+    msg = FakeMsg(str(mail_id).encode())
+    async with asyncio.timeout(5):
+        await _settle_or_hand_back(msg, worker.handle, stop, grace=0.1)
+    assert msg.settled[0][0] == "nak"  # handed back
+    assert store.rows[mail_id].category is Category.REKLAMATION
+    assert store.claimed_at[mail_id] is None
+    again = make_worker(store, classifier)
+    assert await again.handle(mail_id, delivery=2) == Ack()
+    assert len(classifier.calls) == 1
+
+
+async def test_a_classification_cancelled_while_it_is_stored_gives_its_claim_back():
+    import asyncio
+    from datetime import UTC, datetime
+
+    class SlowStore(FakeMailStore):
+        async def store_classification(self, *args, **kwargs):
+            await asyncio.sleep(3600)
+
+    store = SlowStore()
+    store.now = lambda: datetime.now(UTC)
+    mail_id = await stored_mail(store)
+    task = asyncio.create_task(make_worker(store, FakeClassifier()).handle(mail_id, 1))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store.released[mail_id] == timedelta(0)

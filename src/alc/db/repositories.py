@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -16,6 +16,7 @@ from alc.db.models import (
     AppUserRow,
     AuditLogRow,
     ComponentStatusRow,
+    FeedbackCaseRow,
     InboundMailRow,
     LlmUsageRow,
     LoginAttemptRow,
@@ -339,13 +340,43 @@ class SqlMaintenance:
 
         Conversations without activity for the window go first, with their Inbound
         Mails, Order Draft, Agent Replies, Outbound Requests and checkpoint thread; then
-        Inbound Mails outside any Conversation received before the window.
+        Inbound Mails outside any Conversation received before the window. A Feedback
+        Case still waiting for pseudonymisation after PENDING_MAX_AGE is blocked and its
+        raw input cleared here too, so that never depends on a worker running (F2).
         """
         # Imported here: alc.db.conversations imports this module.
         from alc.db.conversations import purge_conversations
+        from alc.feedback import PENDING_MAX_AGE
 
         async with self._sessions.begin() as s:
             conversations = await purge_conversations(s, retention_days, conversation_max_age_days)
+            blocked = list(
+                await s.scalars(
+                    update(FeedbackCaseRow)
+                    .where(
+                        FeedbackCaseRow.pseudonymisation == "pending",
+                        FeedbackCaseRow.created_at < func.now() - PENDING_MAX_AGE,
+                    )
+                    .values(
+                        pseudonymisation="blocked",
+                        blocked_reason="pending_too_long",
+                        pending_expected=null(),  # SQL NULL, not a JSON null
+                        pending_note=None,
+                        claimed_at=None,
+                    )
+                    .returning(FeedbackCaseRow.id)
+                )
+            )
+            for case_id in blocked:
+                s.add(
+                    AuditLogRow(
+                        actor="scheduler",
+                        action="feedback_case_blocked",
+                        subject_type="feedback_case",
+                        subject_id=str(case_id),
+                        detail={"reason": "pending_too_long"},
+                    )
+                )
             result = await s.execute(
                 delete(InboundMailRow).where(
                     InboundMailRow.conversation_id.is_(None),
@@ -366,6 +397,7 @@ class SqlMaintenance:
                         "deleted": deleted,
                         "conversations_deleted": len(conversations),
                         "llm_usage_deleted": usage.rowcount or 0,
+                        "feedback_cases_blocked": len(blocked),
                         "retention_days": retention_days,
                     },
                 )
