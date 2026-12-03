@@ -265,7 +265,7 @@ def test_the_verifier_does_not_trust_the_replacer(monkeypatch):
     ps.person("Mei Li")
     ps.number("123")
     monkeypatch.setattr(Pseudonymiser, "_replace_tokens", lambda self, s: s)
-    monkeypatch.setattr(Pseudonymiser, "_known_numbers", lambda self, s: s)
+    monkeypatch.setattr(Pseudonymiser, "_known_numbers", lambda self, s, **_: s)
     for leak, kind in (
         ("Gruß, ANDRE KOWALCZYK", "known:person"),
         ("Gruss, Kowalczyks Team", "known:person"),
@@ -353,3 +353,56 @@ def test_chunks_cover_every_short_span_whole(size, overlap):
         span = text[start : start + overlap]
         assert any(span in c for c in parts)
     assert chunks("", 10, 3) == [] and chunks("kurz", 10, 3) == ["kurz"]
+
+
+# --- found live and by the second review --------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["GmbH & Co. KG", "GmbH", "AG", "e.K."])
+def test_a_value_of_legal_forms_only_is_not_a_name_and_does_not_block(value):
+    # A directory field holding nothing but a legal form identifies nobody.
+    ps = p()
+    ps.company(value)
+    ps.company("Brandtwerk Tiefbau GmbH & Co. KG")
+    out = ps.run([f"Gruß\nBrandtwerk Tiefbau {value}\nund {value}"])
+    assert "Brandtwerk" not in out[0]
+    assert ps.verify(out).ok, ps.verify(out).leaks
+
+
+def test_a_model_span_with_one_of_our_placeholders_still_registers_the_rest():
+    ps = p()
+    ps.person("Uli Marquardt")
+    first = ps.run(["Uli Marquardt und Ewa Nowak kommen."])
+    placeholder = first[0].split(" und ")[0]
+    ps.add_spans([(f"{placeholder} und Ewa Nowak", "person")], first[0])
+    out = ps.run(["Uli Marquardt und Ewa Nowak kommen."])
+    assert "Nowak" not in out[0] and "Ewa" not in out[0]
+
+
+@pytest.mark.parametrize("spelling", ["4711 - 08", "4711\u201308", "4711_08", "4711 / 08"])
+def test_a_registered_number_in_any_separator_spelling_is_replaced(spelling):
+    ps = p()
+    ps.number("4711-08")
+    out = ps.run([f"Kundennummer {spelling} bitte"])
+    assert "4711" not in out[0]
+    # And the verifier finds it on its own if the replacer had missed it.
+    assert not ps.verify([f"Kundennummer {spelling} bitte"]).ok
+
+
+@pytest.mark.parametrize(
+    "text", ["bitte 500123 Container", "Nr 123456 Stück", "Nr. 12.34.56", "am 123456 Uhr"]
+)
+def test_a_registered_number_that_looks_like_a_quantity_is_still_replaced(text):
+    ps = p()
+    ps.number("500123")
+    ps.number("123456")
+    out = ps.run([text])
+    assert "500123" not in out[0] and "123456" not in out[0].replace(".", "")
+    assert not ps.verify([text]).ok  # the verifier does not trust the protection
+
+
+def test_liebe_gruesse_is_a_closing_not_a_name():
+    ps = p()
+    out = ps.run(["Ja, passt so.\n\nLiebe Grüße\nAnna"])
+    assert "Liebe Grüße" in out[0]
+    assert "Anna" not in out[0]

@@ -159,6 +159,9 @@ PERSON, COMPANY, STREET, CITY, NUMBER, CONTACT = (
 LONG_TOKEN = 5  # replaced inside longer words from this many letters (base form)
 MIN_TOKEN = 3  # replaced on its own from this many letters; two letters only in context
 MIN_NUMBER = 3  # a registered number this long is replaced wherever it stands alone
+LONG_NUMBER = 5  # ... and from this long even where it looks like a date or quantity
+# Between the characters of a registered number: up to three separators of any kind.
+_NUMBER_GAP = r"[ \t./\-\u2010-\u2015_]{0,3}"
 # Endings a name takes in running text: "Kochs", "Koch's", "Müllers", "Petersen".
 _ENDINGS = ("'s", "\u2019s", "es", "en", "s", "n", "'", "\u2019")
 
@@ -340,6 +343,7 @@ CLOSING = re.compile(
 GREETING_FROM = re.compile(rf"(?i:gr(?:ü|ue|u)(?:ß|ss)(?:e|en)?)[ \t]+aus[ \t]+(?P<city>{_NAME})")
 HELLO = re.compile(
     r"^[ \t]*(?:Hallo|hallo|Hi|Moin|moin|Servus|Hey|Liebe[rs]?|Guten Tag)[ \t]+"
+    r"(?!(?i:gr(?:ü|ue|u)(?:ß|ss)))"  # "Liebe Grüße" is a closing, not a name
     rf"(?P<name>{_NAME}(?:[ \t]+{_NAME})?)[ \t]*[,!.]?[ \t]*$",
     re.MULTILINE,
 )
@@ -500,6 +504,8 @@ class Pseudonymiser:
         if not value or not value.strip():
             return value
         words = list(_WORDS.finditer(value))
+        if words and all(base_form(m[0]) in LEGAL_FORMS for m in words):
+            return value  # "GmbH & Co. KG" alone identifies nobody
         named = [m for m in words if not m[0].isdigit() and base_form(m[0]) not in GENERIC_WORDS]
         out, last, replaced = [], 0, False
         for m in words:
@@ -683,7 +689,9 @@ class Pseudonymiser:
         hold nothing but words the agent reads are ignored. Returns how many were taken."""
         seen = " ".join(seen_text.split()).casefold()
         taken = 0
-        for text, kind in spans:
+        queue = list(spans)
+        while queue:
+            text, kind = queue.pop(0)
             text = " ".join(str(text).split())
             if not text or len(text) > 120 or text.casefold() not in seen:
                 continue
@@ -691,6 +699,17 @@ class Pseudonymiser:
                 continue
             words = _WORDS.findall(text)
             if any(base_form(w) in self._placeholder_bases for w in words):
+                # The model's span runs over one of our placeholders: what stands
+                # beside it is still a finding ("<placeholder> und Ewa Nowak").
+                rest = re.split(
+                    r"[^\w]*\b(?:"
+                    + "|".join(
+                        re.escape(w) for w in words if base_form(w) in self._placeholder_bases
+                    )
+                    + r")\b[^\w]*",
+                    text,
+                )
+                queue += [(part, kind) for part in rest if part.strip() and part != text]
                 continue
             if kind == NUMBER or not any(c.isalpha() for c in text):
                 if any(c.isdigit() for c in text):
@@ -735,17 +754,31 @@ class Pseudonymiser:
     def _kept_pattern(self, kept: str) -> str:
         return rf"(?<![\w])(?<!\d[ /.-]){re.escape(kept)}(?![ /.-]?\d)(?![\w])"
 
-    def _protect(self, s: str) -> str:
+    def _protect_catalogue(self, s: str) -> str:
+        """Kept values and AVV codes (public catalogue): before any number at all."""
         for kept in sorted(self._kept, key=len, reverse=True):
             s = re.sub(self._kept_pattern(kept), lambda m: self._slot(m[0]), s)
+        return AVV.sub(lambda m: self._slot(m[0]), s)
+
+    def _without_catalogue(self, s: str) -> str:
+        for kept in sorted(self._kept, key=len, reverse=True):
+            s = re.sub(self._kept_pattern(kept), " ", s)
+        return AVV.sub(" ", s)
+
+    def _protect(self, s: str) -> str:
         return PROTECTED.sub(lambda m: self._slot(m[0]), s)
 
-    def _known_numbers(self, s: str) -> str:
+    def _known_numbers(self, s: str, long_only: bool = False) -> str:
+        """Registered numbers with any separators between their characters. Long ones
+        (LONG_NUMBER) go before the protection of dates and quantities, so "500123
+        Container" cannot hide a customer number; shorter ones after it."""
         for real in sorted(self._numbers, key=len, reverse=True):
             if self._number_kinds.get(real) == "postcode":
                 continue  # POSTCODE below, also after "D-"
+            if long_only and len(real) < LONG_NUMBER:
+                continue
             fake = self._numbers[real]
-            pattern = r"[\s./-]?".join(re.escape(c) for c in real)
+            pattern = _NUMBER_GAP.join(re.escape(c) for c in real)
             if len(real) >= MIN_NUMBER:
                 s = re.sub(
                     rf"(?<![\w]){pattern}(?![\w])",
@@ -859,6 +892,8 @@ class Pseudonymiser:
             lambda m: m[0][: m.start(1) - m.start(0)] + self._slot(self.phone(m[1])), s
         )
         s = PHONE.sub(lambda m: self._slot(self.phone(m[0])), s)
+        s = self._protect_catalogue(s)
+        s = self._known_numbers(s, long_only=True)
         s = self._protect(s)  # what the agent reads, before any number pattern
         s = self._known_numbers(s)
         self._find_names(s)
@@ -893,7 +928,7 @@ class Pseudonymiser:
             elif check.words or check.phrase:
                 checks.append((kind, check))
         numbers = [
-            (kind, r"[\s./-]?".join(re.escape(c) for c in real))
+            (kind, r"[\W_]{0,3}".join(re.escape(c) for c in real), len(real) >= LONG_NUMBER)
             for real, kind in self._number_kinds.items()
             if len(real) >= MIN_NUMBER
         ]
@@ -912,6 +947,7 @@ class Pseudonymiser:
             ):
                 if rx.search(masked):
                     leaks.add(f"pattern:{name}")
+            catalogue_free = self._without_catalogue(masked)
             public = PROTECTED.sub(" ", masked)  # dates, times, quantities, AVV codes
             form = _Check.form(public)
             for kind, check in checks:
@@ -927,8 +963,11 @@ class Pseudonymiser:
             unkept = public
             for kept in sorted(self._kept, key=len, reverse=True):
                 unkept = re.sub(self._kept_pattern(kept), " ", unkept)
-            for kind, pattern in numbers:
-                if re.search(rf"(?<![\w]){pattern}(?![\w])", unkept, re.IGNORECASE):
+            for kind, pattern, long in numbers:
+                # A long registered number is looked for before anything is treated as
+                # a date or quantity: the verifier does not trust that protection.
+                where = catalogue_free if long else unkept
+                if re.search(rf"(?<![^\W_]){pattern}(?![^\W_])", where, re.IGNORECASE):
                     leaks.add(f"known:{kind}")
             for name, rx in (
                 ("postcode", POSTCODE),
@@ -968,8 +1007,8 @@ class _Check:
         """None: the value has a name word that cannot be checked safely (a single
         letter, say, of a value with nothing else to check)."""
         words = cls.form(value).split()
-        if not words:
-            return cls(None, ())
+        if not words or all(w in LEGAL_FORMS for w in words):
+            return cls(None, ())  # nothing that names anyone
         named = [w for w in words if w not in GENERIC_WORDS and not w.isdigit()]
         checks = []
         for w in named:
