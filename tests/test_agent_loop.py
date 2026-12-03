@@ -382,6 +382,28 @@ async def test_zentek_connect_lookup_failure_records_only_mynature(h):
     assert report["state"] == "degraded" and report["detail"] == "Lookup failed (HTTP 503)"
 
 
+async def test_a_refused_zentek_connect_url_is_reported_at_every_skipped_lookup(h):
+    """F7: a lookup skipped for a configuration refusal stays visible, not silent."""
+    await h.known(entry("900001"))
+    h.zentek.refuse("URL must use https")
+    conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.CONFIRMED
+    assert h.zentek.lookups == []
+    report = h.status.last("zentek_connect")
+    assert report["state"] == "degraded"
+    assert report["detail"] == "Not configured (URL must use https)"
+
+
+async def test_an_unconfigured_zentek_connect_is_skipped_without_a_report(h):
+    await h.known(entry("900001"))
+    h.zentek.refuse("not configured")
+    conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="confirm")
+    assert await h.state(conversation) == DraftState.CONFIRMED
+    assert h.status.last("zentek_connect") is None
+
+
 async def test_a_summary_that_failed_is_retried_not_parked(h):
     """B1: the loop never waits for an answer to a summary that did not leave."""
     h.sender.state = "failed"
