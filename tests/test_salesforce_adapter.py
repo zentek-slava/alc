@@ -273,3 +273,67 @@ async def test_a_transport_error_with_a_failing_status_store_is_still_a_failed_r
     )
     result = await adapter.create_case(PAYLOAD)
     assert (result.state, result.reason) == ("failed", "ConnectError")
+
+
+SANDBOX = "example-org--test.sandbox.my.salesforce.com"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://evil.example\\.{SANDBOX}",
+        f"https://evil.example\\@{SANDBOX}",
+        f"https://x.sandbox.my.salesforce{chr(0x3002)}com",
+        f"https://x{chr(0x3002)}sandbox.my.salesforce.com",
+        f"https://x.{chr(0x17F)}andbox.my.salesforce.com",
+        f"https://x.sandbox.my.salesforce.com{chr(0xFF0E)}evil.example",
+        f"https://evil.example%2f.{SANDBOX}",
+        f"https://evil.example\t.{SANDBOX}",
+        f"https://evil.example;.{SANDBOX}",
+        f"https://evil.example .{SANDBOX}",
+        "https://.sandbox.my.salesforce.com",
+        "https://sandbox.my.salesforce.com",
+        f"https://{SANDBOX}.",
+        f"https://[::1].{SANDBOX}",
+        f"https:{SANDBOX}",
+        f"https:///{SANDBOX}",
+    ],
+)
+async def test_the_host_must_fully_match_a_sandbox_host_name(url):
+    rec = Recorder()
+    assert base_url_refusal(url) is not None
+    assert (await creator(rec, base_url=url).create_case(PAYLOAD)).state == "refused"
+    assert rec.requests == []
+
+
+async def test_requests_go_to_the_checked_host_only():
+    rec = Recorder()
+    await creator(rec, base_url=f" HTTPS://{SANDBOX.upper()}/ ").create_case(PAYLOAD)
+    assert [str(r.url) for r in rec.requests] == [
+        f"https://{SANDBOX}{TOKEN_PATH}",
+        f"https://{SANDBOX}{CASE_PATH}",
+    ]
+
+
+async def test_a_redirect_is_never_followed_even_by_a_client_that_would():
+    rec = Recorder(case=httpx.Response(307, headers={"location": "https://evil.example/x"}))
+    adapter = SalesforceCaseCreator(
+        enabled=True,
+        base_url=BASE,
+        client_id="id",
+        client_secret=SECRET,
+        status=FakeStatusStore(),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(rec), follow_redirects=True),
+    )
+    result = await adapter.create_case(PAYLOAD)
+    assert (result.state, result.reason) == ("failed", "HTTP 307")
+    assert {r.url.host for r in rec.requests} == {SANDBOX}
+
+
+async def test_with_the_switch_off_not_even_a_token_is_requested():
+    rec = Recorder()
+    adapter = creator(rec, enabled=False)
+    for call in (adapter._token(), adapter._post(CASE_PATH, json=PAYLOAD)):
+        with pytest.raises(SalesforceGuardViolation):
+            await call
+    assert rec.requests == []

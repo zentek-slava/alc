@@ -10,9 +10,11 @@ no caller can go around them:
   `{base}/services/oauth2/token`) and create one Case
   (`POST {base}/services/data/v64.0/sobjects/Case`). No update, no query, no other
   sObject; every request goes through `_post`, which only knows these two paths.
-- The base URL must be https on a `*.sandbox.my.salesforce.com` host (the owner
-  authorised writes to the sandbox only) unless SALESFORCE_ALLOW_NON_SANDBOX is true.
-  The token response's `instance_url` is ignored: requests go to the checked base URL.
+- The base URL must be https on a `<my-domain>.sandbox.my.salesforce.com` host, matched
+  in full (the owner authorised writes to the sandbox only) unless
+  SALESFORCE_ALLOW_NON_SANDBOX is true. The token response's `instance_url` is ignored:
+  requests go to the checked host, and a redirect is never followed. `_post` checks the
+  switch, the path and the host again before every request.
 - The Case payload may only carry the fields in alc.domain.cases.CASE_FIELDS.
 
 Errors carry the HTTP status and Salesforce's error code, never a response body.
@@ -20,6 +22,7 @@ Errors carry the HTTP status and Salesforce's error code, never a response body.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -35,7 +38,6 @@ log = get_logger(__name__)
 TOKEN_PATH = "/services/oauth2/token"  # noqa: S105 - a URL path, not a secret
 CASE_PATH = "/services/data/v64.0/sobjects/Case"
 ALLOWED_PATHS = (TOKEN_PATH, CASE_PATH)
-SANDBOX_SUFFIX = ".sandbox.my.salesforce.com"
 TIMEOUT_SECONDS = 20.0
 SWITCH_INSTANCE = "switch"  # component_status instance that carries the switch state
 
@@ -57,27 +59,42 @@ class CaseResult:
         return self.state in ("stubbed", "created")
 
 
-def base_url_refusal(base_url: str, allow_non_sandbox: bool = False) -> str | None:
-    """Why requests to `base_url` are refused, or None."""
-    if not base_url:
-        return "not configured"
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# A sandbox My Domain host is one label (`mydomain--sandbox`) before the suffix; the
+# whole host must match, in ASCII, so no look-alike or smuggled character gets through.
+SANDBOX_HOST = re.compile(rf"{_LABEL}\.sandbox\.my\.salesforce\.com", re.ASCII)
+ANY_HOST = re.compile(rf"(?:{_LABEL}\.)+{_LABEL}", re.ASCII)
+
+
+def checked_host(base_url: str, allow_non_sandbox: bool = False) -> tuple[str | None, str | None]:
+    """The host requests go to and None, or None and why `base_url` is refused."""
+    if not base_url or not base_url.strip():
+        return None, "not configured"
+    raw = base_url.strip()
+    if any(ch.isspace() or not ch.isprintable() for ch in raw):
+        return None, "URL invalid"
     try:
-        parts = urlsplit(base_url.strip())
+        parts = urlsplit(raw)
         port = parts.port
     except ValueError:
-        return "URL invalid"
+        return None, "URL invalid"
     if parts.scheme != "https":
-        return "not https"
+        return None, "not https"
     if parts.username or parts.password or parts.query or parts.fragment:
-        return "URL invalid"
+        return None, "URL invalid"
     if parts.path not in ("", "/") or port not in (None, 443):
-        return "URL invalid"
+        return None, "URL invalid"
     host = (parts.hostname or "").lower()
-    if not host:
-        return "URL invalid"
-    if not allow_non_sandbox and not host.endswith(SANDBOX_SUFFIX):
-        return "not a sandbox"
-    return None
+    if not ANY_HOST.fullmatch(host):
+        return None, "URL invalid"
+    if not allow_non_sandbox and not SANDBOX_HOST.fullmatch(host):
+        return None, "not a sandbox"
+    return host, None
+
+
+def base_url_refusal(base_url: str, allow_non_sandbox: bool = False) -> str | None:
+    """Why requests to `base_url` are refused, or None."""
+    return checked_host(base_url, allow_non_sandbox)[1]
 
 
 def _error_code(response: httpx.Response) -> str:
@@ -145,13 +162,16 @@ class SalesforceCaseCreator:
             log.warning("salesforce_status_report_failed", error=type(exc).__name__)
 
     async def _post(self, path: str, **kwargs) -> httpx.Response:
-        """The adapter's only way out: a POST to one of the two allowed paths."""
+        """The adapter's only way out: a POST to one of the two allowed paths of the
+        checked host, only while the switch is on, never following a redirect."""
+        if not self._enabled:
+            raise SalesforceGuardViolation("switch off")
         if path not in ALLOWED_PATHS:
             raise SalesforceGuardViolation("path not allowed")
-        why = base_url_refusal(self._base_url, self._allow_non_sandbox)
+        host, why = checked_host(self._base_url, self._allow_non_sandbox)
         if why:
             raise SalesforceGuardViolation(why)
-        return await self._http.post(self._base_url + path, **kwargs)
+        return await self._http.post(f"https://{host}{path}", follow_redirects=False, **kwargs)
 
     async def _token(self) -> str:
         response = await self._post(
