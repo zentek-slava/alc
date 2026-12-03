@@ -417,3 +417,26 @@ def test_a_placeholder_equal_to_part_of_a_date_does_not_break_the_date_for_the_v
     ps = p()
     ps._remember(placeholder)
     assert ps.verify(["letzte Bestellung 2026-12-03, am 03.12.2026 um 10:03"]).ok
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_real_streets_and_towns_never_equal_a_placeholder_given_out_earlier(seed):
+    # Found live: placeholders were built from common street stems ("Linden" + "straße"),
+    # so a real "Lindenstraße" registered after the placeholder "Lindenstraße" was given
+    # out collided, and the case failed closed at random.
+    from alc.domain.pseudonymise import CITY_NAMES, STREET_STEMS
+
+    ps = p(seed)
+    for i in range(6):
+        ps.street(f"Weidenstraße {i + 1}")
+        ps.city(f"Altdorf{i}")
+    common = ["Ahorn", "Birken", "Eschen", "Linden", "Ulmen", "Erlen", "Kastanien", "Lerchen"]
+    for stem in common:
+        ps.street(f"{stem}straße 4")
+        ps.street(f"{stem}weg 4")
+    for town in ["Birkenfelde", "Lerchenau", "Steinmarkt", "Rabenfurt", "Talhausen"]:
+        ps.city(town)
+    out = ps.run(["Lindenstraße 4, Ahornweg 4, Birkenfelde"])
+    assert ps.verify(out).ok, ps.verify(out).leaks
+    assert not any(stem in common for stem in STREET_STEMS)
+    assert not any(name in ("Birkenfelde", "Lerchenau", "Steinmarkt") for name in CITY_NAMES)

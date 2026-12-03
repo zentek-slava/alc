@@ -138,14 +138,19 @@ COMPANY_STEMS = [
     "Kaltenbrook", "Lohwerk", "Marnfeld", "Nettwerk", "Oberkamp", "Plessau", "Quellbach",
     "Rodewerk", "Sandkamp", "Tiefenbrook",
 ]  # fmt: skip
+# Placeholder streets and towns carry the "Muster" mark of German sample addresses: a
+# common stem ("Linden") would equal real streets, and a real "Lindenstraße" registered
+# after the placeholder "Lindenstraße" was given out would block the case at random.
 STREET_STEMS = [
-    "Ahorn", "Birken", "Eschen", "Linden", "Ulmen", "Erlen", "Kastanien", "Holunder",
-    "Lerchen", "Amsel", "Finken", "Drossel", "Weiden", "Kiefern", "Tannen", "Eiben",
+    "Musterahorn", "Musterbirken", "Mustereschen", "Musterlinden", "Musterulmen",
+    "Mustererlen", "Musterkastanien", "Musterholunder", "Musterlerchen", "Musteramsel",
+    "Musterfinken", "Musterdrossel", "Musterweiden", "Musterkiefern", "Mustertannen",
+    "Mustereiben",
 ]  # fmt: skip
 CITY_NAMES = [
-    "Birkenfelde", "Haselbrück", "Eichenstedt", "Moorwalde", "Kranichsee", "Talhausen",
-    "Steinmarkt", "Wiesenbrunn", "Rabenfurt", "Ulmenhain", "Lerchenau", "Erlenbrook",
-    "Fennwalde", "Grauhafen", "Hollerbach", "Kiefernrode",
+    "Musterfelde", "Musterbrück", "Musterstedt", "Musterwalde", "Mustersee", "Musterhausen",
+    "Mustermarkt", "Musterbrunn", "Musterfurt", "Musterhain", "Musterau", "Musterbrook",
+    "Musterrode", "Musterbach", "Musterhafen", "Musterdorf",
 ]  # fmt: skip
 STREET_SUFFIXES = (
     "straße", "strasse", "str", "weg", "allee", "platz", "ring", "gasse", "damm", "ufer",
