@@ -33,4 +33,5 @@ EXPOSE 8000
 # The same command as the chart's web Deployment (alc.webCommand in
 # infra/helm/alc/templates/_helpers.tpl; kept in step by tests/test_infra.py). The image
 # is meant to run behind the ingress, which alone may set X-Forwarded-For.
-CMD ["uvicorn", "alc.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# No access log: request lines carry query strings, which may hold personal data.
+CMD ["uvicorn", "alc.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]

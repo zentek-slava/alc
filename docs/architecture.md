@@ -77,13 +77,26 @@ A Sender's data stays findable and deletable because every table that holds it r
 
 ## Security model
 
-- **Secrets per component.** `secrets/local.env` (git-ignored) is the only source of external credentials. Terraform turns it, plus generated values (session secret, admin and database passwords), into one Kubernetes Secret, and each Deployment receives only the keys it needs, by name: the web only the session secret, the Poller only the mailbox credentials, the Worker the model, SendGrid, order-history and Zentek Connect credentials, the Scheduler only order-history credentials, the migration only the admin account. The database password is substituted into `DATABASE_URL` in the pod spec and never appears in a manifest.
-- **Network policy.** Default deny for ingress and egress in namespace `alc`. Allowed: DNS; ALC services to PostgreSQL and NATS; Poller, Worker and Scheduler out on TCP 443 to addresses outside the cluster; traefik to the web; the web to the Kubernetes API; the `keda` namespace to NATS monitoring. The web and the migration get no external egress.
+- **Secrets per component.** `secrets/local.env` (git-ignored) is the only source of external credentials. Terraform turns it, plus generated values (session secret, admin and database passwords), into one Kubernetes Secret, and each Deployment receives only the keys it needs, by name: the web only the session secret, the Poller only the mailbox credentials, the Worker the model, SendGrid, order-history and Zentek Connect credentials, the Scheduler the order-history credentials (Location directory refresh), the SendGrid credentials (Reminders) and the Salesforce credentials (Cases for Stalled drafts), the migration only the admin account (full list below). The database password is substituted into `DATABASE_URL` in the pod spec and never appears in a manifest.
+- **Network policy.** Default deny for ingress and egress in namespace `alc`. Allowed: DNS; ALC services to PostgreSQL, and all but the migration to NATS; Poller, Worker and Scheduler out on TCP 443 to addresses outside the cluster; traefik to the web; the web to the Kubernetes API; the `keda` namespace to NATS monitoring. The web and the migration get no external egress.
 - **RBAC.** The web's service account may only `get` the four named ALC Deployments. Every other pod runs without a service-account token.
 - **Pods** run as a non-root UID with a read-only root filesystem, no capabilities, no privilege escalation and seccomp `RuntimeDefault`.
 - **UI.** Every page except the health probes requires a signed-in session: argon2 password hashes, a signed session cookie (HttpOnly, SameSite=Lax) with an absolute 8-hour lifetime, CSRF tokens on every form, a login throttle, and audit rows for sign-ins and every developer-tool action. A strict Content-Security-Policy allows only the app's own scripts, styles and fonts (no inline scripts or styles), plus `frame-ancestors 'none'`, `nosniff` and `no-store`.
 - **Mail content is untrusted:** rendered escaped, never interpolated into SQL, and never able to change recipients, skip the confirmation or choose the agent's next step. Logs carry identifiers only.
 - **Outbound guards:** the SendGrid adapter redirects every reply to the first allowlisted address and refuses when the allowlist or sender address is missing; order-creating requests are Stubbed ([ADR-0004](adr/0004-remote-systems-read-only-with-two-write-exceptions.md)).
+- **No tracing or access log leaves a pod:** `LANGSMITH_TRACING=false` is set for every ALC container, and the web runs uvicorn with `--no-access-log` (request lines carry query strings such as search terms).
+
+### Secret keys per component
+
+The keys of `alc-secrets` each container receives (`secretKeys` in `infra/helm/alc/values.yaml`; `tests/test_infra.py` checks this table against the rendered chart). Optional keys may be empty; the service then reports itself "not configured".
+
+| Component | Secret keys |
+|---|---|
+| **Web** | `POSTGRES_PASSWORD`, `SESSION_SECRET`, `SKILL_API_TOKEN` (optional) |
+| **Poller** | `POSTGRES_PASSWORD`; optional: `GRAPH_MAILBOX`, `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `MAIL_FROM` (loop prevention) |
+| **Worker** | `POSTGRES_PASSWORD`; optional: `OPENAI_API_KEY`, `OPENAI_ORG`, `OPENAI_PROJECT`, `OPENAI_MODEL`, `OPENAI_BASE_URL`, `SENDGRID_API_KEY`, `MAIL_FROM`, `MAIL_ALLOWLIST`, `GRAPH_MAILBOX` (Reply-To), `SNOWFLAKE_API_URL`, `SNOWFLAKE_API_KEY`, `ZENTEK_CONNECT_API_URL`, `ZENTEK_CONNECT_API_USERNAME`, `ZENTEK_CONNECT_API_PASSWORD` |
+| **Scheduler** | `POSTGRES_PASSWORD`; optional: `SNOWFLAKE_API_URL`, `SNOWFLAKE_API_KEY`, `SENDGRID_API_KEY`, `MAIL_FROM`, `MAIL_ALLOWLIST`, `GRAPH_MAILBOX` (Reply-To), `SALESFORCE_CASE_ENABLED`, `SALESFORCE_URL`, `SALESFORCE_CLIENT_ID`, `SALESFORCE_CLIENT_SECRET` |
+| **Migrate** | `POSTGRES_PASSWORD`, `ADMIN_USERNAME`, `ADMIN_PASSWORD` |
 
 ## Deliberately not built yet
 

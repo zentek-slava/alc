@@ -47,9 +47,11 @@ capabilities:
 {{/* The web command; the Dockerfile's CMD is the same (tests/test_infra.py).
    --forwarded-allow-ips='*' is safe here because the alc-web NetworkPolicy admits
    ingress only from traefik, so X-Forwarded-For can only come from the ingress; the
-   client IP is used for sign-in throttling. */}}
+   client IP is used for sign-in throttling. --no-access-log: a request line carries
+   its query string (Inbox search terms, a sign-in `next`), which may hold personal data
+   (checklist A7); the app logs its own events with identifiers only. */}}
 {{- define "alc.webCommand" -}}
-["uvicorn", "alc.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+["uvicorn", "alc.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]
 {{- end -}}
 
 {{/* Environment of one ALC container; call with (dict "root" $ "component" "web").
@@ -76,6 +78,10 @@ capabilities:
       {{- end }}
 {{- end }}
 {{- with $ }}
+# LangGraph and LangChain send traces (with mail text) to LangSmith when this is true
+# in the environment; ALC never does (checklist A5, A7).
+- name: LANGSMITH_TRACING
+  value: "false"
 - name: DATABASE_URL
   value: "postgresql+asyncpg://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@alc-postgres:5432/{{ .Values.postgres.database }}"
 - name: NATS_URL

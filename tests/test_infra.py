@@ -342,3 +342,60 @@ def test_every_secret_key_a_component_reads_is_named_in_the_example():
     keys = {k["name"] for keys in _values()["secretKeys"].values() for k in keys}
     for key in sorted(keys - GENERATED_SECRETS):
         assert re.search(rf"^(# ?)?{key}=$", example, re.M), key
+
+
+# --- review fixes: tracing, access log, migrate egress, secrets documented ---------
+
+APP_COMPONENTS = ["web", "poller", "worker", "scheduler", "migrate"]
+
+
+@needs_helm
+@pytest.mark.parametrize("component", APP_COMPONENTS)
+def test_langsmith_tracing_is_switched_off_explicitly(manifests, component):
+    """No trace of a graph run (it would hold mail text) leaves for LangSmith, whatever
+    a developer's environment says (checklist A5, A7)."""
+    env = {e["name"]: e.get("value") for e in _container(manifests, component)["env"]}
+    assert env["LANGSMITH_TRACING"] == "false"
+
+
+@needs_helm
+def test_web_writes_no_access_log(manifests):
+    """Request lines carry query strings (Inbox search terms, `next`), so uvicorn's
+    access log is off (checklist A7); the Dockerfile CMD is the same command."""
+    assert "--no-access-log" in _container(manifests, "web")["command"]
+
+
+@needs_helm
+def test_migrate_reaches_only_postgres_not_the_queue(manifests):
+    nats_port = _values()["nats"]["clientPort"]
+    assert not [r for r in _egress(manifests, "migrate") if _allows_port(r, nats_port)]
+    assert [r for r in _egress(manifests, "migrate") if _allows_port(r, 5432)]
+    (nats,) = [p for p in _policies(manifests) if p["metadata"]["name"] == "alc-nats"]
+    for rule in nats["spec"]["ingress"]:
+        for peer in rule["from"]:
+            for e in peer.get("podSelector", {}).get("matchExpressions", []):
+                assert "migrate" not in e["values"]
+    for component in ("web", "poller", "worker", "scheduler"):
+        assert [r for r in _egress(manifests, component) if _allows_port(r, nats_port)]
+
+
+def _documented_secret_keys() -> dict[str, set[str]]:
+    """The table under "Secret keys per component" in docs/architecture.md."""
+    doc = (ROOT / "docs/architecture.md").read_text()
+    section = doc[doc.index("### Secret keys per component") :]
+    section = section[: section.index("\n#", 1)]
+    table: dict[str, set[str]] = {}
+    for line in section.splitlines():
+        m = re.match(r"^\| \*\*(\w+)\*\* \|(.*)\|$", line)
+        if m:
+            table[m[1].lower()] = set(re.findall(r"`([A-Z0-9_]+)`", m[2]))
+    return table
+
+
+@needs_helm
+def test_the_documented_secret_keys_match_the_chart(manifests):
+    documented = _documented_secret_keys()
+    assert set(documented) == set(APP_COMPONENTS)
+    for component in APP_COMPONENTS:
+        rendered = set(_secret_refs(_container(manifests, component)))
+        assert documented[component] == rendered, component
