@@ -54,6 +54,7 @@ from alc.domain.orders import (
     Conversation,
     DraftIsFinal,
     DraftState,
+    Hints,
     OrderDraft,
     ReplyKind,
 )
@@ -495,7 +496,7 @@ async def replay(stage: Stage | str, case_input: dict, *, classifier, model, ret
 
     state.update(await steps.extract(state))
     if stage is Stage.EXTRACTION:
-        hints = recording.hints
+        hints = recording.hints or Hints()  # no text of its own to read: nothing extracted
         observed = {
             "fields": {
                 "action": hints.action,

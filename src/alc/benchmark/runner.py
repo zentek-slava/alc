@@ -4,7 +4,9 @@
 pod, a developer machine through the skill API). `execute_run` is the in-cluster run:
 it claims a run (at most one runs at a time), snapshots the knowledge in effect, replays
 every open and addressed case and saves each result as it comes. A replay that fails
-(e.g. the provider is unavailable) is recorded as not scored, never as a pass or fail.
+(the provider is unavailable, or the case cannot be replayed by the current code) is
+recorded as not scored with the error's class name, never as a pass or fail, and the run
+goes on. A run's own error is a fixed code or a class name, never an exception's text.
 
 Model calls go through the worker's budget guard and are recorded in `llm_usage` with
 the purpose `benchmark` (alc.llm_usage.Purpose; alc.jobs). A run that reaches the daily budget stops
@@ -51,15 +53,23 @@ HEARTBEAT_STALE = timedelta(minutes=3)
 
 
 async def score_case(case, *, classifier, model, retriever) -> CaseResult:
-    """Replay one case (any object with id, stage, input, expected) and score it."""
+    """Replay one case (any object with id, stage, input, expected) and score it.
+
+    Any failure of the replay (the provider, or a case the current code cannot replay)
+    makes this case not scored, with the error's class name only; the daily budget
+    (BudgetExceeded) and cancellation stop the run instead."""
     stage = Stage(case.stage)
     try:
         replayed = await harness.replay(
             stage, case.input or {}, classifier=classifier, model=model, retriever=retriever
         )
-    except LLMError as exc:
+        scored = score(stage, case.expected or {}, replayed.observed)
+    except BudgetExceeded:
+        raise
+    except Exception as exc:
+        if not isinstance(exc, LLMError):
+            log.warning("benchmark_case_failed", case_id=str(case.id), error=type(exc).__name__)
         return CaseResult(case.id, stage, None, {"error": type(exc).__name__})
-    scored = score(stage, case.expected or {}, replayed.observed)
     detail = {
         "fields": scored.detail,
         "observed": replayed.observed,
@@ -100,11 +110,29 @@ async def score_cases(
             await asyncio.sleep(pause)
         return result
 
-    done = await asyncio.gather(*(one(c) for c in cases))
-    results = [r for r in done if r is not None]
+    # If one task fails (saving a result, e.g. because the run was lost), the others are
+    # cancelled before the error propagates: nothing of the run is written after it.
+    tasks = [asyncio.ensure_future(one(c)) for c in cases]
+    try:
+        if tasks:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        pending = [t for t in tasks if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.wait(pending)
+    for t in tasks:
+        if not t.cancelled() and t.exception() is not None:
+            raise t.exception()
+    results = [r for r in (t.result() for t in tasks) if r is not None]
     if stopped.is_set():
         raise BudgetReached(results, len(cases) - len(results))
     return results
+
+
+class ProposalNotOpen(Exception):
+    """A what-if run names a Knowledge Proposal that is no longer open."""
 
 
 class NullStatus:
@@ -119,7 +147,7 @@ async def knowledge_for_run(knowledge_store, embedder, proposal_ids: Sequence[st
     for pid in proposal_ids:
         p = await knowledge_store.get_proposal(uuid.UUID(str(pid)))
         if p is None or p.status is not ProposalStatus.OPEN:
-            raise ValueError(f"Knowledge Proposal {pid} is not open.")
+            raise ProposalNotOpen(str(pid))
         proposals.append(p)
     store = knowledge_store
     if proposals:
@@ -181,8 +209,8 @@ async def execute_run(
             not_replayed=stop.not_replayed,
         )
         return run.id
-    except ValueError as exc:
-        await feedback.finish_run(run.id, {}, state="failed", error=str(exc)[:120])
+    except ProposalNotOpen:
+        await feedback.finish_run(run.id, {}, state="failed", error="proposal_not_open")
         return run.id
     except Exception as exc:
         await feedback.finish_run(run.id, {}, state="failed", error=type(exc).__name__)
