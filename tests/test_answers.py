@@ -72,6 +72,15 @@ ACCEPT = [
 
 # (text, intent the backstop gives instead of confirm)
 REJECT = [
+    # second review: a change hidden in the greeting stretch, a date or time in the signature
+    ("Hallo Herr Meier am Montag, passt", "change"),
+    ("Hallo bitte ohne Deckel, ja passt", "change"),
+    ("Hallo lieber erst am Freitag\nJa passt.", "change"),
+    ("Hi nur zwei Container\nja passt", "change"),
+    ("Ja passt.\nViele Grüße\nAnna\nTermin 15.03", "change"),
+    ("Ja passt.\nViele Grüße\nAnna\nTermin 15/03", "change"),
+    ("Ja passt\nMfG\nAnna\nLieferung Mo 8 Uhr", "change"),
+    ("Ja passt.\nDanke\nUhrzeit 7 Uhr", "change"),
     # the findings: a date, day, week, quantity, condition or address after the "yes"
     ("Ja, bitte am 10. Dezember", "change"),
     ("Ja, am 10.", "change"),

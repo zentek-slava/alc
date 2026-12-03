@@ -151,6 +151,9 @@ _SIGNATURE_FLAG = re.compile(
             r"(?:^|\s)p\.?\s?s\b",
             r"\b(?:bitte|please)\b",
             _DATE,
+            r"\b\d{1,2}[./]\d{1,2}\b",  # 15.03, 15/03
+            r"\b(?:uhr|h)\b",  # 8 Uhr
+            r"\b(?:mo|di|mi|do|fr|sa)\b\.?",  # weekday abbreviations ("so" is a word)
             _CONTRAST,
             _CONDITION,
             _NEGATION,
@@ -197,9 +200,16 @@ def _without_greeting(body: str) -> str:
         return body
     rest = body[match.end() :]
     end = re.search(r"[,\n!]", rest)
-    if end and len(rest[: end.start()].split()) <= 6 and not re.search(r"\d", rest[: end.start()]):
-        return rest[end.end() :]  # the greeting with the name after it
-    return rest
+    if end:
+        stretch = rest[: end.start()]
+        if (
+            len(stretch.split()) <= 6
+            and not re.search(r"\d", stretch)
+            and not _CHANGE.search(stretch)
+            and not _SIGNATURE_FLAG.search(stretch)
+        ):
+            return rest[end.end() :]  # the greeting with the name after it
+    return rest  # only the greeting word: what follows it is checked as the answer
 
 
 def _words_agree(body: str) -> bool:
