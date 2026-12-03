@@ -29,7 +29,14 @@ from alc.domain.feedback import CaseStatus, Pseudonymisation, Stage, WhatWrong, 
 from alc.domain.knowledge import AppliesTo, EntryDraft, Kind, ProposalSource
 from alc.feedback import CaseBuilder
 from alc.web.app import create_app
-from tests.fakes import BASE_TIME, FakeAgentModel, FakeClassifier, FakeEmbedder, fetched_mail
+from tests.fakes import (
+    BASE_TIME,
+    FakeAgentModel,
+    FakeClassifier,
+    FakeEmbedder,
+    FakeSpanFinder,
+    fetched_mail,
+)
 
 SENDER = "Wiebke Quandtmeier"
 COMPANY = "Kranzhuber Bau GmbH"
@@ -51,22 +58,7 @@ RAW_VALUES = (
 )
 
 
-class FakeSpans:
-    """The model's span pass: lists what a pattern cannot know (here: nothing more)."""
-
-    def __init__(self, spans=(), configured=True, fail=None):
-        self._spans, self._configured, self._fail = list(spans), configured, fail
-        self.texts: list[str] = []
-
-    @property
-    def configured(self) -> bool:
-        return self._configured
-
-    async def find(self, text: str):
-        self.texts.append(text)
-        if self._fail:
-            raise self._fail
-        return self._spans
+FakeSpans = FakeSpanFinder  # the model's span pass: here it finds nothing more
 
 
 def _entry(cn, lid, company, street, **values) -> DirectoryEntry:
