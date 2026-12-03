@@ -80,7 +80,7 @@ async def old_store(*mails):
 
 def test_cadence_and_windows_match_the_contract():
     assert SWEEP_EVERY == 120
-    assert SWEEP_MIN_AGE == timedelta(minutes=2)
+    assert SWEEP_MIN_AGE == timedelta(minutes=3)
     assert CLAIM_TTL == timedelta(minutes=3)
     assert PURGE_EVERY == 24 * 3600
     assert AUDIT_RETENTION == timedelta(days=400)
@@ -105,7 +105,7 @@ async def test_sweep_skips_fresh_claimed_exhausted_and_classified_mail():
     )
     store.set_category(classified, Category.NOT_RELEVANT)
     store.claimed_at[claimed] = NOW - timedelta(minutes=1)
-    store.claimed_at[stale_claim] = NOW - timedelta(minutes=4)
+    store.claimed_at[stale_claim] = NOW - timedelta(minutes=6)
     store.rows[exhausted] = replace(store.rows[exhausted], classify_attempts=5)
     (fresh,) = await store.insert_new([fetched_mail(9)])  # created just now
     publisher = FakePublisher()
@@ -257,3 +257,33 @@ async def test_sweep_republishes_agent_work_and_starts_missing_conversations():
     )
     assert await scheduler.sweep() == 2
     assert dict(publisher.published) == {pending: f"{pending}:a0", request: f"{request}:start"}
+
+
+def test_the_sweep_stays_out_of_the_dedup_window():
+    """A republish never relies on JetStream's duplicate window: a mail younger than the
+    window plus a margin is still on its first trip (its publish may lag its insert)."""
+    from alc.queue import DUPLICATE_WINDOW_SECONDS
+    from alc.scheduler import REDELIVERY_GRACE
+
+    assert SWEEP_MIN_AGE > timedelta(seconds=DUPLICATE_WINDOW_SECONDS)
+    assert REDELIVERY_GRACE >= timedelta(seconds=DUPLICATE_WINDOW_SECONDS)
+
+
+async def test_a_mail_handed_back_for_redelivery_is_not_republished_beside_it():
+    """A failed attempt gives its claim back shortly before JetStream redelivers the
+    nak'ed message. The sweep must not add a second message for the same mail then (it
+    would run the next attempt early, past the back-off); only once the redelivery has
+    had REDELIVERY_GRACE does a mail with no claim count as lost."""
+    from alc.scheduler import REDELIVERY_GRACE
+
+    store, (mail_id,) = await old_store(fetched_mail(1))
+    store.rows[mail_id] = replace(store.rows[mail_id], classify_attempts=1)
+    # released 9.5 s ago for a redelivery after 10 s: the claim went stale 0.5 s ago
+    # (RELEASE_LEAD), and JetStream redelivers the nak'ed message in 0.5 s
+    store.claimed_at[mail_id] = NOW - CLAIM_TTL - timedelta(seconds=0.5)
+    publisher = FakePublisher()
+    await make_scheduler(store, publisher).sweep()
+    assert publisher.ids == []
+    store.claimed_at[mail_id] = NOW - CLAIM_TTL - REDELIVERY_GRACE - timedelta(seconds=1)
+    await make_scheduler(store, publisher).sweep()
+    assert publisher.published == [(mail_id, f"{mail_id}:1")]
