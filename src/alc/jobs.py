@@ -7,10 +7,16 @@ other run is in progress), so a duplicate or lost message costs nothing. A messa
 unacked while its job runs (with `in_progress` heartbeats) and is acked when the job is
 done: KEDA counts unacked messages as lag, so a running Benchmark keeps a worker even
 with a floor of 0 (values.demo.yaml). A job cut off by shutdown hands its message back
-(nak). Every worker also sweeps for jobs nobody finished (a pending case or queued run
-older than SWEEP_AFTER, a run whose heartbeat stopped) and takes them over. Messages
-carry only an id, never content. The consumer is created by every queue client
-(alc.queue.ensure_stream_and_consumer), so the scaler finds it before any worker ran.
+(nak) and its work back in the database (a run goes back to `queued`, a case's claim is
+freed, neither counting an attempt); a Benchmark message whose run cannot start yet
+(another run is in progress) is nak'ed with a delay, not acked away. Hand-backs are
+graceful, so the consumer has no max_deliver: the attempt counters in the database
+(Feedback Case pseudonymisation_attempts, benchmark_run.attempts) bound a job that keeps
+failing or killing its worker instead. Every worker also sweeps for jobs nobody finished
+(a pending case or queued run older than SWEEP_AFTER, a run whose heartbeat stopped) and
+takes them over. Messages carry only an id, never content. The consumer is created by
+every queue client (alc.queue.ensure_stream_and_consumer), so the scaler finds it before
+any worker ran.
 """
 
 from __future__ import annotations
@@ -38,6 +44,10 @@ SWEEP_AFTER = timedelta(seconds=60)
 ACK_WAIT_SECONDS = 90
 PROGRESS_EVERY_SECONDS = 20.0  # well inside ack_wait
 HAND_BACK_DELAY_SECONDS = 1.0
+DEFER_SECONDS = 30.0  # a Benchmark run waiting for another run to finish is asked again
+# No delivery limit (-1): graceful hand-backs and deferrals must not use deliveries up;
+# the database's attempt counters bound a job that keeps failing (see the module doc).
+MAX_DELIVER = -1
 
 
 def consumer_config() -> ConsumerConfig:
@@ -45,7 +55,7 @@ def consumer_config() -> ConsumerConfig:
         durable_name=CONSUMER,
         ack_policy=AckPolicy.EXPLICIT,
         ack_wait=ACK_WAIT_SECONDS,
-        max_deliver=3,
+        max_deliver=MAX_DELIVER,
         deliver_policy=DeliverPolicy.ALL,
         filter_subject="alc.job.>",
     )
@@ -59,9 +69,12 @@ async def ensure_consumer(js) -> None:
         await js.add_consumer(STREAM, wanted)
         log.info("consumer_created", stream=STREAM, consumer=CONSUMER)
         return
-    if info.config.ack_wait != wanted.ack_wait:
+    changed = [
+        f for f in ("ack_wait", "max_deliver") if getattr(info.config, f) != getattr(wanted, f)
+    ]
+    if changed:
         await js.add_consumer(STREAM, wanted)  # an editable field changed: updated
-        log.info("consumer_updated", stream=STREAM, consumer=CONSUMER, fields=["ack_wait"])
+        log.info("consumer_updated", stream=STREAM, consumer=CONSUMER, fields=changed)
 
 
 async def publish_job(queue, subject: str, job_id: uuid.UUID) -> None:
@@ -77,20 +90,31 @@ class Jobs:
         self._feedback = feedback  # alc.db.feedback.SqlFeedbackStore
         self._execute_run = execute_run  # async (run_id | None) -> run id | None
 
-    async def handle(self, subject: str, job_id: uuid.UUID) -> None:
+    async def handle(self, subject: str, job_id: uuid.UUID) -> bool:
+        """Run one job; True when it is deferred (its Benchmark run is still queued
+        because another run is in progress), so its message must stay."""
         if subject == FEEDBACK_SUBJECT:
             outcome = await self._builder.process(job_id)
             log.info("feedback_job", feedback_case_id=str(job_id), outcome=outcome)
         elif subject == BENCHMARK_SUBJECT:
             done = await self._execute_run(job_id)
             if done is None:
-                log.info("benchmark_job_deferred", run_id=str(job_id))
+                run = await self._feedback.get_run(job_id)
+                if run is not None and run.state == "queued":
+                    log.info("benchmark_job_deferred", run_id=str(job_id))
+                    return True
         else:
             log.warning("unknown_job", subject=subject)
+        return False
 
-    async def settle(self, msg, progress_every: float = PROGRESS_EVERY_SECONDS) -> None:
+    async def settle(
+        self,
+        msg,
+        progress_every: float = PROGRESS_EVERY_SECONDS,
+        defer_seconds: float = DEFER_SECONDS,
+    ) -> None:
         """Run the job of one message, keeping it in progress; ack when done, nak when
-        cut off (shutdown). A failed job is acked too: the sweep retries it."""
+        cut off (shutdown) or deferred. A failed job is acked: the sweep retries it."""
         try:
             job_id = uuid.UUID(msg.data.decode())
         except ValueError:
@@ -106,8 +130,9 @@ class Jobs:
                     await msg.in_progress()
 
         heartbeat = asyncio.create_task(beat())
+        deferred = False
         try:
-            await self.handle(msg.subject, job_id)
+            deferred = await self.handle(msg.subject, job_id)
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
                 await asyncio.shield(msg.nak(delay=HAND_BACK_DELAY_SECONDS))
@@ -119,7 +144,10 @@ class Jobs:
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
         with contextlib.suppress(Exception):
-            await msg.ack()
+            if deferred:
+                await msg.nak(delay=defer_seconds)
+            else:
+                await msg.ack()
 
     async def sweep(self) -> None:
         from alc.feedback import PENDING_MAX_AGE

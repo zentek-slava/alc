@@ -427,7 +427,7 @@ async def _run() -> None:
         await embedding
         await announcer
         if jobs is not None:
-            jobs.cancel()  # a Benchmark run in progress is taken over by another worker
+            jobs.cancel()  # a Benchmark run in progress goes back to queued for another worker
             with contextlib.suppress(BaseException):
                 await jobs
         await queue.close()

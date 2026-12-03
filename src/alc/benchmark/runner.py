@@ -27,7 +27,7 @@ from datetime import timedelta
 from alc.adapters.llm import LLMError
 from alc.benchmark import harness, prompt_version
 from alc.benchmark.knowledge import WhatIfStore, proposal_as_entry
-from alc.domain.feedback import CaseResult, Stage, score, summarise
+from alc.domain.feedback import CaseResult, RunLost, Stage, score, summarise
 from alc.domain.knowledge import EntryStatus, ProposalStatus
 from alc.knowledge import KnowledgeBase
 from alc.llm_usage import BudgetExceeded
@@ -50,6 +50,7 @@ class BudgetReached(Exception):
 
 
 HEARTBEAT_STALE = timedelta(minutes=3)
+HEARTBEAT_EVERY_SECONDS = 30.0  # well inside HEARTBEAT_STALE
 
 
 async def score_case(case, *, classifier, model, retriever) -> CaseResult:
@@ -170,13 +171,71 @@ async def execute_run(
     model,
     stale_after: timedelta = HEARTBEAT_STALE,
     pause: float = PAUSE_SECONDS,
+    heartbeat_every: float = HEARTBEAT_EVERY_SECONDS,
 ) -> uuid.UUID | None:
     """Claim and execute one queued run (that run, or the oldest). None if none could be
-    claimed (another run is in progress, or it is not queued any more)."""
+    claimed (another run is in progress, or it is not queued any more).
+
+    While it runs, a heartbeat keeps the claim fresh independently of how long one case
+    takes. Every write carries the claim: once another worker took the run over, this
+    one stops without writing anything more (RunLost). Cancelled (the worker is shutting
+    down), the run goes back to `queued` with its attempt given back, so the message
+    handed back on the queue starts it again at once."""
     run = await feedback.claim_run(run_id, stale_after)
     if run is None:
         return None
     log.info("benchmark_run_started", run_id=str(run.id), trigger=run.trigger)
+    work = asyncio.ensure_future(
+        _replay_run(
+            run,
+            feedback=feedback,
+            knowledge_store=knowledge_store,
+            embedder=embedder,
+            classifier=classifier,
+            model=model,
+            pause=pause,
+        )
+    )
+    beat = asyncio.ensure_future(_keep_claim(feedback, run, heartbeat_every))
+    try:
+        done, _ = await asyncio.wait({work, beat}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        for task in (work, beat):
+            task.cancel()
+        await asyncio.wait({work, beat})
+        try:
+            await asyncio.shield(feedback.requeue_run(run.id, run.claim))
+            log.info("benchmark_run_handed_back", run_id=str(run.id))
+        except Exception as exc:  # the sweep takes it over once its heartbeat is stale
+            log.warning("benchmark_run_hand_back_failed", error=type(exc).__name__)
+        raise
+    beat.cancel()
+    await asyncio.wait({beat})
+    if work not in done:  # the claim is no longer current: stop, write nothing more
+        work.cancel()
+        await asyncio.wait({work})
+        log.warning("benchmark_run_lost", run_id=str(run.id))
+        return run.id
+    try:
+        work.result()
+    except RunLost:
+        log.warning("benchmark_run_lost", run_id=str(run.id))
+    return run.id
+
+
+async def _keep_claim(feedback, run, every: float) -> None:
+    """Returns once the run's claim is no longer current."""
+    while True:
+        await asyncio.sleep(every)
+        try:
+            if not await feedback.heartbeat_run(run.id, run.claim):
+                return
+        except Exception as exc:  # a database blip: try again at the next beat
+            log.warning("benchmark_heartbeat_failed", error=type(exc).__name__)
+
+
+async def _replay_run(run, *, feedback, knowledge_store, embedder, classifier, model, pause):
+    claim = run.claim
     try:
         retriever, snapshot = await knowledge_for_run(knowledge_store, embedder, run.proposal_ids)
         cases = await feedback.benchmark_cases()
@@ -185,10 +244,13 @@ async def execute_run(
             total=len(cases),
             prompt_version=prompt_version(),
             knowledge_snapshot=snapshot,
+            claim=claim,
         )
 
         async def save(result: CaseResult) -> None:
-            await feedback.save_result(run.id, result.case_id, result.passed, result.detail)
+            await feedback.save_result(
+                run.id, result.case_id, result.passed, result.detail, claim=claim
+            )
 
         results = await score_cases(
             cases,
@@ -198,9 +260,11 @@ async def execute_run(
             on_result=save,
             pause=pause,
         )
+    except RunLost:
+        raise
     except BudgetReached as stop:
         totals = {**summarise(stop.results), "not_replayed": stop.not_replayed}
-        await feedback.finish_run(run.id, totals, state="stopped", error=BUDGET_STOP)
+        await feedback.finish_run(run.id, totals, state="stopped", error=BUDGET_STOP, claim=claim)
         log.info(
             "benchmark_run_stopped",
             run_id=str(run.id),
@@ -208,16 +272,18 @@ async def execute_run(
             scored=totals["scored"],
             not_replayed=stop.not_replayed,
         )
-        return run.id
+        return
     except ProposalNotOpen:
-        await feedback.finish_run(run.id, {}, state="failed", error="proposal_not_open")
-        return run.id
+        await feedback.finish_run(
+            run.id, {}, state="failed", error="proposal_not_open", claim=claim
+        )
+        return
     except Exception as exc:
-        await feedback.finish_run(run.id, {}, state="failed", error=type(exc).__name__)
+        await feedback.finish_run(run.id, {}, state="failed", error=type(exc).__name__, claim=claim)
         log.error("benchmark_run_failed", run_id=str(run.id), error=type(exc).__name__)
-        return run.id
+        return
     totals = summarise(results)
-    await feedback.finish_run(run.id, totals)
+    await feedback.finish_run(run.id, totals, claim=claim)
     log.info(
         "benchmark_run_finished",
         run_id=str(run.id),
@@ -225,4 +291,3 @@ async def execute_run(
         scored=totals["scored"],
         errors=totals["errors"],
     )
-    return run.id

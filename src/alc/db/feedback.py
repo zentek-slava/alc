@@ -31,6 +31,7 @@ from alc.domain.feedback import (
     CaseStatus,
     FeedbackCase,
     Pseudonymisation,
+    RunLost,
     Stage,
     WhatWrong,
     regressions,
@@ -38,6 +39,9 @@ from alc.domain.feedback import (
 
 LIST_LIMIT = 500
 RUN_LIST_LIMIT = 50
+# Claims of one run that may end without a word (the worker killed) before the run is
+# given up as failed; a hand-back on shutdown (requeue_run) does not count.
+MAX_RUN_ATTEMPTS = 3
 
 
 class NotFound(Exception):
@@ -92,6 +96,7 @@ def _run(row: BenchmarkRunRow) -> BenchmarkRun:
         progress_total=row.progress_total,
         cost_usd=row.cost_usd,
         error=row.error,
+        claim=row.claim_token,
     )
 
 
@@ -483,7 +488,9 @@ class SqlFeedbackStore:
         """Start a queued run (or take over one whose worker stopped sending heartbeats).
 
         At most one run is running at a time: a claim fails while another run has a
-        fresh heartbeat. A taken-over run starts again from scratch."""
+        fresh heartbeat. A taken-over run starts again from scratch under a new claim
+        token, so the previous worker's writes are refused (RunLost). A run claimed
+        MAX_RUN_ATTEMPTS times without ending cleanly is failed instead."""
         async with self._sessions.begin() as s:
             # One claimer at a time decides; the lock is released with the transaction.
             await s.execute(select(func.pg_advisory_xact_lock(7_311_202_601)))
@@ -506,7 +513,16 @@ class SqlFeedbackStore:
             stmt = select(BenchmarkRunRow).where(claimable, BenchmarkRunRow.mode == "in_cluster")
             if run_id is not None:
                 stmt = stmt.where(BenchmarkRunRow.id == run_id)
-            row = await s.scalar(stmt.order_by(BenchmarkRunRow.created_at).limit(1))
+            stmt = stmt.order_by(BenchmarkRunRow.created_at).limit(1)
+            row = await s.scalar(stmt)
+            while row is not None and row.attempts >= MAX_RUN_ATTEMPTS:
+                row.state = "failed"
+                row.error = "too_many_attempts"
+                row.finished_at = func.now()
+                row.claim_token = None
+                _audit(s, "worker", "benchmark_run_failed", "benchmark_run", row.id)
+                await s.flush()
+                row = await s.scalar(stmt)
             if row is None:
                 return None
             await s.execute(delete(BenchmarkResultRow).where(BenchmarkResultRow.run_id == row.id))
@@ -514,17 +530,33 @@ class SqlFeedbackStore:
             row.started_at = func.now()
             row.heartbeat_at = func.now()
             row.progress_done = 0
+            row.claim_token = uuid.uuid4()
+            row.attempts = row.attempts + 1
             await s.flush()
             await s.refresh(row)
             return _run(row)
 
+    @staticmethod
+    def _claimed(run_id: uuid.UUID, claim: uuid.UUID | None):
+        """The run, and (given a claim) only while that claim is current and running."""
+        where = [BenchmarkRunRow.id == run_id]
+        if claim is not None:
+            where += [BenchmarkRunRow.claim_token == claim, BenchmarkRunRow.state == "running"]
+        return where
+
     async def start_run(
-        self, run_id: uuid.UUID, *, total: int, prompt_version: str, knowledge_snapshot: dict
+        self,
+        run_id: uuid.UUID,
+        *,
+        total: int,
+        prompt_version: str,
+        knowledge_snapshot: dict,
+        claim: uuid.UUID | None = None,
     ) -> None:
         async with self._sessions.begin() as s:
-            await s.execute(
+            changed = await s.execute(
                 update(BenchmarkRunRow)
-                .where(BenchmarkRunRow.id == run_id)
+                .where(*self._claimed(run_id, claim))
                 .values(
                     progress_total=total,
                     progress_done=0,
@@ -533,11 +565,37 @@ class SqlFeedbackStore:
                     heartbeat_at=func.now(),
                 )
             )
+            if claim is not None and not changed.rowcount:
+                raise RunLost()
+
+    async def heartbeat_run(self, run_id: uuid.UUID, claim: uuid.UUID) -> bool:
+        """Keep a running run fresh; False when this claim is no longer current."""
+        async with self._sessions.begin() as s:
+            changed = await s.execute(
+                update(BenchmarkRunRow)
+                .where(*self._claimed(run_id, claim))
+                .values(heartbeat_at=func.now())
+            )
+            return bool(changed.rowcount)
 
     async def save_result(
-        self, run_id: uuid.UUID, case_id: uuid.UUID, passed: bool | None, detail: dict
+        self,
+        run_id: uuid.UUID,
+        case_id: uuid.UUID,
+        passed: bool | None,
+        detail: dict,
+        claim: uuid.UUID | None = None,
     ) -> None:
+        """Save one case's result; with `claim`, RunLost (nothing written) when that claim
+        is no longer current."""
         async with self._sessions.begin() as s:
+            changed = await s.execute(
+                update(BenchmarkRunRow)
+                .where(*self._claimed(run_id, claim))
+                .values(progress_done=BenchmarkRunRow.progress_done + 1, heartbeat_at=func.now())
+            )
+            if claim is not None and not changed.rowcount:
+                raise RunLost()
             stmt = insert(BenchmarkResultRow).values(
                 run_id=run_id, case_id=case_id, passed=passed, detail=detail
             )
@@ -546,17 +604,40 @@ class SqlFeedbackStore:
                 set_={"passed": stmt.excluded.passed, "detail": stmt.excluded.detail},
             )
             await s.execute(stmt)
-            await s.execute(
+
+    async def requeue_run(self, run_id: uuid.UUID, claim: uuid.UUID) -> bool:
+        """Hand a running run back (its worker is shutting down): queued again, its
+        results dropped, the attempt given back, so the next worker starts it at once."""
+        async with self._sessions.begin() as s:
+            changed = await s.execute(
                 update(BenchmarkRunRow)
-                .where(BenchmarkRunRow.id == run_id)
-                .values(progress_done=BenchmarkRunRow.progress_done + 1, heartbeat_at=func.now())
+                .where(*self._claimed(run_id, claim))
+                .values(
+                    state="queued",
+                    claim_token=None,
+                    started_at=None,
+                    heartbeat_at=None,
+                    progress_done=0,
+                    attempts=func.greatest(BenchmarkRunRow.attempts - 1, 0),
+                )
             )
+            if not changed.rowcount:
+                return False
+            await s.execute(delete(BenchmarkResultRow).where(BenchmarkResultRow.run_id == run_id))
+            _audit(s, "worker", "benchmark_run_handed_back", "benchmark_run", run_id)
+            return True
 
     async def finish_run(
-        self, run_id: uuid.UUID, totals: dict, state: str = "finished", error: str | None = None
-    ) -> None:
+        self,
+        run_id: uuid.UUID,
+        totals: dict,
+        state: str = "finished",
+        error: str | None = None,
+        claim: uuid.UUID | None = None,
+    ) -> bool:
         """End a run; its cost is the language-model usage recorded with the purpose
-        `benchmark` while it ran (one in-cluster run runs at a time)."""
+        `benchmark` while it ran (one in-cluster run runs at a time). With `claim`,
+        nothing is written (False) when that claim is no longer current."""
         async with self._sessions.begin() as s:
             started = await s.scalar(
                 select(BenchmarkRunRow.started_at).where(BenchmarkRunRow.id == run_id)
@@ -570,17 +651,20 @@ class SqlFeedbackStore:
                         LlmUsageRow.at <= func.clock_timestamp(),
                     )
                 )
-            await s.execute(
+            changed = await s.execute(
                 update(BenchmarkRunRow)
-                .where(BenchmarkRunRow.id == run_id)
+                .where(*self._claimed(run_id, claim))
                 .values(
                     state=state,
                     totals=totals,
                     finished_at=func.now(),
                     error=error,
                     cost_usd=cost,
+                    claim_token=None,
                 )
             )
+            if not changed.rowcount:
+                return False
             _audit(
                 s,
                 "worker",
@@ -590,6 +674,7 @@ class SqlFeedbackStore:
                 passed=totals.get("passed"),
                 scored=totals.get("scored"),
             )
+            return True
 
     async def record_external_run(
         self,

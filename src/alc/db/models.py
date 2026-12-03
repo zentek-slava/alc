@@ -780,6 +780,10 @@ class BenchmarkRunRow(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The current claim of a running run: only that worker writes to it (migration 0015).
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # Claims that did not end cleanly (a hand-back on shutdown gives its attempt back).
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     prompt_version: Mapped[str | None] = mapped_column(String(64))
     # Open Knowledge Proposals treated as active (what-if); empty for a plain run.
     proposal_ids: Mapped[list[Any]] = mapped_column(

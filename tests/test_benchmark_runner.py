@@ -142,3 +142,115 @@ async def test_a_failed_run_stores_a_code_not_an_error_text():
         classifier=None, model=FakeAgentModel(), pause=0,
     )  # fmt: skip
     assert store.finished == ("failed", "ValueError")
+
+
+class _Recording(_Store):
+    def __init__(self, beats=True):
+        super().__init__()
+        self.claim = uuid.uuid4()
+        self.beats = beats
+        self.calls = []
+
+    async def claim_run(self, run_id, stale_after):
+        run = await super().claim_run(run_id, stale_after)
+        from dataclasses import replace
+
+        return replace(run, claim=self.claim)
+
+    async def heartbeat_run(self, run_id, claim):
+        self.calls.append(("heartbeat", claim))
+        return self.beats
+
+    async def save_result(self, run_id, case_id, passed, detail, claim=None):
+        self.calls.append(("save", claim))
+
+    async def requeue_run(self, run_id, claim):
+        self.calls.append(("requeue", claim))
+        return True
+
+    async def finish_run(self, run_id, totals, state="finished", error=None, claim=None):
+        self.calls.append(("finish", claim))
+        return True
+
+
+def _slow_model(seconds):
+    model = FakeAgentModel()
+    model.default = _hints(action="tauschen", requested_date="2026-12-10", quantity=1)
+    inner = model.extract
+
+    async def extract(*args, **kwargs):
+        await asyncio.sleep(seconds)
+        return await inner(*args, **kwargs)
+
+    model.extract = extract
+    return model
+
+
+async def test_a_long_case_keeps_the_run_fresh_and_every_write_carries_the_claim():
+    store = _Recording()
+    await execute_run(
+        None, feedback=store, knowledge_store=_Knowledge(), embedder=FakeEmbedder(),
+        classifier=None, model=_slow_model(0.25), pause=0, heartbeat_every=0.05,
+    )  # fmt: skip
+    kinds = [k for k, _ in store.calls]
+    assert kinds.count("heartbeat") >= 2 and kinds[-2:] == ["save", "finish"]
+    assert {c for _, c in store.calls} == {store.claim}
+
+
+async def test_a_run_whose_claim_was_taken_over_stops_without_writing():
+    store = _Recording(beats=False)
+    await execute_run(
+        None, feedback=store, knowledge_store=_Knowledge(), embedder=FakeEmbedder(),
+        classifier=None, model=_slow_model(0.5), pause=0, heartbeat_every=0.05,
+    )  # fmt: skip
+    await asyncio.sleep(0.6)
+    assert [k for k, _ in store.calls] == ["heartbeat"]
+
+
+async def test_a_run_cancelled_at_shutdown_goes_back_to_queued():
+    store = _Recording()
+    running = execute_run(
+        None, feedback=store, knowledge_store=_Knowledge(), embedder=FakeEmbedder(),
+        classifier=None, model=_slow_model(10), pause=0,
+    )  # fmt: skip
+    task = asyncio.create_task(running)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert store.calls == [("requeue", store.claim)]
+
+
+async def test_a_deferred_run_keeps_its_message_and_a_finished_one_is_acked():
+    from alc.jobs import BENCHMARK_SUBJECT, Jobs
+
+    events = []
+
+    class Msg:
+        subject = BENCHMARK_SUBJECT
+        data = str(uuid.uuid4()).encode()
+
+        async def in_progress(self):
+            pass
+
+        async def ack(self):
+            events.append("ack")
+
+        async def nak(self, delay=None):
+            events.append(("nak", delay))
+
+    class Runs:
+        state = "queued"
+
+        async def get_run(self, run_id):
+            return SimpleNamespace(state=self.state)
+
+    async def busy(run_id):
+        return None
+
+    runs = Runs()
+    jobs = Jobs(builder=None, feedback=runs, execute_run=busy)
+    await jobs.settle(Msg(), defer_seconds=7)
+    runs.state = "finished"  # nothing left to do for this message
+    await jobs.settle(Msg(), defer_seconds=7)
+    assert events == [("nak", 7), "ack"]

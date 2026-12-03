@@ -316,6 +316,11 @@ def score(stage: Stage | str, expected: Mapping, observed: Mapping) -> Score:
 # --- runs --------------------------------------------------------------------------------
 
 
+class RunLost(Exception):
+    """This worker's claim of a Benchmark run is no longer current (taken over, handed
+    back or ended): it must stop writing to the run."""
+
+
 @dataclass(frozen=True)
 class CaseResult:
     case_id: uuid.UUID
@@ -417,6 +422,7 @@ class BenchmarkRun:
     progress_total: int = 0
     cost_usd: Decimal | None = None  # estimated, from llm_usage (in-cluster runs)
     error: str | None = None
+    claim: uuid.UUID | None = None  # the current claim of a running run (who may write)
 
     @property
     def what_if(self) -> bool:

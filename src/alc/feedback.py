@@ -13,6 +13,8 @@ Feedback Case, and nothing of the content is logged.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import random
 import secrets
 import uuid
@@ -105,8 +107,15 @@ class CaseBuilder:
         claim = await self._feedback.claim_pending(case_id, CLAIM_TTL)
         if claim is None:
             return "skipped"
+        if claim["attempts"] > MAX_ATTEMPTS:  # earlier attempts ended without a word
+            return await self._block(case_id, "failed")
         try:
             return await self._process(claim)
+        except asyncio.CancelledError:
+            # Shutting down: free the claim at once and give the attempt back.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._feedback.release_pending(case_id, refund=True))
+            raise
         except BudgetExceeded:
             await self._feedback.release_pending(case_id, refund=True)
             log.info("feedback_case_paused", feedback_case_id=str(case_id), reason="budget")
