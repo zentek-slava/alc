@@ -1570,7 +1570,8 @@ class FakeSpanFinder:
 
     Like the real finder it takes at most `max_chars` characters per call (more is an
     error, never a silent cut) and returns (text, kind) spans. It plays the model by
-    "finding" each of `words` that occurs in the text it is shown, and returns the fixed
+    "finding" each of `words` that occurs in the text it is shown (in any case, returned
+    as written in `words`), and returns the fixed
     `spans` on every call. `texts` records what each call saw."""
 
     def __init__(
@@ -1599,5 +1600,5 @@ class FakeSpanFinder:
         self.texts.append(text)
         if self._fail:
             raise self._fail
-        found = [(w, kind) for w, kind in self._words.items() if w in text]
+        found = [(w, kind) for w, kind in self._words.items() if w.casefold() in text.casefold()]
         return self._spans + found

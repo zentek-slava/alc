@@ -76,6 +76,10 @@ ROWS = [
     Row("four-digit-customer-number", "Kd-Nr. 4711 bitte tauschen.", ("4711",), entry={"customer_number": "4711"}),
     Row("two-digit-service-point", "Servicepunkt 77 bitte leeren.", ("Servicepunkt 77",), entry={"service_point": "77"}),
     Row("initial-and-surname", "Rückfragen an H. Müller.", ("Müller",), sender="Hans Müller"),
+    Row("closing-after-a-sentence", "Bitte bis Freitag tauschen. Gruss Sabine", ("Sabine",), ("bis Freitag tauschen",)),
+    Row("number-with-letter-prefix", "Kd K48213 und Vertrag V-99812 bitte prüfen.", ("48213", "99812")),
+    Row("zero-width-and-soft-hyphen", "mail hans.mueller\u200b@firma-wendt.example, Herr Brüm\u00admel", ("mueller", "wendt", "Brümmel", "Brüm")),
+    Row("model-span-in-other-case", "Die Firma Steinbrecher GmbH ruft an.", ("Steinbrecher",), model={"steinbrecher gmbh": "company"}),
     # --- compounds -------------------------------------------------------------------------
     Row("name-in-hyphen-compound", "Bitte Container zur Müller-Entsorgung liefern.", ("Müller",), sender="Hans Müller"),
     Row("known-name-adjective", "Die Mulde steht auf der Schmidtschen Baustelle.", ("Schmidt",), sender="Petra Schmidt"),

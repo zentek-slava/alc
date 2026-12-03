@@ -28,7 +28,9 @@ The layers, in order:
 2. **Patterns.** E-mail addresses, URLs, IBANs, phone numbers, order numbers (EN + 8
    digits), tax ids, postcodes (also "D-12345", with the town after them), street +
    house number, names after Herr/Frau, a greeting or a closing, in quoted-reply
-   headers, a list of large German cities, and any remaining run of six or more digits.
+   headers, a list of large German cities, numbers with a letter prefix ("K48213") and
+   any remaining run of six or more digits. Invisible characters (soft hyphen,
+   zero-width space) that would split a name or an address are removed first.
    What the agent must read is protected before the number patterns run: dates, times,
    calendar weeks, quantities with a unit, container sizes and waste catalogue (AVV)
    codes ("17 09 04", "AVV 170904", "17 06 05*"), and the case's own `keep` values.
@@ -263,6 +265,10 @@ POSTCODE_CITY = re.compile(
     r"([A-ZÄÖÜ][^\W\d_]+(?:-[A-ZÄÖÜ][^\W\d_]+)?)"
 )
 LONG_DIGITS = re.compile(r"(?<![\d])\d(?:[\d]|[ -](?=\d)){5,}(?!\d)")
+# A customer or contract number with a letter prefix ("K48213", "V-99812").
+CODE_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{1,3}-?\d{5,}(?!\w)")
+# Invisible characters that would split a name or an address: removed first.
+INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
 STREET = re.compile(
     r"\b([A-ZÄÖÜ][^\W\d_]*(?:" + "|".join(STREET_SUFFIXES) + r")\.?)"
     r"[ \t]*\n?[ \t]*(\d{1,4}(?:[ \t]?[a-zA-Z](?![^\W_]))?)(?![^\W_])",
@@ -327,7 +333,7 @@ _SIGNED = r"(?:(?:i\.[ \t]?A\.|i\.[ \t]?V\.|ppa\.)[ \t]*)?"  # i. A., i. V., ppa
 _NAMES = rf"{_ANY_NAME}(?:[ \t]+{_ANY_NAME}){{0,2}}"
 CLOSING = re.compile(
     rf"^[ \t>]*{_GREETING}\b[^\n]{{0,60}}\n+[ \t>]*{_SIGNED}(?P<name>{_NAMES})[ \t]*$"
-    rf"|^[ \t>]*{_GREETING}\b[ \t]*,?[ \t]+(?P<same>{_NAMES})[ \t]*$",
+    rf"|(?:^[ \t>]*|(?<=[.!?] )){_GREETING}\b[ \t]*,?[ \t]+(?P<same>{_NAMES})[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 GREETING_FROM = re.compile(rf"(?i:gr(?:ü|ue|u)(?:ß|ss)(?:e|en)?)[ \t]+aus[ \t]+(?P<city>{_NAME})")
@@ -666,13 +672,15 @@ class Pseudonymiser:
 
     def add_spans(self, spans: Iterable[tuple[str, str]], seen_text: str) -> int:
         """Register spans an LLM found in `seen_text` (already pseudonymised). Spans that
-        are not in that text, that contain one of our placeholders, or that hold nothing
-        but words the agent reads are ignored. Returns how many were taken."""
-        seen = " ".join(seen_text.split())
+        are not in that text (in any case), that contain one of our placeholders, or that
+        hold nothing but words the agent reads are ignored. Returns how many were taken."""
+        seen = " ".join(seen_text.split()).casefold()
         taken = 0
         for text, kind in spans:
             text = " ".join(str(text).split())
-            if not text or len(text) > 120 or text not in seen or text in self.placeholders:
+            if not text or len(text) > 120 or text.casefold() not in seen:
+                continue
+            if text in self.placeholders:
                 continue
             words = _WORDS.findall(text)
             if any(base_form(w) in self._placeholder_bases for w in words):
@@ -832,7 +840,7 @@ class Pseudonymiser:
         if not value:
             return value
         self._slots = []
-        s = value.replace(_SLOT_OPEN, "").replace(_SLOT_CLOSE, "")
+        s = INVISIBLE.sub("", value.replace(_SLOT_OPEN, "").replace(_SLOT_CLOSE, ""))
         s = EMAIL.sub(lambda m: self._slot(self.email(m[0])), s)
         s = URL.sub(lambda m: self._slot(self.url(m[0])), s)
         s = IBAN.sub(lambda m: self._slot(self.iban(m[0])), s)
@@ -848,6 +856,7 @@ class Pseudonymiser:
         s = STREET.sub(self._street, s)
         s = self._replace_tokens(s)
         s = POSTCODE.sub(lambda m: self._slot(self.postcode(m[0])), s)
+        s = CODE_NUMBER.sub(lambda m: self._slot(self.number(m[0])), s)
         s = LONG_DIGITS.sub(lambda m: self._slot(self.number(m[0])), s)
         return SENTINEL.sub(lambda m: self._slots[ord(m[1]) - _SLOT_BASE], s)
 
@@ -882,7 +891,7 @@ class Pseudonymiser:
         for raw in texts:
             if not raw:
                 continue
-            masked = self._mask(raw)
+            masked = self._mask(INVISIBLE.sub("", raw))
             for name, rx in (
                 ("email", EMAIL),
                 ("url", URL),
@@ -912,7 +921,11 @@ class Pseudonymiser:
             for kind, pattern in numbers:
                 if re.search(rf"(?<![\w]){pattern}(?![\w])", unkept, re.IGNORECASE):
                     leaks.add(f"known:{kind}")
-            for name, rx in (("postcode", POSTCODE), ("number", LONG_DIGITS)):
+            for name, rx in (
+                ("postcode", POSTCODE),
+                ("number", LONG_DIGITS),
+                ("number", CODE_NUMBER),
+            ):
                 if rx.search(unkept):
                     leaks.add(f"pattern:{name}")
         return Verdict(not leaks, tuple(sorted(leaks)))
