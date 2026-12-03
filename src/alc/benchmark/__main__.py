@@ -29,6 +29,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from alc.adapters import url_problem
 from alc.benchmark import prompt_version
 
 TIMEOUT = 30.0
@@ -141,19 +142,25 @@ async def run_in_pod(proposal_ids: list[str]) -> int:
 
 
 def _client(api: str) -> httpx.AsyncClient:
+    """The token goes only to https, or plain http on this host (checklist B6), and a
+    redirect is never followed: a 3xx answer is an error."""
     token = os.environ.get("SKILL_API_TOKEN", "")
     if not token:
         raise SystemExit("SKILL_API_TOKEN is not set (see `make skill-env`).")
+    problem = url_problem(api)
+    if problem:
+        raise SystemExit(f"--api / ALC_URL refused: {problem} (or http to localhost).")
     return httpx.AsyncClient(
         base_url=api.rstrip("/"),
         headers={"Authorization": f"Bearer {token}"},
         timeout=TIMEOUT,
+        follow_redirects=False,
     )
 
 
 async def _get(client: httpx.AsyncClient, path: str) -> dict:
     r = await client.get(path)
-    if r.status_code >= 400:
+    if r.status_code >= 300:
         raise SystemExit(f"GET {path}: HTTP {r.status_code} {r.text[:200]}")
     return r.json()
 
@@ -179,7 +186,7 @@ async def queue_run(api: str, proposal_ids: list[str]) -> int:
         deadline = time.monotonic() + WAIT_SECONDS
         while True:
             run = await _get(client, f"/api/benchmark/runs/{run_id}")
-            if run["state"] in ("finished", "failed"):
+            if run["state"] in ("finished", "stopped", "failed"):
                 break
             if time.monotonic() > deadline:
                 raise SystemExit(f"run {run_id} did not finish in time; check the Feedback page.")
