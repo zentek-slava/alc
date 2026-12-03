@@ -406,3 +406,14 @@ def test_liebe_gruesse_is_a_closing_not_a_name():
     out = ps.run(["Ja, passt so.\n\nLiebe Grüße\nAnna"])
     assert "Liebe Grüße" in out[0]
     assert "Anna" not in out[0]
+
+
+@pytest.mark.parametrize("placeholder", ["03", "12", "2026", "10"])
+def test_a_placeholder_equal_to_part_of_a_date_does_not_break_the_date_for_the_verifier(
+    placeholder,
+):
+    # Found live: a fake house number "03" masked the day of "2026-12-03", and the rest
+    # read as a long number: the case was blocked at random.
+    ps = p()
+    ps._remember(placeholder)
+    assert ps.verify(["letzte Bestellung 2026-12-03, am 03.12.2026 um 10:03"]).ok

@@ -948,7 +948,9 @@ class Pseudonymiser:
                 if rx.search(masked):
                     leaks.add(f"pattern:{name}")
             catalogue_free = self._without_catalogue(masked)
-            public = PROTECTED.sub(" ", masked)  # dates, times, quantities, AVV codes
+            # Dates, times, quantities, AVV codes; recognised before our placeholders are
+            # masked, so a placeholder "03" cannot break the date "2026-12-03" apart.
+            public = self._mask(PROTECTED.sub(" ", INVISIBLE.sub("", raw)))
             form = _Check.form(public)
             for kind, check in checks:
                 if check.found_in(form):
