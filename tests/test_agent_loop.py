@@ -303,6 +303,33 @@ async def test_unclear_answer_asks_once_more_then_a_person(h):
     assert h.store.outbound == []
 
 
+async def test_a_confirm_the_backstop_rejects_with_a_change_reads_the_mail_again(h):
+    """B5: the model says confirm, but a change on the footer line is no plain agreement:
+    the draft goes back to details, the mail is read again and a new summary goes out."""
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    body = "Ja passt\nGesendet von meinem iPhone bitte doch erst nächsten Freitag liefern"
+    await h.reply(
+        conversation, hints=Hints(requested_date="2026-12-11"), intent="confirm", body_text=body
+    )
+    draft = await h.store.draft(conversation.id)
+    assert draft.state == DraftState.AWAITING_CONFIRMATION
+    assert draft.requested_date == date(2026, 12, 11)
+    assert h.kinds() == [ReplyKind.CONFIRMATION_REQUEST, ReplyKind.CONFIRMATION_REQUEST]
+    assert h.store.outbound == []
+
+
+async def test_a_confirm_the_backstop_rejects_as_a_request_asks_again(h):
+    """B5: "Bitte bestätigen" is a request, not an agreement: the summary is sent again,
+    nothing is confirmed."""
+    await h.known(entry("900001"))
+    conversation, _, _ = await h.request(CLEAR)
+    await h.reply(conversation, intent="confirm", body_text="Bitte bestätigen")
+    assert await h.state(conversation) == DraftState.AWAITING_CONFIRMATION
+    assert h.kinds().count(ReplyKind.CONFIRMATION_REQUEST) == 2
+    assert h.store.outbound == []
+
+
 async def test_details_rounds_are_bounded(h):
     await h.known(entry("900001"))
     conversation, _, _ = await h.request(Hints(company="Beispiel Bau GmbH", postcode="12345"))
