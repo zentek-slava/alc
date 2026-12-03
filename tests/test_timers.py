@@ -651,3 +651,66 @@ async def test_graph_loop_reminder_then_answer_then_stalled_and_a_late_answer_fo
     assert await h.state(conversation) == DraftState.STALLED
     assert len(h.sender.sent) == sent
     assert [o["target"] for o in h.store.outbound] == [OutboundTarget.SALESFORCE]
+
+
+async def test_a_hanging_call_is_cut_off_and_the_pass_keeps_its_time_budget():
+    """S7: the scheduler's main loop touches the liveness file once per turn, so a timer
+    pass must not hang past the probe: each Conversation gets HANDLE_TIMEOUT, and the
+    pass stops taking new ones after its PASS_BUDGET."""
+    import asyncio
+    import time
+
+    from alc import timers as timers_module
+
+    class HangingSender(FakeMailSender):
+        async def send(self, reply):
+            self.sent.append(reply)
+            await asyncio.sleep(3600)
+
+    w = World()
+    w.timers = Timers(
+        store=w.store,
+        sender=HangingSender(),
+        cases=w.cases,
+        policy=POLICY,
+        clock=w.clock,
+        pass_budget=0.25,
+        handle_timeout=0.1,
+    )
+    for n in range(1, 8):
+        await w.waiting(n=n)
+    w.clock.advance(days=3)
+    started = time.monotonic()
+    async with asyncio.timeout(5):
+        report = await w.timers.run_once()
+    elapsed = time.monotonic() - started
+    assert report.reminded == 0 and elapsed < 0.25 + 0.1 + 0.1
+    handled = len(w.timers._sender.sent)
+    assert 2 <= handled < 7  # cut off per Conversation, then out of budget
+    assert all(r.state == ReplyState.SENDING for r in w.reminders())  # unconfirmed next pass
+    from alc.scheduler import TIMER_PASS_LIMIT
+    from tests.test_queue import liveness_max_age
+
+    budget = timers_module.PASS_BUDGET + timers_module.HANDLE_TIMEOUT
+    assert budget < TIMER_PASS_LIMIT < liveness_max_age() - 60
+
+
+async def test_the_scheduler_cuts_off_a_timer_pass_that_hangs_anyway(monkeypatch):
+    import asyncio
+
+    from alc import scheduler as scheduler_module
+    from alc.scheduler import Scheduler
+
+    class Hanging:
+        async def nudged(self):
+            return False
+
+        async def run_once(self):
+            await asyncio.sleep(3600)
+
+    monkeypatch.setattr(scheduler_module, "TIMER_PASS_LIMIT", 0.05)
+    s = Scheduler(store=None, maintenance=None, publisher=None, max_attempts=5, retention_days=90)
+    s.attach_timers(Hanging(), every_seconds=300)
+    async with asyncio.timeout(5):
+        await s._run_timers_if_due(0.0)
+    assert s._next_timers == 0.0 + scheduler_module.SWEEP_EVERY  # tried again soon

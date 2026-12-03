@@ -122,8 +122,10 @@ config:
 
 # Exec liveness probe of poller, worker and scheduler: the main loop touches
 # livenessFile every turn; a file older than maxAgeSeconds restarts the container.
-# The worker's longest turn is one message (at most ~90 s of LLM time, see
-# alc.queue.ACK_WAIT_SECONDS); the poller's is one poll cycle.
+# The worker's longest turn is one message; while a long one (an agent run) is in hand,
+# its in-progress beat touches the file every 60 s for at most 15 minutes
+# (alc.queue.PROGRESS_*). The scheduler's timer pass stops within its time budget
+# (alc.timers.PASS_BUDGET); the poller's turn is one poll cycle.
 liveness:
   file: /tmp/alc-alive
   maxAgeSeconds: 300

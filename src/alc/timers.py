@@ -34,10 +34,13 @@ Sender's, and the worker resumes it.
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 
 from alc.agent.graph import draft_snapshot
 from alc.domain.cases import stalled_case
@@ -63,6 +66,14 @@ log = get_logger(__name__)
 ACTOR = "scheduler"
 TRIGGER = "timer"  # agent_step.trigger of the timer pass's rows
 BATCH = 200
+# The scheduler's main loop touches the liveness file once per turn (probe: 300 s), so
+# one pass must end well inside that (S7): each Conversation gets at most HANDLE_TIMEOUT
+# (a Case is two Salesforce calls of at most 20 s each, a reminder one SendGrid call,
+# plus database round trips), and no new Conversation is started after PASS_BUDGET.
+# What is cut off mid-send is left `sending` and becomes `unconfirmed` (never resent);
+# what is left over is taken by the next pass.
+HANDLE_TIMEOUT = 60.0  # seconds
+PASS_BUDGET = 120.0  # seconds
 WAITING_FOR = {
     DraftState.RESOLVING_CUSTOMER: "clarification",
     DraftState.COLLECTING_DETAILS: "details",
@@ -107,8 +118,12 @@ class Timers:
         policy: TimerPolicy,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         case_settings: CaseSettings | None = None,
+        pass_budget: float = PASS_BUDGET,
+        handle_timeout: float = HANDLE_TIMEOUT,
     ) -> None:
         self._store = store
+        self._pass_budget = pass_budget
+        self._handle_timeout = handle_timeout
         self._sender = sender
         self._cases = cases
         self._policy = policy
@@ -133,12 +148,20 @@ class Timers:
         now = self._clock()
         # Waiting drafts and Stalled drafts without their Case are separate batches, so
         # neither can crowd out the other (S5).
-        candidates = await self._store.timer_candidates(
+        waiting = await self._store.timer_candidates(
             now - self._policy.reminder_after, now - self._policy.stall_after, BATCH
-        ) + await self._store.case_candidates(now, BATCH)
-        for conversation_id in candidates:
+        )
+        stalled = await self._store.case_candidates(now, BATCH)
+        # Taken in turns, so a pass cut short by its budget serves both.
+        candidates = [c for pair in zip_longest(stalled, waiting) for c in pair if c is not None]
+        deadline = time.monotonic() + self._pass_budget
+        for done, conversation_id in enumerate(candidates):
+            if time.monotonic() >= deadline:
+                log.warning("timer_pass_budget_reached", left=len(candidates) - done)
+                break
             try:
-                await self.handle(conversation_id, report)
+                async with asyncio.timeout(self._handle_timeout):
+                    await self.handle(conversation_id, report)
             except Exception as exc:  # one Conversation never blocks the others
                 log.error(
                     "timer_failed", conversation_id=str(conversation_id), error=type(exc).__name__

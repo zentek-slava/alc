@@ -49,6 +49,10 @@ AUDIT_RETENTION = timedelta(days=400)
 STATUS_RETENTION = timedelta(days=1)
 LOGIN_ATTEMPT_RETENTION = timedelta(days=1)
 TICK_SECONDS = 10
+# A backstop around the whole timer pass (incl. its candidate queries and the nudge
+# check): alc.timers keeps the pass inside PASS_BUDGET + HANDLE_TIMEOUT, this cuts it
+# off anyway before the liveness probe (300 s) would restart the scheduler (S7).
+TIMER_PASS_LIMIT = 210.0  # seconds
 SAMPLE_EVERY = 10  # seconds
 
 
@@ -99,7 +103,8 @@ class Scheduler:
         if self._timers is None:
             return
         try:
-            nudged = await self._timers.nudged()
+            async with asyncio.timeout(TIMER_PASS_LIMIT):
+                nudged = await self._timers.nudged()
         except Exception as exc:
             log.warning("timer_nudge_check_failed", error=type(exc).__name__)
             nudged = False
@@ -107,7 +112,8 @@ class Scheduler:
             return
         self._next_timers = now + self._timers_every
         try:
-            await self._timers.run_once()
+            async with asyncio.timeout(TIMER_PASS_LIMIT):
+                await self._timers.run_once()
         except Exception as exc:
             self._next_timers = now + SWEEP_EVERY  # try again soon
             log.error("timers_failed", error=type(exc).__name__)
