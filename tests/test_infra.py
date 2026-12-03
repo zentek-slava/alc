@@ -427,3 +427,22 @@ def test_make_skill_env_output_is_safe_to_eval(tmp_path):
     ).stdout
     assert seen == token
     assert not (tmp_path / "PWNED").exists() and not (tmp_path / "PWNED2").exists()
+
+
+def _gitleaks(source: str, cwd: Path) -> subprocess.CompletedProcess:
+    args = ["gitleaks", "detect", "--no-banner", "--redact", "--no-git"]
+    args += ["--config", str(ROOT / ".gitleaks.toml"), "--source", source]
+    return subprocess.run(args, capture_output=True, text=True, cwd=cwd)  # noqa: S603
+
+
+@pytest.mark.skipif(shutil.which("gitleaks") is None, reason="gitleaks not installed")
+def test_gitleaks_allows_the_thread_token_alphabet_and_nothing_near_it(tmp_path):
+    """The allowlist in .gitleaks.toml covers the one known false positive only."""
+    clean = _gitleaks("src/alc/domain/orders.py", ROOT)
+    assert clean.returncode == 0, clean.stderr
+    from alc.domain.orders import _TOKEN_ALPHABET
+
+    # The same line in another file (built here, so this file holds no such literal).
+    (tmp_path / "other.py").write_text(f'_TOKEN_ALPHABET = "{_TOKEN_ALPHABET}"\n')
+    found = _gitleaks("other.py", tmp_path)
+    assert found.returncode == 1, found.stderr
