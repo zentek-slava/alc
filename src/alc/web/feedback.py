@@ -405,6 +405,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
     async def mail_feedback(
         request: Request, mail_id: uuid.UUID, user: str = Depends(require_user)
     ) -> Response:
+        check_csrf(request, await request.form())  # before anything is looked up
         store(request)
         mail, view, mails = await _mail_context(request, mail_id)
         if mail is None:
@@ -459,6 +460,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
     async def conversation_feedback(
         request: Request, conversation_id: uuid.UUID, user: str = Depends(require_user)
     ) -> Response:
+        check_csrf(request, await request.form())  # before anything is looked up
         store(request)
         mail, view, mails = await _conversation_context(request, conversation_id)
         if view is None:
