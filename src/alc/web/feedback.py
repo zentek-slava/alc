@@ -4,8 +4,9 @@ Inbound Mail and a Conversation, and the improvement skill's API for both.
 UI routes need a session and every form post a CSRF token. The web stores what a person
 reported and queues the case; the worker pseudonymises it (the web has no model
 access) and runs the Benchmark. The skill API (same bearer guard as /api/knowledge)
-reads only pseudonymised cases, queues or records Benchmark runs and marks a case
-addressed only with a run that proves it; it cannot approve proposals, edit entries,
+reads only pseudonymised cases, queues or records Benchmark runs (one in-cluster run at
+a time, at most API_RUNS_PER_DAY a day) and marks a case addressed only with a run that
+proves it; it cannot approve proposals, edit entries,
 dismiss or create cases, or read any mail.
 """
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -51,6 +53,7 @@ from alc.domain.feedback import (
 from alc.domain.knowledge import ProposalStatus, clean_reason, word_diff
 from alc.domain.orders import ACTIONS
 from alc.jobs import BENCHMARK_SUBJECT, FEEDBACK_SUBJECT, publish_job
+from alc.llm_usage import berlin_day_start
 from alc.logging import get_logger
 from alc.web.api_input import parse_json
 from alc.web.security import check_csrf, require_user
@@ -61,6 +64,9 @@ SKILL_ACTOR = "improvement_skill"
 API_MAX_RUN_BODY = 512 * 1024
 API_MAX_DETAIL = 8 * 1024
 HISTORY_RUNS = 15
+# Benchmark runs the skill API may create per calendar day (Europe/Berlin), queued and
+# recorded together; an in-cluster run is also refused while another is queued or running.
+API_RUNS_PER_DAY = 20
 
 STATUS_FILTERS = (
     ("open", "Open"),
@@ -776,10 +782,21 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 {"detail": "proposal_ids must list open Knowledge Proposals (at most 20)."},
                 status_code=422,
             )
+        used = await fb.runs_created_since(berlin_day_start(datetime.now(UTC)), trigger="skill")
+        if used >= API_RUNS_PER_DAY:
+            return JSONResponse(
+                {"detail": f"At most {API_RUNS_PER_DAY} Benchmark runs per day through the API."},
+                status_code=429,
+            )
         if "results" in data:
             return await _record_external(request, fb, data, proposals)
         if not await fb.benchmark_cases():
             return JSONResponse({"detail": "No Feedback Case to replay."}, status_code=409)
+        if await fb.active_run() is not None:
+            return JSONResponse(
+                {"detail": "A Benchmark run is already in progress; wait for it to finish."},
+                status_code=409,
+            )
         run_id = await fb.create_run(trigger="skill", actor=SKILL_ACTOR, proposal_ids=proposals)
         await queue_job(request, BENCHMARK_SUBJECT, run_id)
         return JSONResponse({"id": str(run_id), "state": "queued"}, status_code=202)

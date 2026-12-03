@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, null, or_, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
@@ -612,6 +612,17 @@ class SqlFeedbackStore:
                 select(BenchmarkRunRow).order_by(BenchmarkRunRow.created_at.desc()).limit(limit)
             )
             return [_run(r) for r in rows]
+
+    async def runs_created_since(self, since: datetime, trigger: str | None = None) -> int:
+        stmt = (
+            select(func.count())
+            .select_from(BenchmarkRunRow)
+            .where(BenchmarkRunRow.created_at >= since)
+        )
+        if trigger is not None:
+            stmt = stmt.where(BenchmarkRunRow.trigger == trigger)
+        async with self._sessions() as s:
+            return await s.scalar(stmt) or 0
 
     async def active_run(self) -> BenchmarkRun | None:
         async with self._sessions() as s:

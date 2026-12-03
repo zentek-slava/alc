@@ -193,3 +193,29 @@ def test_reads_of_proposals_and_runs_are_audited_once_per_request(seeded):
     seen = client.portal.call(_in_db(settings, actions))
     assert seen.count("skill_api_proposals_read") == 1
     assert seen.count("skill_api_runs_read") == 2
+
+
+def test_the_skill_queues_one_run_at_a_time_and_at_most_a_daily_number(seeded, monkeypatch):
+    client, settings, case_id = seeded
+    from alc.web import feedback as web_feedback
+
+    first = _post(client, "/api/benchmark/runs", json={})
+    assert first.status_code == 202
+    again = _post(client, "/api/benchmark/runs", json={})
+    assert again.status_code == 409 and "in progress" in again.json()["detail"]
+
+    async def finish(sessions):
+        from alc.db.feedback import SqlFeedbackStore
+
+        await SqlFeedbackStore(sessions).finish_run(
+            __import__("uuid").UUID(first.json()["id"]), {}, state="failed", error="x"
+        )
+
+    client.portal.call(_in_db(settings, finish))
+    monkeypatch.setattr(web_feedback, "API_RUNS_PER_DAY", 3)
+    # two external runs count too (the first queued run makes three)
+    for _ in range(2):
+        assert _post(client, "/api/benchmark/runs", json=_ext(case_id)).status_code == 201
+    r = _post(client, "/api/benchmark/runs", json={})
+    assert r.status_code == 429 and "per day" in r.json()["detail"]
+    assert _post(client, "/api/benchmark/runs", json=_ext(case_id)).status_code == 429
