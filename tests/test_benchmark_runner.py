@@ -303,3 +303,27 @@ async def test_a_pseudonymisation_call_the_provider_refuses_shows_openai_degrade
     assert await builder.process(uuid.uuid4()) == "retry"
     row = status.last(c.OPENAI)
     assert row["state"] == "degraded" and "pseudonymis" in row["detail"]
+
+
+async def test_the_dry_run_store_keeps_a_final_draft_like_the_live_store():
+    """A replay must not write fields the live store (and trigger 0016) refuses."""
+    import dataclasses
+
+    import pytest as _pytest
+
+    from alc.benchmark.harness import DryRunStore
+    from alc.db.conversations import DraftIsFinal
+    from alc.domain.orders import DraftState, OrderDraft
+
+    names = {f.name for f in dataclasses.fields(OrderDraft)}
+    base = {
+        f.name: None
+        for f in dataclasses.fields(OrderDraft)
+        if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+    }
+    draft = OrderDraft(**{**base, "id": 1, "conversation_id": 1, "state": DraftState.CONFIRMED})
+    store = DryRunStore(draft)
+    with _pytest.raises(DraftIsFinal):
+        await store.update_draft(draft.id, quantity=5)
+    await store.update_draft(draft.id, awaiting_since=None)  # allowed, as live
+    assert "quantity" in names
