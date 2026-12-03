@@ -340,6 +340,40 @@ async def test_switch_on_creates_exactly_one_case_and_stores_its_id():
     assert w.sender.sent == []  # Stalled directly: no reminder at day 8
 
 
+async def test_a_created_case_is_sent_even_when_the_status_store_fails():
+    """The real adapter with a status store that raises: the Case Salesforce created is
+    settled `sent` with its id, never left `sending` and later `unconfirmed` (S6)."""
+    import httpx
+
+    from alc.adapters.salesforce import SalesforceCaseCreator
+
+    class BrokenStatus:
+        async def report(self, *args, **kwargs):
+            raise ConnectionError("status store down")
+
+    def salesforce(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "tok-not-real"})
+        return httpx.Response(201, json={"id": "500TEST000000009AAA"})
+
+    w = World()
+    w.timers._cases = SalesforceCaseCreator(
+        enabled=True,
+        base_url="https://example-org--test.sandbox.my.salesforce.com",
+        client_id="id-not-real",
+        client_secret="secret-not-real",
+        status=BrokenStatus(),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(salesforce)),
+    )
+    await w.waiting()
+    w.clock.advance(days=8)
+    report = await w.timers.run_once()
+    await w.timers.run_once()
+    (case,) = w.store.outbound
+    assert case["state"] == OutboundState.SENT and case["external_id"] == "500TEST000000009AAA"
+    assert report.cases == {"created": 1}
+
+
 async def test_the_case_is_recorded_as_sending_before_salesforce_is_called():
     w = World(switch_on=True)
     seen = []

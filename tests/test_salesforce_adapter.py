@@ -221,3 +221,55 @@ async def test_the_switch_is_reported_for_the_architecture_page():
     await creator(enabled=True, status=status).report_switch()
     details = [(r["instance"], r["detail"]) for r in status.reports]
     assert details == [("switch", "Switch off"), ("switch", "Switch on")]
+
+
+class BrokenStatus:
+    """A status store whose database is down: every report raises."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def report(self, *args, **kwargs):
+        self.calls += 1
+        raise ConnectionError("status store down")
+
+
+@pytest.mark.parametrize(
+    "rec, base_url, expected",
+    [
+        (Recorder(), BASE, "created"),
+        (Recorder(case=httpx.Response(503)), BASE, "failed"),
+        (Recorder(), "http://example-org--test.sandbox.my.salesforce.com", "refused"),
+    ],
+)
+async def test_a_failing_status_store_never_changes_the_case_result(rec, base_url, expected):
+    """Status reporting is informational: a Case that was created stays created (and
+    is not left `sending`, later `unconfirmed`) when the status row cannot be written
+    (S6). The failure is logged by class."""
+    status = BrokenStatus()
+    with capture_logs() as logs:
+        result = await creator(rec, base_url=base_url, status=status).create_case(PAYLOAD)
+        await creator(rec, status=status).report_switch()
+    assert result.state == expected
+    if expected == "created":
+        assert result.case_id == "500TEST000000001AAA"
+    assert status.calls == 2
+    failed = [e for e in logs if e["event"] == "salesforce_status_report_failed"]
+    assert [e["error"] for e in failed] == ["ConnectionError", "ConnectionError"]
+    assert "status store down" not in repr(logs)
+
+
+async def test_a_transport_error_with_a_failing_status_store_is_still_a_failed_result():
+    def broken(request):
+        raise httpx.ConnectError("boom")
+
+    adapter = SalesforceCaseCreator(
+        enabled=True,
+        base_url=BASE,
+        client_id="id",
+        client_secret=SECRET,
+        status=BrokenStatus(),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(broken)),
+    )
+    result = await adapter.create_case(PAYLOAD)
+    assert (result.state, result.reason) == ("failed", "ConnectError")

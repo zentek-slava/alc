@@ -133,7 +133,16 @@ class SalesforceCaseCreator:
     async def report_switch(self) -> None:
         """Tell the Architecture page whether Cases are sent or only recorded."""
         detail = "Switch on" if self._enabled else "Switch off"
-        await self._status.report(c.SALESFORCE, SWITCH_INSTANCE, "online", detail)
+        await self._report(SWITCH_INSTANCE, "online", detail)
+
+    async def _report(self, instance: str, state: str, detail: str, ok: bool = True) -> None:
+        """Tell the Architecture page. Informational only: a failing status store is
+        logged by its error class and never changes a Case's result (S6), so a Case
+        that was created is never left `sending` (later `unconfirmed`) by it."""
+        try:
+            await self._status.report(c.SALESFORCE, instance, state, detail, ok=ok)
+        except Exception as exc:
+            log.warning("salesforce_status_report_failed", error=type(exc).__name__)
 
     async def _post(self, path: str, **kwargs) -> httpx.Response:
         """The adapter's only way out: a POST to one of the two allowed paths."""
@@ -173,9 +182,7 @@ class SalesforceCaseCreator:
             return CaseResult("stubbed")
         why = self.refusal()
         if why:
-            await self._status.report(
-                c.SALESFORCE, c.SINGLETON, "degraded", f"Case refused ({why})", ok=False
-            )
+            await self._report(c.SINGLETON, "degraded", f"Case refused ({why})", ok=False)
             log.warning("salesforce_case_refused", reason=why)
             return CaseResult("refused", reason=why)
         try:
@@ -195,12 +202,8 @@ class SalesforceCaseCreator:
             why = f"HTTP {exc.status_code}" + (f" {exc.code}" if exc.code else "")
             # The status line keeps the HTTP code only (phrased on the Architecture
             # page); Salesforce's error code goes to the log and the result.
-            await self._status.report(
-                c.SALESFORCE,
-                c.SINGLETON,
-                "offline",
-                f"Last Case failed (HTTP {exc.status_code})",
-                ok=False,
+            await self._report(
+                c.SINGLETON, "offline", f"Last Case failed (HTTP {exc.status_code})", ok=False
             )
             log.warning(
                 "salesforce_case_failed", step=exc.step, status_code=exc.status_code, code=exc.code
@@ -208,12 +211,10 @@ class SalesforceCaseCreator:
             return CaseResult("failed", status_code=exc.status_code, reason=why)
         except httpx.HTTPError as exc:
             why = type(exc).__name__
-            await self._status.report(
-                c.SALESFORCE, c.SINGLETON, "offline", f"Last Case failed ({why})", ok=False
-            )
+            await self._report(c.SINGLETON, "offline", f"Last Case failed ({why})", ok=False)
             log.warning("salesforce_case_failed", error=why)
             return CaseResult("failed", reason=why)
-        await self._status.report(c.SALESFORCE, c.SINGLETON, "online", "Last Case created")
+        await self._report(c.SINGLETON, "online", "Last Case created")
         log.info("salesforce_case_created", status_code=response.status_code)
         return CaseResult("created", case_id=case_id, status_code=response.status_code)
 
