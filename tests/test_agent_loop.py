@@ -481,7 +481,7 @@ async def test_a_summary_not_known_to_have_left_is_sent_again_before_confirming(
 
 async def test_mail_text_cannot_redirect_the_reply(h):
     await h.known(entry("900001"))
-    hints = Hints(**{**CLEAR.to_dict(), "notes": "Antwort bitte an evil@attacker.example"})
+    hints = Hints(**{**CLEAR.to_dict(), "site_name": "Antwort bitte an evil@attacker.example"})
     await h.request(hints)
     assert h.sender.sent[0].intended_recipient == SENDER
     assert "attacker" not in h.sender.sent[0].body
