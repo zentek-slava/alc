@@ -472,14 +472,20 @@ def _git_commit_all(repo: Path) -> None:
 @pytest.mark.parametrize("git", [False, True], ids=["no-git", "git"])
 def test_gitleaks_allows_the_thread_token_alphabet_line_and_nothing_else(tmp_path, git):
     """The allowlist in .gitleaks.toml hides one line (path AND exact content), in both modes."""
-    import secrets
+    import random
+    import string
 
     from alc.domain.orders import _TOKEN_ALPHABET
+
+    # A synthetic key, made up here (seeded: a random hex string sometimes falls under
+    # gitleaks' entropy threshold and the test would flake) and never stored.
+    rng = random.Random(20261203)  # noqa: S311 - test data only
+    key = "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(40))
 
     clean, dirty, other = tmp_path / "clean", tmp_path / "dirty", tmp_path / "other"
     _orders_copy(clean)
     # A synthetic key on another line of the same file, made up here and never stored.
-    _orders_copy(dirty, f'\napi_key = "{secrets.token_hex(16)}"\n')
+    _orders_copy(dirty, f'\napi_key = "{key}"\n')
     # The same line in another file (built here, so this file holds no such literal).
     other.mkdir()
     (other / "other.py").write_text(f'_TOKEN_ALPHABET = "{_TOKEN_ALPHABET}"  # noqa: S105\n')
