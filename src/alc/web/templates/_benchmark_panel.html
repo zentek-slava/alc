@@ -19,6 +19,16 @@
   <span class="tabular">{{ active.progress_done }} of {{ active.progress_total or "…" }} cases</span>
 </div>
 {% endif %}
+{% set last = (history|selectattr("run.state", "equalto", "finished")|list)[:1] %}
+{% if last %}
+{% set lt = last[0].run.totals or {} %}
+<dl class="stats bench__stats" aria-label="Latest finished Benchmark run">
+  <div class="stat tile--green"><dt class="stat__label">Cases handled correctly</dt><dd class="stat__value tabular">{{ lt.get("passed", 0) }} / {{ lt.get("scored", 0) }}</dd><dd class="stat__sub">last run {{ last[0].run.created_at|local_time }}</dd></div>
+  <div class="stat tile--blue"><dt class="stat__label">Score</dt><dd class="stat__value tabular">{{ percent(lt.get("score")) }}</dd>{% if lt.get("errors") %}<dd class="stat__sub">{{ lt["errors"] }} not scored</dd>{% endif %}</div>
+  <div class="stat tile--lilac"><dt class="stat__label">Change</dt><dd class="stat__value tabular">{% if last[0].delta_passed is none %}–{% else %}{{ "%+d"|format(last[0].delta_passed) }} passed{% endif %}</dd><dd class="stat__sub">against the run before</dd></div>
+  <div class="stat tile--{{ "red" if last[0].regressions else "green" }}"><dt class="stat__label">Regressions</dt><dd class="stat__value tabular">{{ last[0].regressions|length }}</dd><dd class="stat__sub">{{ "cases that passed before" if last[0].regressions else "nothing got worse" }}</dd></div>
+</dl>
+{% endif %}
 {% if history %}
 {% call table([("Run", "col-time nowrap"), ("Started by", "col-fb-by hide-narrow"), ("Score", "col-fb-score nowrap"), ("Change", "col-fb-change nowrap"), ("Regressions", "col-fb-regressions"), ("Cost", "col-fb-cost num nowrap"), ("Prompts and knowledge", "col-fb-prompts hide-narrow")], caption="Benchmark runs", extra_class="table--fixed table--stack") %}
   {% for row in history %}
@@ -47,8 +57,9 @@
     </td>
     <td class="num nowrap tabular">{% if run.cost_usd is not none %}≈ {{ run.cost_usd|usd }}{% elif run.mode == "external" %}<span class="muted">not recorded</span>{% else %}<span class="muted">–</span>{% endif %}</td>
     <td class="hide-narrow">
-      <span class="chips">{% if run.proposal_ids %}{{ chip(run.proposal_ids|length ~ " open proposal" ~ ("" if run.proposal_ids|length == 1 else "s"), "blue") }}{% endif %}</span>
+      {%- if run.proposal_ids %}<span class="chips">{{ chip(run.proposal_ids|length ~ " open proposal" ~ ("" if run.proposal_ids|length == 1 else "s"), "blue") }}</span>
       <span class="cell-sub tabular">{{ run.prompt_version or "" }}</span>
+      {%- else %}<span class="muted tabular">{{ run.prompt_version or "–" }}</span>{% endif %}
     </td>
   </tr>
   {% endfor %}

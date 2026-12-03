@@ -393,6 +393,8 @@ def test_skill_api_reads_entries_and_creates_proposals_but_cannot_approve(web):
     page = client.get("/knowledge?tab=proposals").text
     assert "Change to “QZ-Wechsel”" in page
     assert '<del class="diff__del">' in page and '<ins class="diff__ins">' in page
+    # current and proposed stand side by side; each cell names its field itself
+    assert 'class="diff diff--sides" role="table"' in page and 'data-label="Text"' in page
     client.post(
         f"/knowledge/proposals/{second}/reject",
         data={"csrf_token": _csrf(page), "reason": "Not for all regions."},

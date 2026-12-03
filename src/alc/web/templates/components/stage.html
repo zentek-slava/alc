@@ -16,8 +16,12 @@
                                the hidden element htmx refreshes; the response carries a
                                JSON data block (`scene_update`) and out-of-band fragments.
                                The scene is updated through that data, never replaced.
-   scene_update(update)        that data block.
-   stage(…, steps=False)       a live scene without steps: no Zoom and no Replay.
+   scene_update(update)        that data, as the text of a hidden element: htmx removes every
+                               <script> from what it swaps in (allowScriptTags is off), a
+                               JSON data block included, so a swapped response cannot use one.
+   stage(…, steps=False)       a live scene without steps: no Zoom and no Replay. On a
+                               phone it shows the whole map small, without name tags, and
+                               an Enlarge button gives it a readable, sideways-scrolling width.
 
    A page that uses them extends base.html, loads the three scripts in its `scripts` block
    and sets `content_class` to " content--steps has-stepper". #}
@@ -38,7 +42,7 @@
 {%- endmacro %}
 
 {% macro scene_update(update) -%}
-<script type="application/json" data-scene-update>{{ update|json_island }}</script>
+<div data-scene-update hidden>{{ update|json_island }}</div>
 {%- endmacro %}
 
 {% macro stage(description, legend=[], steps=True) -%}
@@ -49,6 +53,9 @@
       {%- if steps %}
       <button class="button button--sm button--icon" type="button" data-role="overview" aria-pressed="false" title="Zoom to the current step, or back to the whole map (F)">{{ icon("zoom") }}<span class="visually-hidden">Zoom to the current step</span></button>
       <button class="button button--sm" type="button" data-role="replay">{{ icon("replay") }}<span class="button__label">Replay</span></button>
+      {%- endif %}
+      {%- if not steps %}
+      <button class="button button--sm button--icon stage__enlarge" type="button" data-role="enlarge" aria-pressed="false" title="Enlarge the map with its names, or show all of it small">{{ icon("zoom") }}<span class="visually-hidden">Enlarge the map</span></button>
       {%- endif %}
       <button class="button button--sm" type="button" data-role="pause" aria-pressed="false">{{ icon("pause") }}<span class="button__label">Pause</span></button>
     </div>
@@ -67,6 +74,9 @@
     </svg>{{ item.label }}</li>
     {%- endfor %}
   </ul>
+  {%- endif %}
+  {%- if not steps %}
+  <p class="stage__compact">The whole map, small. Names and statuses are on this page below; the button with the four corners enlarges the map.</p>
   {%- endif %}
 </div>
 {%- endmacro %}

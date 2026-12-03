@@ -93,6 +93,13 @@
       if (document.documentElement.classList.contains('has-overlay')) return;
       setPaused(!clock.paused); ev.preventDefault();
     });
+    var enlarge = role(root, 'enlarge');   // phones: the whole map small, or readable and scrolling
+    if (enlarge && stage) enlarge.addEventListener('click', function () {
+      var on = !stage.classList.contains('is-enlarged');
+      stage.classList.toggle('is-enlarged', on);
+      enlarge.setAttribute('aria-pressed', on ? 'true' : 'false');
+      scene.refit(false);
+    });
     if (stage) stage.classList.add('is-ready');
     return {
       scene: scene, tiles: tiles, clock: clock, stepper: null,
@@ -168,12 +175,13 @@
     if (!A.page) { var plain = role(root, 'panel'); if (plain) plain.classList.add('is-plain'); }
   }
 
-  /* Live refresh: htmx swaps a JSON data block into the element with data-role="live";
+  /* Live refresh: htmx swaps a hidden element whose text is JSON (not a <script>: htmx
+     removes scripts from what it swaps in) into the element with data-role="live";
      the page's scene is then updated through that data, never by replacing the SVG. */
   document.addEventListener('htmx:afterSwap', function (ev) {
     var target = ev.detail && ev.detail.target;
     if (!target || target.getAttribute('data-role') !== 'live' || !A.page || !A.page.update) return;
-    var block = target.querySelector('script[type="application/json"][data-scene-update]');
+    var block = target.querySelector('[data-scene-update]');
     if (!block) return;
     var u = null;
     try { u = JSON.parse(block.textContent); } catch (e) { u = null; }

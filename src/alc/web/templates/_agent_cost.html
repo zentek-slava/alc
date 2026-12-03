@@ -49,7 +49,7 @@
         <thead><tr><th scope="col">Purpose</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th></tr></thead>
         <tbody>
           {%- for purpose, spend in s.by_purpose.items()|sort(attribute="1.cost_usd", reverse=True) %}
-          <tr><td>{{ purpose_names.get(purpose, purpose) }}</td><td class="num tabular">{{ spend.calls|thousands }}</td><td class="num tabular">{{ spend.tokens|thousands }}</td><td class="num tabular">≈ {{ spend.cost_usd|usd }}</td></tr>
+          <tr><td>{{ purpose_names.get(purpose, purpose) }}</td><td class="num tabular">{{ spend.calls|thousands }}</td><td class="num tabular">{{ spend.tokens|thousands }}</td><td class="num tabular nowrap">≈ {{ spend.cost_usd|usd }}</td></tr>
           {%- endfor %}
         </tbody>
       </table>

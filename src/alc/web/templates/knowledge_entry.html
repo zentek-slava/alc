@@ -7,7 +7,7 @@
 {% block title %}Knowledge Entry{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
-<header class="panel page-head">
+<header class="page-head">
   <div>
     <h1>{{ entry.title }}</h1>
     <p class="muted">Knowledge Entry · version {{ entry.version }} · {{ kind_names[entry.kind] }} · applies to {{ applies_names[entry.applies_to]|lower }}</p>

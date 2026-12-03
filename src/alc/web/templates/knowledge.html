@@ -14,7 +14,7 @@
 {% block title %}Knowledge{% endblock %}
 {% block content %}
 {% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
-<header class="panel page-head">
+<header class="page-head">
   <div>
     <h1>Knowledge</h1>
     <p class="muted">What the agent knows: definitions, rules and examples from Zentek staff that it consults while reading an Inbound Mail. Knowledge Proposals wait here for a person's approval.</p>
@@ -77,7 +77,8 @@
 {% endif %}
 
 {% else %}
-{% call panel("Open Knowledge Proposals", id="open-proposals") %}
+{% set proposals_hint %}<p class="muted panel__hint">A proposal changes nothing until a person approves it.</p>{% endset %}
+{% call panel("Open Knowledge Proposals", actions=proposals_hint, id="open-proposals") %}
 {% if open %}
 <ul class="stack stack--cards">
   {% for v in open %}
@@ -92,7 +93,7 @@
       <p class="proposal__label">Rationale</p>
       <p class="proposal__text">{{ p.rationale }}</p>
     </div>
-    <div class="diff" role="table" aria-label="Current and proposed text">
+    <div class="diff diff--sides" role="table" aria-label="Current and proposed text">
       <div class="diff__row diff__row--head" role="row">
         <span role="columnheader" class="diff__label"></span>
         <span role="columnheader">Current{% if v.entry %} (version {{ v.entry.version }}){% endif %}</span>
@@ -101,8 +102,8 @@
       {% for r in v.rows %}
       <div class="diff__row{% if not r.changed %} diff__row--same{% endif %}" role="row">
         <span role="rowheader" class="diff__label">{{ r.label }}</span>
-        <span role="cell" class="diff__cell">{{ diff_side(r.current, "New entry — nothing yet") }}</span>
-        <span role="cell" class="diff__cell">{{ diff_side(r.proposed) }}</span>
+        <span role="cell" class="diff__cell" data-label="{{ r.label }}">{{ diff_side(r.current, "No entry yet") if not (r.current is none and not loop.first) else "" }}</span>
+        <span role="cell" class="diff__cell" data-label="{{ r.label }}">{{ diff_side(r.proposed) }}</span>
       </div>
       {% endfor %}
     </div>
@@ -112,7 +113,7 @@
            "Approve and apply", "primary", id="approve-" ~ p.id) }}
       {% call confirm_dialog("Reject…", "/knowledge/proposals/" ~ p.id ~ "/reject", csrf_token,
            "This rejects the proposal. Nothing changes in the Knowledge Entries; the proposal stays in the history below.",
-           "Reject proposal", "secondary", id="reject-" ~ p.id) %}
+           "Reject proposal", "secondary", id="reject-" ~ p.id, trigger_kind="quiet") %}
         {{ textarea_field("Reason (optional)", "reason", rows=2, maxlength=reason_max, hint="Shown in the history, for whoever proposes the next change.") }}
       {% endcall %}
     </div>

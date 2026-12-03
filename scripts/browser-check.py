@@ -48,6 +48,7 @@ START = (
     "/architecture/scaling",
     "/dev/scene",
     "/inbound-mail/00000000-0000-0000-0000-000000000000",
+    "/no-such-page",
 )
 # One page per kind is followed from the pages above (each Draft State for Conversations).
 FOLLOW = (
@@ -59,7 +60,18 @@ FOLLOW = (
     ("feedback-case", r'href="(/feedback/cases/[0-9a-f-]{36})"', 2),
     ("feedback-form", r'href="(/conversations/[0-9a-f-]{36}/feedback)"', 1),
 )
-EXPECTED_STATUS = {"/inbound-mail/00000000-0000-0000-0000-000000000000": 404, "/dev/scene": None}
+EXPECTED_STATUS = {
+    "/inbound-mail/00000000-0000-0000-0000-000000000000": 404,
+    "/no-such-page": 404,
+    "/dev/scene": None,
+}
+# A page with a live refresh must hand its data to the running scene within this time.
+LIVE_WAIT_MS = 12_000
+LIVE_ARRIVED = """(wait) => new Promise(done => {
+  const timer = setTimeout(() => done(false), wait);
+  const arrived = () => { clearTimeout(timer); done(true); };
+  document.addEventListener('alc:scene-update', arrived, { once: true });
+})"""
 
 
 def slug(url: str) -> str:
@@ -115,6 +127,17 @@ def visit(browser, args, width: int, reduced: bool, found: list[str]) -> int:
         html = page.content()
         stepper = page.locator('[data-role="next"]').count() > 0
         name = slug(url)
+        live = page.locator('[data-role="live"][hx-get]').count() > 0
+        if live and page.locator(".stage.is-ready").count() and not reduced:
+            if not page.evaluate(LIVE_ARRIVED, LIVE_WAIT_MS):
+                note(url, "the live refresh did not reach the scene (no alc:scene-update)")
+        enlarge = page.locator('[data-role="enlarge"]')
+        if enlarge.count() and enlarge.is_visible():
+            shot(f"{name}-compact")
+            enlarge.click()
+            page.wait_for_timeout(300)
+            if page.locator(".stage.is-enlarged").count() != 1:
+                note(url, "Enlarge did not enlarge the live scene")
         if stepper:
             steps = page.locator('[data-role="rail"] li').count()
             page.wait_for_timeout(0 if reduced else 2600)

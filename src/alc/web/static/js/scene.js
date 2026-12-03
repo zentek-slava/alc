@@ -326,12 +326,14 @@
     // room taken by what lies over the stage (metric tiles above, legend below)
     var stage = this.svg.closest ? this.svg.closest('.stage') : null;
     var bar = stage && stage.querySelector('.stage__bar'), legend = stage && stage.querySelector('.stage__legend');
+    // on a phone a live scene has them above and below the picture, not over it
+    function over(node) { return !!node && (!window.getComputedStyle || window.getComputedStyle(node).position === 'absolute'); }
     var near = state.focus.concat(state.near);
     var fit = C.fitView({
       bbox: this._bbox(state), near: near.length ? this._bbox(state, near) : null,
       focus: state.focus.length ? this._bbox(state, state.focus) : null,
       width: this.svg.clientWidth || 800, height: this.svg.clientHeight || 500,
-      top: bar ? bar.offsetHeight + 6 : this.inset.top, bottom: legend ? legend.offsetHeight + 4 : this.inset.bottom,
+      top: over(bar) ? bar.offsetHeight + 6 : (bar ? 8 : this.inset.top), bottom: over(legend) ? legend.offsetHeight + 4 : (legend ? 8 : this.inset.bottom),
       pad: this.pad, maxZoom: this.maxZoom, minScale: this.minScale, followBelow: this.followBelow, followMode: this.followMode
     });
     var was = this.following;

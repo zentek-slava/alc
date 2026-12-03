@@ -517,6 +517,8 @@ def test_feedback_page_case_view_dismiss_and_benchmark_queue(web):
     _login(client)
     page = client.get("/feedback").text
     assert str(case_id)[:8] in page and "Run Benchmark" in page and "Not run yet" in page
+    # the Benchmark stands first, the cases with their filters in one panel under it
+    assert page.index('id="benchmark"') < page.index('id="cases"') < page.index('class="filters"')
     assert client.get("/feedback?status=dismissed").text.count(str(case_id)[:8]) == 0
     view = client.get(f"/feedback/cases/{case_id}").text
     assert "What the agent did" in view and "What would have been right" in view

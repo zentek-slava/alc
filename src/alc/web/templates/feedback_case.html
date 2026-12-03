@@ -20,7 +20,7 @@
   "load_test": "The mail was burst mail from the load test.",
   "too_long": "The mail was too long to be checked completely for names.",
 } %}
-<header class="panel page-head">
+<header class="page-head">
   <div>
     <h1>Feedback Case <span class="tabular">{{ case.short_id }}</span></h1>
     <p class="muted"><span class="chips">{{ chip(status_names[case.status], status_tones[case.status]) }} {{ chip(stage_names[case.stage], "blue") }}</span> · {{ what_names[case.what_wrong] }} · reported <span class="tabular">{{ case.created_at|local_time }}</span></p>

@@ -17,9 +17,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from alc import auth
@@ -371,6 +373,28 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             status_code=403,
             title="Form expired",
             message="This form has expired. Reload the page and try again.",
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        """An address that leads nowhere is a page for a signed-in person, not raw JSON.
+        The API, htmx requests and visitors who are not signed in keep the plain answer."""
+        page = (
+            exc.status_code == 404
+            and request.method == "GET"
+            and not request.url.path.startswith(("/api/", "/static/"))
+            and not request.headers.get("HX-Request")
+            and "session" in request.scope
+            and current_user(request)
+        )
+        if not page:
+            return await http_exception_handler(request, exc)
+        return render(
+            request,
+            "error.html",
+            status_code=404,
+            title="Page not found",
+            message="Nothing is at this address. It may have been mistyped, or the page was moved.",
         )
 
     # --- health (unauthenticated, no data) -----------------------------------

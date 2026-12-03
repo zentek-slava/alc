@@ -7,7 +7,7 @@
 {% block title %}Mark as incorrect{% endblock %}
 {% block content %}
 {% set back = "/conversations/" ~ view.conversation.id if view else "/inbound-mail/" ~ mail.id %}
-<header class="panel page-head">
+<header class="page-head">
   <div>
     <h1>Mark as incorrect</h1>
     <p class="muted">Say what the agent got wrong and what would have been right. This becomes a Feedback Case: names, addresses and numbers are replaced before anyone works on it, and the Benchmark replays it after every improvement.</p>

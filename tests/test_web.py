@@ -2,6 +2,7 @@ import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from html import unescape
 
 import pytest
 from fastapi.testclient import TestClient
@@ -447,7 +448,12 @@ def scene_of(html: str) -> dict:
 
 def scene_update(html: str) -> dict:
     """The data a live refresh carries for the page's scene."""
-    return json.loads(re.search(r"data-scene-update>(.*?)</script>", html, re.S)[1])
+    # htmx removes every <script> from a swapped response (allowScriptTags is off), so the
+    # data travels as the text of a hidden element and the response holds no script at all
+    assert "<script" not in html
+    return json.loads(
+        unescape(re.search(r"<div data-scene-update hidden>(.*?)</div>", html, re.S)[1])
+    )
 
 
 def test_architecture_fragment_is_partial(client):
@@ -492,6 +498,8 @@ def test_architecture_scene_is_one_image_with_its_content_beside_it(client, env)
     assert re.search(r'<svg class="scene" data-role="scene" role="img" aria-label="ALC as', html)
     # no steps: no Replay and no Zoom, but Pause; the list beside it carries the content
     assert 'data-role="pause"' in html and 'data-role="replay"' not in html
+    # on a phone the map is shown whole and small; this button enlarges it
+    assert 'data-role="enlarge" aria-pressed="false"' in html and "stage__compact" in html
     assert '<aside class="content__aside" aria-label="Components">' in html
     assert html.count('<details class="disclosure">') >= 10  # keyboard-reachable shapes
     for href in ("/architecture/walkthrough", "/architecture/scaling"):

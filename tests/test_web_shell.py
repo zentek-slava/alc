@@ -320,3 +320,16 @@ def test_the_scene_demo_is_a_developer_page(env):
         # without JavaScript the steps are still readable in the panel
         assert "A mail arrives" in html and "A person looks" in html
         assert "Step 7 / 7" in html
+
+
+def test_an_unknown_address_is_a_page_for_a_signed_in_person_only(client):
+    # not signed in: nothing of the shell is shown
+    anonymous = client.get("/no-such-page")
+    assert anonymous.status_code == 404 and "<nav" not in anonymous.text
+    login(client)
+    r = client.get("/no-such-page")
+    assert r.status_code == 404 and "Page not found" in r.text and 'aria-label="Main"' in r.text
+    assert r.headers["content-security-policy"] == CSP
+    # the API and htmx requests keep the plain answer
+    assert client.get("/api/no-such-thing").json() == {"detail": "Not Found"}
+    assert "<nav" not in client.get("/no-such-page", headers={"HX-Request": "true"}).text

@@ -9,14 +9,14 @@
 {% from "components/icon.html" import icon %}
 {% block title %}Outbox{% endblock %}
 {% block content %}
-<header class="panel page-head">
+<header class="page-head">
   <div>
     <h1>Outbox</h1>
     <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent. A Salesforce Case for a Stalled Order Draft is Real only while its switch is on.</p>
   </div>
 </header>
-{% call panel("Outbound Requests", id="outbound") %}
-{{ filter_row(targets, target, "/outbox", "target", "Filter Outbound Requests by target") }}
+{% set filters %}{{ filter_row(targets, target, "/outbox", "target", "Filter Outbound Requests by target") }}{% endset %}
+{% call panel("Outbound Requests", actions=filters, id="outbound") %}
 {% if requests %}
 {% set stubbed = requests|selectattr("mode.value", "equalto", "stubbed")|list|length %}
 <p class="list-meta">
