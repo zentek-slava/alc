@@ -291,7 +291,6 @@ FREE_TEXT = (
     "site_name",
     "container",
     "waste_type",
-    "notes",
     "action",
     "requested_date",
     "quantity",
