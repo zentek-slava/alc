@@ -1,0 +1,26 @@
+{# outbound_card(o, open=False) — one Outbound Request (Outbox and Conversation page):
+   target, Stubbed or Real, for a Real Salesforce Case its state (Sending, Sent with the
+   Case id, Retrying, Failed, Unconfirmed) in one plain sentence, the time, and the
+   payload behind a disclosure. `conversation=True` links the Conversation (Outbox).
+   A Case someone must check by hand gets the card's amber or red rim. #}
+{% from "components/chip.html" import chip %}
+{% from "components/icon.html" import icon %}
+{% from "components/payload.html" import payload %}
+{% macro outbound_card(o, open=False, conversation=False) -%}
+{%- set label, tone, note = outbound_status(o) %}
+<li class="stack__item card{% if o.needs_a_person %} card--{{ tone }}{% endif %}">
+  <div class="card__head">
+    <span class="card__title">{{ icon("outbox") }}{{ target_names.get(o.target.value, o.target.value) }}</span>
+    {{ chip("Stubbed" if o.mode.value == "stubbed" else "Real", "neutral" if o.mode.value == "stubbed" else "amber") }}
+    {%- if label %} {{ chip(label, tone) }}{% endif %}
+    <span class="muted card__meta">{{ note }} <time class="tabular" datetime="{{ o.created_at.isoformat() }}">{{ o.created_at|local_time }}</time></span>
+    {%- if conversation %}
+    <a class="button button--quiet card__action" href="/conversations/{{ o.conversation_id }}">{{ icon("conversation") }}Conversation {{ o.thread_token }}</a>
+    {%- endif %}
+  </div>
+  <details class="disclosure"{% if open %} open{% endif %}>
+    <summary class="disclosure__summary">Payload</summary>
+    {{ payload(o.payload|pretty_json) }}
+  </details>
+</li>
+{%- endmacro %}

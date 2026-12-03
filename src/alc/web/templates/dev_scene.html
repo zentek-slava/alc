@@ -1,0 +1,27 @@
+{# Developer page (DEV_TOOLS_ENABLED): the scene kit drawing a synthetic scene inside the
+   app shell, under the real Content-Security-Policy. Every figure is invented. #}
+{% extends "base.html" %}
+{% from "components/stage.html" import scene_data, stage_scripts, stage, step_rail, step_panel %}
+{% from "components/chip.html" import chip %}
+{% block title %}Scene kit demo{% endblock %}
+{% block scripts %}{{ stage_scripts() }}{% endblock %}
+{% block content_class %} content--steps has-stepper{% endblock %}
+{% block content %}
+<section class="panel lesson" aria-labelledby="page-title">
+  <header class="lesson__head">
+    <div class="lesson__top">
+      <p class="crumbs"><a href="/architecture">Architecture</a><span aria-hidden="true">/</span><span>Scene kit demo</span></p>
+      {{ chip("Developer tool", "amber") }}
+    </div>
+    <h1 id="page-title">Scene kit demo</h1>
+    <p class="lesson__meta"><span class="muted">A synthetic scene drawn by the scene kit: invented figures, no mail, nothing from the database.</span></p>
+  </header>
+  {{ stage(scene.description, scene.legend) }}
+  {{ step_rail("In this demo") }}
+</section>
+{{ scene_data(scene) }}
+{% endblock %}
+{% block aside_label %}Current step{% endblock %}
+{% block aside %}
+{{ step_panel(scene.steps) }}
+{% endblock %}

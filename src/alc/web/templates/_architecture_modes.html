@@ -1,0 +1,6 @@
+{# The switch between the three Architecture pages. `mode`: live | walkthrough | scaling. #}
+<nav class="segmented" aria-label="Architecture views">
+  <a class="segmented__option" href="/architecture/walkthrough"{% if mode == "walkthrough" %} aria-current="true"{% endif %}>Walkthrough</a>
+  <a class="segmented__option" href="/architecture"{% if mode == "live" %} aria-current="true"{% endif %}>Live</a>
+  <a class="segmented__option" href="/architecture/scaling"{% if mode == "scaling" %} aria-current="true"{% endif %}>Scaling demo</a>
+</nav>

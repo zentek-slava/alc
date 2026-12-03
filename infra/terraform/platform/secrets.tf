@@ -19,6 +19,14 @@ locals {
     "OPENAI_PROJECT",
     "OPENAI_MODEL",
     "SALESFORCE_CASE_ENABLED",
+    "SALESFORCE_URL",
+    "SALESFORCE_CLIENT_ID",
+    "SALESFORCE_CLIENT_SECRET",
+    "SNOWFLAKE_API_URL",
+    "SNOWFLAKE_API_KEY",
+    "ZENTEK_CONNECT_API_URL",
+    "ZENTEK_CONNECT_API_USERNAME",
+    "ZENTEK_CONNECT_API_PASSWORD",
   ]
 
   secrets_file = abspath("${path.module}/${var.secrets_file}")

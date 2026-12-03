@@ -1,5 +1,11 @@
-{# chip(label, tone="neutral") — Category and Draft State. tone: green | blue | amber | red | neutral #}
-{% macro chip(label, tone="neutral") -%}
-{%- set tone = tone if tone in ("green", "blue", "amber", "red", "neutral") else "neutral" -%}
-<span class="chip chip--{{ tone }}">{{ label }}</span>
+{# chip(label, tone="neutral", outline=False, tag=False) — a state or a Category.
+   A state (Draft State, delivery state, Stubbed/Real) is a pill with a dot and the words.
+   tag=True is a square tag without a dot, for a Category, so a Category is never mistaken
+   for a Draft State of the same colour.
+   tone: green | blue | amber | peach | lilac | red | sand ("neutral" is sand).
+   outline=True for "nothing decided yet" (an Inbound Mail that has no Category): dashed
+   rim, no fill. #}
+{% macro chip(label, tone="neutral", outline=False, tag=False) -%}
+{%- set tone = tone if tone in ("green", "blue", "amber", "peach", "lilac", "red", "sand", "neutral") else "neutral" -%}
+<span class="chip chip--{{ tone }}{% if tag %} chip--tag{% endif %}{% if outline %} chip--outline{% endif %}">{{ label }}</span>
 {%- endmacro %}

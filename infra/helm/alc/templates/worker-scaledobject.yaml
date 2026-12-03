@@ -1,7 +1,9 @@
 {{- if .Values.components.app }}
 {{- $s := .Values.worker.scaling }}
-# Scales alc-worker on the pending messages of JetStream consumer
-# "worker" on stream "ALC", read from the NATS monitoring endpoint (/jsz).
+# Scales alc-worker on the lag (waiting plus unacked messages) of two JetStream
+# consumers on stream "ALC", read from the NATS monitoring endpoint (/jsz): "worker"
+# (Inbound Mail) and "jobs" (Feedback Case pseudonymisation and Benchmark runs, which
+# stay unacked while they run, so a running job keeps a worker at a floor of 0).
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -14,8 +16,13 @@ spec:
     name: alc-worker
   pollingInterval: {{ $s.pollingInterval }}
   cooldownPeriod: {{ $s.cooldownPeriod }}
-  minReplicaCount: {{ $s.minReplicaCount }}
-  maxReplicaCount: {{ $s.maxReplicaCount }}
+  minReplicaCount: {{ .Values.worker.minReplicas }}
+  maxReplicaCount: {{ .Values.worker.maxReplicas }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ $s.scaleDownStabilizationSeconds }}
   triggers:
     - type: nats-jetstream
       metadata:
@@ -25,5 +32,15 @@ spec:
         consumer: {{ $s.consumer | quote }}
         lagThreshold: {{ $s.lagThreshold | quote }}
         activationLagThreshold: {{ $s.activationLagThreshold | quote }}
+        useHttps: "false"
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: "{{ include "alc.natsHost" . }}:{{ .Values.nats.monitorPort }}"
+        account: {{ $s.account | quote }}
+        stream: {{ $s.stream | quote }}
+        consumer: {{ $s.jobsConsumer | quote }}
+        lagThreshold: {{ $s.jobsLagThreshold | quote }}
+        activationLagThreshold: "0"
+        lagStrategy: "all"
         useHttps: "false"
 {{- end }}

@@ -1,0 +1,67 @@
+{# timeline(items) — a Conversation's mails in time order (docs/ui-guidelines.md "Timeline").
+   One column with a marker per entry: Inbound Mail amber, Agent Reply green, events
+   (Stalled, time skipped) as a dashed line of text. Each item is a TimelineItem (alc.web.app): side "in" with .mail, side "out"
+   with .reply, or side "event" with .event (an icon, a chip and one sentence). A
+   reminder carries a "Reminder" chip, the summary sent again by the timer pass a
+   "Summary sent again" chip. An Agent Reply shows its
+   intended and actual recipient and its delivery state; the redirect banner is part of
+   the stored body. Mail text is untrusted and always rendered escaped. #}
+{% from "components/chip.html" import chip %}
+{% from "components/icon.html" import icon %}
+{% macro timeline(items) -%}
+<ol class="timeline">
+  {%- for item in items %}
+  {%- if item.side == "in" %}
+  {%- set m = item.mail %}
+  <li class="timeline__item timeline__item--in">
+    <span class="timeline__marker" aria-hidden="true">{{ icon("mail") }}</span>
+    <article class="timeline__card" aria-label="Inbound Mail, {{ m.received_at|local_time }}">
+      <header class="timeline__head">
+        <span class="timeline__kind">Inbound Mail</span>
+        {%- if m.simulated %} {{ chip("Simulated", "amber") }}{% endif %}
+        <time class="timeline__time tabular">{{ m.received_at|local_time }}</time>
+      </header>
+      <p class="timeline__meta">From {{ m.sender_address or "unknown Sender" }}</p>
+      <p class="timeline__subject">{{ m.subject or "(no subject)" }}</p>
+      <pre class="timeline__body" lang="de">{{ m.body_text }}</pre>
+    </article>
+  </li>
+  {%- elif item.side == "event" %}
+  {%- set e = item.event %}
+  <li class="timeline__item timeline__item--event">
+    <span class="timeline__marker" aria-hidden="true">{{ icon("clock") }}</span>
+    <p class="timeline__event timeline__event--{{ 'red' if e.kind == 'stalled' else 'amber' }}">
+      {%- if e.kind == "stalled" %}
+      {{ icon("alert") }}{{ chip("Stalled", "red") }} <span>No answer from the Sender for too long: the Order Draft is Stalled{% if e.detail.get("from") %} (it waited in {{ e.detail["from"] }}){% endif %}. A person follows up.</span>
+      {%- elif e.kind == "time_skipped" %}
+      {{ icon("skip") }}{{ chip("Simulated", "amber") }} <span>Time skipped by {{ e.detail.get("days") }} day{% if e.detail.get("days") != 1 %}s{% endif %} (developer tool).</span>
+      {%- else %}
+      <span>{{ e.kind }}</span>
+      {%- endif %}
+      <time class="timeline__time tabular">{{ e.at|local_time }}</time>
+    </p>
+  </li>
+  {%- else %}
+  {%- set r = item.reply %}
+  <li class="timeline__item timeline__item--out">
+    <span class="timeline__marker" aria-hidden="true">{{ icon("outbox") }}</span>
+    <article class="timeline__card" aria-label="Agent Reply, {{ r.created_at|local_time }}">
+      <header class="timeline__head">
+        <span class="timeline__kind">Agent Reply</span>
+        {%- if r.kind.value == "reminder" %} {{ chip("Reminder", "blue") }}
+        {%- elif r.kind.value == "summary_resent" %} {{ chip("Summary sent again", "blue") }}{% endif %}
+        {{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}
+        <time class="timeline__time tabular">{{ r.created_at|local_time }}</time>
+      </header>
+      <dl class="timeline__recipients">
+        <dt>Intended recipient</dt><dd>{{ r.intended_recipient or "unknown" }}</dd>
+        <dt>Actual recipient</dt><dd>{{ r.actual_recipient or "none (not sent)" }}</dd>
+      </dl>
+      <p class="timeline__subject">{{ r.subject }}</p>
+      <pre class="timeline__body" lang="de">{{ r.body_text }}</pre>
+    </article>
+  </li>
+  {%- endif %}
+  {%- endfor %}
+</ol>
+{%- endmacro %}

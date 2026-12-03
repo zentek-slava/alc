@@ -1,0 +1,16 @@
+{# diff_side(side, empty_label="") — one side of a word diff (alc.domain.knowledge.word_diff).
+   Removed words are struck through on the current side, added words underlined on the
+   proposed side; both also carry a text marker for screen readers. Text is escaped. #}
+{% macro diff_side(side, empty_label="") -%}
+{%- if side is none -%}
+<span class="muted">{{ empty_label }}</span>
+{%- else -%}
+<span class="diff__text">
+  {%- for op, text in side.parts -%}
+  {%- if op == "del" -%}<del class="diff__del"><span class="visually-hidden">[removed: </span>{{ text }}<span class="visually-hidden">]</span></del>
+  {%- elif op == "ins" -%}<ins class="diff__ins"><span class="visually-hidden">[added: </span>{{ text }}<span class="visually-hidden">]</span></ins>
+  {%- else -%}{{ text }}{%- endif -%}
+  {%- endfor -%}
+</span>
+{%- endif -%}
+{%- endmacro %}

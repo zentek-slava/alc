@@ -1,0 +1,29 @@
+{# Live view: one row per component with its name, what it reports and its status (shape
+   and word); a service with replicas lists each one (Starting and Stopping included).
+   Refreshed out of band with the scene. #}
+{% from "components/status.html" import status %}
+{% from "components/empty.html" import empty %}
+<div id="component-list"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- if components %}
+  <ul class="complist">
+    {%- for c in components %}
+    <li>
+      <span class="complist__name">{{ c.name }}
+        {%- if c.label %}<small>{{ c.label }}</small>{% endif %}
+        {%- for note in c.notes %}<small>{{ note }}</small>{% endfor %}
+      </span>
+      {{ status("stubbed" if c.key in ("mynature", "zentek_connect") and c.state == "unknown" else c.state) }}
+      {%- if c.instances|length > 1 or (c.instances and c.key in ("worker", "web")) %}
+      <ul class="complist__replicas" aria-label="{{ c.name }} replicas">
+        {%- for i in c.instances %}
+        <li><span class="tabular">{{ c.name }} {{ loop.index }}{% if i.name %} <small>Pod {{ i.name.rsplit("-", 1)[-1] }}</small>{% endif %}</span><span class="complist__state">{{ i.label if i.label in ("Starting", "Stopping") else i.state|capitalize }}</span></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- else %}
+  {{ empty("Component status is not available", "The status of the components could not be loaded just now. This page retries every 5 seconds.") }}
+  {%- endif %}
+</div>

@@ -1,133 +1,165 @@
-/* Design tokens — the only place for raw colours, radii and shadows (docs/ui-guidelines.md). */
+/* Design tokens — the only place for raw colours, sizes, shadows and durations
+   (docs/ui-guidelines.md). Light theme only. components.css and the scripts read these;
+   nothing else writes a raw value. */
 
 @font-face {
-  font-family: "Montserrat";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("../fonts/montserrat-latin-600-normal.woff2") format("woff2");
+  font-family: "JetBrains Mono";
+  src: url("../fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400; font-style: normal; font-display: swap;
 }
 @font-face {
-  font-family: "Roboto";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("../fonts/roboto-latin-400-normal.woff2") format("woff2");
+  font-family: "JetBrains Mono";
+  src: url("../fonts/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500; font-style: normal; font-display: swap;
 }
 @font-face {
-  font-family: "Roboto";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("../fonts/roboto-latin-500-normal.woff2") format("woff2");
+  font-family: "JetBrains Mono";
+  src: url("../fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
+  font-weight: 600; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../fonts/JetBrainsMono-Bold.woff2") format("woff2");
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../fonts/JetBrainsMono-ExtraBold.woff2") format("woff2");
+  font-weight: 800; font-style: normal; font-display: swap;
 }
 
 :root {
-  /* Colour (Zentek brand) */
-  --zt-green-700: #008239;
-  --zt-green-500: #3da434;
-  --zt-green-400: #53ab7a;
-  --zt-green-300: #78bf76;
-  --zt-blue-700: #004e91;
-  --zt-blue-400: #3d8fd1;
+  color-scheme: light;
+
+  /* Zentek brand sources (sources for the families below, never large fills) */
+  --zt-green-800: #008239;
+  --zt-green-600: #3da434;
+  --zt-green-500: #53ab7a;
+  --zt-green-400: #78bf76;
+  --zt-blue-800: #004e91;
   --zt-amber-500: #eea85c;
-  --zt-red-500: #d64545;
-  --zt-ink-900: #272626;
-  --zt-ink-600: #5b6470;
-  --zt-white: #ffffff;
-  --zt-mist: #fafafa;
+  --zt-ink: #272626;
 
-  /* Derived colours (tints and shades of the brand colours) */
-  --zt-blue-50: #e8f1fa;
-  --zt-green-800: #006a2f;
-  --zt-red-700: #a83232;
-  --tint-green: rgba(61, 164, 52, 0.16);
-  --tint-blue: rgba(0, 78, 145, 0.12);
-  --tint-amber: rgba(238, 168, 92, 0.26);
-  --tint-red: rgba(214, 69, 69, 0.16);
-  --tint-neutral: rgba(91, 100, 112, 0.12);
-  --tint-hover: rgba(83, 171, 122, 0.12);
-  --line-soft: rgba(0, 78, 145, 0.12);
-  --line-arrow: rgba(0, 78, 145, 0.45);
-  --overlay-toast: rgba(255, 255, 255, 0.92);
+  /* Paper and ink */
+  --paper: #f5eee2;
+  --paper-raised: #fbf7ee;
+  --paper-sunk: #ede4d3;
+  --paper-stage: #f8f2e7;
+  --ink: #272626;
+  --ink-2: #4c4843;
+  --ink-3: #6b655c;
+  --line: #cdc2ae;
+  --line-soft: #e1d8c7;
+  --white: #fffdf8;
+  --scrim: rgba(39, 38, 38, 0.32);
 
-  /* Glass */
-  --glass-bg: rgba(255, 255, 255, 0.58);
-  --glass-bg-strong: rgba(255, 255, 255, 0.78);
-  /* On the calm backdrop a white rim alone disappears; a faint blue hairline and a
-     short contact shadow keep panels reading as glass rather than as a white sheet. */
-  --glass-border: 1px solid rgba(255, 255, 255, 0.85);
-  --glass-blur: blur(22px) saturate(160%);
-  --glass-shadow: 0 0 0 1px rgba(0, 78, 145, 0.07), 0 1px 3px rgba(0, 78, 145, 0.08),
-    0 12px 36px rgba(0, 78, 145, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 45%);
+  /* Pastel families: 100 wash, 200 fill, 300 strong fill, deep = text or mark on the wash */
+  --green-100: #e4f1dc;
+  --green-200: #cbe5c2;
+  --green-300: #add6a5;
+  --green-deep: #0a6630;
+  --blue-100: #e0ebf6;
+  --blue-200: #c5d9ee;
+  --blue-300: #a3c2e3;
+  --blue-deep: #004e91;
+  --amber-100: #fbeed8;
+  --amber-200: #f6ddb4;
+  --amber-300: #f0c98c;
+  --amber-deep: #7d4405;
+  --peach-100: #fbe5d8;
+  --peach-200: #f5cdb6;
+  --peach-300: #edb292;
+  --peach-deep: #8a3c14;
+  --lilac-100: #ebe5f5;
+  --lilac-200: #d8ceee;
+  --lilac-300: #c1b2e3;
+  --lilac-deep: #4b3592;
+  --red-100: #f9e0db;
+  --red-200: #f2c5bd;
+  --red-300: #e7a398;
+  --red-deep: #96281d;
+  --sand-100: #efe7d7;
+  --sand-200: #e2d6bf;
+  --sand-300: #d0c0a1;
+  --sand-deep: #574c3a;
 
-  /* Buttons */
-  --button-primary-bg: linear-gradient(180deg, var(--zt-green-500) 0%, var(--zt-green-700) 100%);
-  --button-primary-shadow: 0 6px 18px rgba(0, 130, 57, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  --button-danger-bg: linear-gradient(180deg, var(--zt-red-500) 0%, var(--zt-red-700) 100%);
-
-  /* Backdrop — calm: a cool near-white base with two faint, still colour fields */
-  --backdrop-base-from: #f4f7f9;
-  --backdrop-base-to: #e8eef2;
-  --backdrop-base: linear-gradient(160deg, var(--backdrop-base-from) 0%, var(--backdrop-base-to) 100%);
-  --backdrop-field-blur: blur(120px);
-  --backdrop-field-a-opacity: 0.16; /* green-300, top left */
-  --backdrop-field-b-opacity: 0.12; /* blue-400, bottom right */
-
-  /* System graph */
-  --graph-edge: rgba(61, 143, 209, 0.35); /* blue-400 at 35 % */
-  --graph-edge-later: rgba(91, 100, 112, 0.35);
-  --graph-arrow: rgba(61, 143, 209, 0.6);
-  --graph-dot-mail: var(--zt-green-500);
-  --graph-dot-read: var(--zt-blue-400);
-  --graph-dot-r: 4px;
-  --graph-edge-width: 1.5px;
-  --graph-dash: 5 5;
-  --graph-node-shadow: 0 1px 2px rgba(0, 78, 145, 0.08), 0 4px 14px rgba(0, 78, 145, 0.1);
-  --graph-label-bg: rgba(255, 255, 255, 0.92);
-  --graph-pop-shadow: 0 12px 32px rgba(0, 78, 145, 0.2);
-  --graph-pop-width: 460px;
-  --graph-pop-bg: var(--zt-white);
-
-  /* Shape */
-  --radius-lg: 24px;
-  --radius-md: 14px;
-  --radius-pill: 999px;
-
-  /* Spacing */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 24px;
-  --space-6: 32px;
-  --space-7: 48px;
+  /* Roles */
+  --accent: var(--green-200);
+  --accent-strong: var(--green-300);
+  --focus: var(--zt-blue-800);
+  --status-online: #2f9a3f;
+  --status-degraded: #d98a1f;
+  --status-offline: #c8412f;
+  --status-unknown: #8b8478;
+  --status-stubbed: var(--sand-deep);
 
   /* Type */
-  --font-heading: "Montserrat", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --font-body: "Roboto", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  --text-xs: 13px;
-  --text-sm: 15px;
-  --text-md: 17px;
-  --text-lg: 22px;
-  --text-xl: 30px;
-  --line-height: 1.55;
+  --font: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --text-2xs: 0.625rem;
+  --text-xs: 0.6875rem;
+  --text-sm: 0.75rem;
+  --text-md: 0.8125rem;
+  --text-lg: 0.875rem;
+  --text-xl: 1rem;
+  --text-2xl: 1.25rem;
+  --text-3xl: 1.75rem;
+  --leading: 1.55;
+  --leading-tight: 1.2;
+  --tracking-caps: 0.08em;
+  --measure: 78ch;
+
+  /* Space (4px base) */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.25rem;
+  --s-6: 1.5rem;
+  --s-8: 2rem;
+  --s-10: 2.5rem;
+  --s-12: 3rem;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius: 9px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --border: 1.5px;
+  --border-quiet: var(--border) solid var(--line);
+  --border-ink: var(--border) solid var(--ink);
+
+  /* The offset shadow system: a hard, unblurred copy of the shape, down-right */
+  --shadow-1: 1.5px 2px 0 0 var(--ink);
+  --shadow-2: 2px 3px 0 0 var(--ink);
+  --shadow-3: 4px 5px 0 0 var(--ink);
+  --shadow-quiet: 2px 3px 0 0 rgba(39, 38, 38, 0.1);
+  --shadow-pressed: 0.5px 1px 0 0 var(--ink);
+  --shadow-inset: inset 1.5px 2px 0 0 rgba(39, 38, 38, 0.08);
+  --press-shift: 1.5px 2px;
 
   /* Layout */
-  --rail-width: 232px;
-  --content-max: none;
-  --target-min: 40px;
-  --row-height: 52px;
-  --dot-size: 10px;
-  --focus-ring: 2px solid var(--zt-blue-400);
+  --topbar-h: 3.5rem;
+  --nav-w: 16.25rem;
+  --aside-w: 20rem;
+  --gutter: var(--s-4);
+  --target-min: 2rem;
+  --target-primary: 2.375rem;
+  --icon-size: 1.125rem;
+  --dot-size: 0.5rem;
+  --focus-ring: 2.5px solid var(--focus);
   --focus-offset: 2px;
 
   /* Motion */
-  --pulse-rest: 0 0 0 0 var(--tint-green);
-  --pulse-peak: 0 0 0 6px var(--tint-green);
-  --ease: cubic-bezier(.2, .8, .2, 1);
-  --duration: 200ms;
+  --ease-out: cubic-bezier(0.22, 0.9, 0.3, 1);
+  --ease-pop: cubic-bezier(0.3, 1.45, 0.5, 1);
+  --ease-inout: cubic-bezier(0.6, 0, 0.3, 1);
+  --dur-fast: 150ms;
+  --dur: 240ms;
+  --dur-enter: 360ms;
+  --dur-pop: 450ms;
+  --dur-draw: 520ms;
+  --dur-camera: 620ms;
+  --dur-travel: 1100ms;
+  --stagger: 40ms;
   --toast-life: 4s;
 }

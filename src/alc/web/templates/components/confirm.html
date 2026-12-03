@@ -1,0 +1,31 @@
+{# confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None,
+                  open=False, fields={}, trigger_kind=None, icon_name=None)
+   The one confirmation dialog (docs/ui-guidelines.md "Confirmation dialog") for
+   destructive or outward actions, settings that change how the system behaves, and
+   developer tools. A <details> element: the summary is the trigger button; the open
+   dialog states exactly what will happen (`message`) and holds the form that does
+   it: the CSRF token, hidden `fields`, extra visible fields from the caller
+   ({% call %}), the confirming button and Cancel. Works without JavaScript; Escape and
+   "Cancel" close it (static/js/app.js). `kind` styles the confirming button,
+   `trigger_kind` the trigger (default: the same); `icon_name` puts an icon on the
+   trigger. `open=True` shows it open (a rejected input). #}
+{% from "components/icon.html" import icon %}
+{% macro confirm_dialog(label, action, csrf_token, message, confirm_label, kind="primary", id=None, open=False, fields={}, trigger_kind=None, icon_name=None) -%}
+<details class="confirm"{% if id %} id="{{ id }}"{% endif %}{% if open %} open{% endif %}>
+  <summary class="button button--{{ trigger_kind or kind }}">{% if icon_name %}{{ icon(icon_name) }}{% endif %}{{ label }}</summary>
+  <div class="confirm__dialog" role="group" aria-label="{{ label }}">
+    <p class="confirm__message">{{ message }}</p>
+    <form class="form" method="post" action="{{ action }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {%- for name, value in fields.items() %}
+      <input type="hidden" name="{{ name }}" value="{{ value }}">
+      {%- endfor %}
+      {%- if caller %}{{ caller() }}{% endif %}
+      <div class="confirm__actions">
+        <button class="button button--{{ kind }}" type="submit">{{ confirm_label }}</button>
+        <button class="button button--quiet" type="button" data-confirm-cancel>Cancel</button>
+      </div>
+    </form>
+  </div>
+</details>
+{%- endmacro %}

@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/button.html" import button %}
+{% from "components/empty.html" import empty %}
+{% from "components/toast.html" import toast %}
+{% from "components/confirm.html" import confirm_dialog %}
+{% from "components/diff.html" import diff_side %}
+{% from "components/field.html" import select_field %}
+{% from "components/icon.html" import icon %}
+{% block title %}Feedback Case{% endblock %}
+{% block content %}
+{% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
+{% set blocked_reasons = {
+  "model_not_configured": "The language model is not configured, so the names in the mail could not be found reliably.",
+  "model_unavailable": "The language model was unavailable several times, so the names in the mail could not be found reliably.",
+  "source_purged": "The mail was deleted by the retention rules before the case could be prepared.",
+  "pending_too_long": "The case could not be prepared within a day.",
+  "failed": "Preparing the case failed several times.",
+  "load_test": "The mail was burst mail from the load test.",
+  "too_long": "The mail was too long to be checked completely for names.",
+} %}
+<header class="page-head">
+  <div>
+    <h1>Feedback Case <span class="tabular">{{ case.short_id }}</span></h1>
+    <p class="muted"><span class="chips">{{ chip(status_names[case.status], status_tones[case.status]) }} {{ chip(stage_names[case.stage], "blue") }}</span> · {{ what_names[case.what_wrong] }} · reported <span class="tabular">{{ case.created_at|local_time }}</span></p>
+  </div>
+  <div class="panel__actions">
+    {% if case.status.value == "open" %}
+    {% call confirm_dialog("Dismiss…", "/feedback/cases/" ~ case.id ~ "/dismiss", csrf_token,
+         "This dismisses the case: the Benchmark stops replaying it and the improvement skill no longer works on it. It stays listed under Dismissed.",
+         "Dismiss case", "danger", id="dismiss", trigger_kind="quiet", icon_name="archive") %}
+      {{ select_field("Reason", "reason", dismiss_reasons, hint="Only these reasons are kept: the case outlives the mail, so no free text is stored.") }}
+    {% endcall %}
+    {% if case.pseudonymisation.value == "done" %}
+    {{ confirm_dialog("Mark addressed…", "/feedback/cases/" ~ case.id ~ "/addressed", csrf_token,
+         "This marks the case addressed by hand. The Benchmark keeps replaying it, so a later regression shows up.",
+         "Mark addressed", "primary", id="addressed", trigger_kind="secondary", icon_name="check") }}
+    {% endif %}
+    {% else %}
+    {{ confirm_dialog("Reopen…", "/feedback/cases/" ~ case.id ~ "/reopen", csrf_token,
+         "This reopens the case, so the improvement skill works on it again.", "Reopen case", "primary", id="reopen", trigger_kind="secondary", icon_name="feedback") }}
+    {% endif %}
+    {{ button("Back to Feedback", "quiet", href="/feedback", icon_name="back") }}
+  </div>
+</header>
+
+{% if case.status_reason or (case.status.value != "open" and case.status_changed_by) %}
+<div class="panel callout{% if case.status.value == 'dismissed' %} callout--amber{% endif %}" role="status"><span class="callout__icon" aria-hidden="true">{{ icon("check" if case.status.value == "addressed" else "info") }}</span><p>{{ status_names[case.status] }} by {{ case.status_changed_by or "" }}{% if case.status_changed_at %} on <span class="tabular">{{ case.status_changed_at|local_time }}</span>{% endif %}{% if case.addressed_by_run %} with Benchmark run <span class="tabular">{{ (case.addressed_by_run|string)[:8] }}</span>{% endif %}{% if case.status_reason %}: {{ reason_names.get(case.status_reason, "") }}{% endif %}</p></div>
+{% endif %}
+
+<div id="case-body" class="feedback-case"{% if case.pseudonymisation.value == "pending" %} hx-get="/feedback/cases/{{ case.id }}" hx-trigger="every 3s" hx-select="#case-body" hx-swap="outerHTML"{% endif %}>
+{% if case.pseudonymisation.value == "pending" %}
+{% call panel("Being prepared", id="pending") %}
+{{ empty("Replacing names, addresses and numbers", "The worker is pseudonymising this case. It appears here in a few seconds; nothing of the original mail is shown before that. While today's language-model budget is used up, it waits until the budget allows it.", icon_name="clock") }}
+{% endcall %}
+{% elif case.pseudonymisation.value == "blocked" %}
+{% call panel("Not stored", id="blocked") %}
+<p class="feedback-blocked">This case could not be pseudonymised safely, so no text of the mail was stored. {% if case.blocked_reason and case.blocked_reason.startswith("verifier") %}A final check still found something that looked like a name, address or number.{% else %}{{ blocked_reasons.get(case.blocked_reason, "") }}{% endif %} What was reported (the stage and what was wrong) is kept; dismiss the case or report the mail again.</p>
+{% endcall %}
+{% else %}
+{% set inp = case.input or {} %}
+<div class="split">
+  {% call panel("What went in", id="input") %}
+  <div class="feedback-input">
+    <p class="muted">Pseudonymised: {{ case.replaced_count or 0 }} name{{ "" if case.replaced_count == 1 else "s" }}, address{{ "" if case.replaced_count == 1 else "es" }} or number{{ "" if case.replaced_count == 1 else "s" }} replaced by invented ones.</p>
+    <dl class="meta">
+      <dt>Subject</dt>
+      <dd>{{ inp.get("mail", {}).get("subject") or "(no subject)" }}</dd>
+    </dl>
+    <pre class="mail-body" lang="de" tabindex="0" aria-label="Pseudonymised mail text">{{ inp.get("mail", {}).get("body") or "" }}</pre>
+    {% if inp.get("candidates") %}
+    <p class="stack__title">Directory entries the agent could choose from</p>
+    <ul class="feedback-input__candidates">
+      {% for e in inp["candidates"] %}
+      <li>{{ e.get("customer_name") or "" }} · {{ e.get("location_name") or "" }}, {{ e.get("location_street") or "" }} {{ e.get("location_postcode") or "" }} {{ e.get("location_city") or "" }} <span class="muted tabular">({{ e.get("customer_number") }}/{{ e.get("location_id") }}{% if e.get("service_point") %}, service point {{ e.get("service_point") }}{% endif %}{% if e.get("container") %}, {{ e.get("container") }}{% endif %}{% if e.get("waste_type") %}, {{ e.get("waste_type") }}{% endif %})</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endcall %}
+
+  {% call panel("Knowledge and prompts", id="knowledge") %}
+  <dl class="meta">
+    <dt>Prompts then</dt>
+    <dd class="tabular">{{ case.prompt_version or "-" }}{% if case.prompt_version and case.prompt_version != current_prompts %} {{ chip("Changed since", "blue") }}{% endif %}</dd>
+    <dt>Prompts now</dt>
+    <dd class="tabular">{{ current_prompts }}</dd>
+    <dt>Knowledge used</dt>
+    <dd>{% if case.knowledge_used %}{% for u in case.knowledge_used %}<a href="/knowledge/entries/{{ u.entry_id }}" class="tabular">{{ u.entry_id[:8] }}</a> <span class="muted">version {{ u.version }}, {{ u.step }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}<span class="muted">None</span>{% endif %}</dd>
+  </dl>
+  {% endcall %}
+</div>
+
+{% call panel("What the agent did and what would have been right", id="compare") %}
+{% if rows %}
+<div class="diff diff--feedback" role="table" aria-label="What the agent did and what would have been right">
+  <div class="diff__row diff__row--head" role="row">
+    <span role="columnheader" class="diff__label"></span>
+    <span role="columnheader">What the agent did</span>
+    <span role="columnheader">What would have been right</span>
+  </div>
+  {% for r in rows %}
+  <div class="diff__row{% if not r.changed %} diff__row--same{% endif %}" role="row">
+    <span role="rowheader" class="diff__label">{{ r.label }}</span>
+    <span role="cell" class="diff__cell">{{ diff_side(r.actual) }}</span>
+    <span role="cell" class="diff__cell">{{ diff_side(r.expected) }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">This kind of case has no structured answer; see the note.</p>
+{% endif %}
+{% if case.note %}
+<div class="proposal__rationale">
+  <p class="proposal__label">Note from {{ case.created_by }}</p>
+  <p class="proposal__text">{{ case.note }}</p>
+</div>
+{% endif %}
+{% endcall %}
+
+{% call panel("Latest Benchmark result", id="latest") %}
+{% if case.stage.value == "other" %}
+<p class="muted">The Benchmark does not replay cases of this kind.</p>
+{% elif latest %}
+{% set detail = latest[2] if latest[2] is mapping else {} %}
+<p>{% if latest[1] is none %}{{ chip("Not scored", "neutral") }} The replay failed{% if detail.get("error") is string %} ({{ detail["error"] }}){% endif %}; the next run tries again.{% elif latest[1] %}{{ chip("Passes", "green") }}{% else %}{{ chip("Fails", "red") }}{% endif %}
+  <span class="muted">in the run of <span class="tabular">{{ latest_run.created_at|local_time if latest_run else "" }}</span>{% if latest_run and latest_run.what_if %} (what-if){% endif %}</span></p>
+{% set fields = detail.get("fields") if detail.get("fields") is mapping else {} %}
+{% if fields %}
+<dl class="meta">
+  {% for name, f in fields.items() if f is mapping %}
+  <dt>{{ detail_names.get(name, name) }}</dt>
+  <dd>{{ chip("Right" if f.ok else "Wrong", "green" if f.ok else "red") }} <span class="tabular">expected {{ f.expected if f.expected is not none else "nothing" }}, got {{ f.observed if f.observed is not none else "nothing" }}</span></dd>
+  {% endfor %}
+</dl>
+{% endif %}
+{% else %}
+{{ empty("Not replayed yet", "Run the Benchmark on the Feedback page to see whether the agent now handles this case correctly.", icon_name="skip", action_label="Go to the Benchmark", action_href="/feedback#benchmark") }}
+{% endif %}
+{% endcall %}
+{% endif %}
+</div>
+{% endblock %}

@@ -26,3 +26,30 @@ def test_engine_hides_sql_parameters_in_errors():
     """Checklist A7: a failing statement must not put mail content into an exception text."""
     engine = make_engine("postgresql+asyncpg://alc:alc@127.0.0.1:1/alc")
     assert engine.sync_engine.hide_parameters is True
+
+
+def test_directory_and_dev_tool_defaults(monkeypatch):
+    for key in ("DEV_TOOLS_ENABLED", "DIRECTORY_REFRESH_MAX_CALLS"):
+        monkeypatch.delenv(key, raising=False)
+    settings = Settings()
+    assert settings.directory_refresh_max_calls == 300
+    assert settings.directory_refresh_delay_seconds == 0.5
+    assert settings.directory_refresh_every_hours == 6.0
+    assert settings.dev_tools_enabled is False  # only the local Helm values switch it on
+
+
+def test_zentek_connect_lookups_wait_30_seconds_by_default():
+    assert Settings().zentek_connect_timeout_seconds == 30.0
+
+
+async def test_zentek_connect_reader_uses_the_configured_timeout():
+    from alc.adapters.zentek_connect import ZentekConnectReader
+
+    reader = ZentekConnectReader(base_url="https://x.example", username="u", password="p")
+    assert reader._http.timeout.read == 30.0
+    await reader.aclose()
+    reader = ZentekConnectReader(
+        base_url="https://x.example", username="u", password="p", timeout_seconds=12.5
+    )
+    assert reader._http.timeout.read == 12.5
+    await reader.aclose()

@@ -1,0 +1,14 @@
+<p id="agent-summary" class="summary" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- if available %}
+  {%- set counts = activity.counts %}
+  <span class="summary__lead"><strong class="tabular">{{ activity.active }}</strong> in progress:</span>
+  <span class="summary__stat status status--degraded{% if not activity.waiting %} summary__stat--zero{% endif %}"><span class="status__dot" aria-hidden="true"></span><strong class="tabular">{{ activity.waiting }}</strong> waiting for the Sender,</span>
+  <span class="summary__stat status status--unknown{% if not activity.active - activity.waiting %} summary__stat--zero{% endif %}"><span class="status__dot" aria-hidden="true"></span><strong class="tabular">{{ activity.active - activity.waiting }}</strong> at another step.</span>
+  <span class="summary__lead summary__lead--next">Ended:</span>
+  {%- for state, tone in (("Confirmed", "online"), ("Declined", "unknown"), ("Handed to Human", "offline"), ("Stalled", "offline")) %}
+  <span class="summary__stat status status--{{ tone }}{% if not counts.get(state) %} summary__stat--zero{% endif %}"><span class="status__dot" aria-hidden="true"></span><strong class="tabular">{{ counts.get(state, 0) }}</strong> {{ state }}{{ "," if not loop.last else "." }}</span>
+  {%- endfor %}
+  {%- else %}
+  The agent's live activity is not available right now. The picture still shows how the agent works.
+  {%- endif %}
+</p>

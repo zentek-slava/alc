@@ -87,7 +87,10 @@ resource "helm_release" "app" {
   wait      = true
   timeout   = 600
 
-  values = [yamlencode({
+  # values.local.yaml holds the local cluster's switches (dev tools on); the chart's
+  # own defaults keep them off. The demo overlay (scale-to-zero, quick scale-down) comes
+  # last so it wins; see `make demo-scaling` and infra/helm/alc/values.demo.yaml.
+  values = concat([file("${local.chart_dir}/values.local.yaml"), yamlencode({
     components = { postgres = false, app = true }
     image      = { id = var.image_id }
     nats = {
@@ -101,7 +104,7 @@ resource "helm_release" "app" {
     }
     chartChecksum   = local.chart_checksum
     secretsChecksum = local.secrets_checksum
-  })]
+  })], var.worker_demo_scaling ? [file("${local.chart_dir}/values.demo.yaml")] : [])
 
   depends_on = [
     kubernetes_secret_v1.alc,

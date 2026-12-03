@@ -61,6 +61,13 @@ async def sessions(migrated):
     yield maker
     async with engine.begin() as conn:
         await conn.execute(
-            text("TRUNCATE inbound_mail, audit_log, component_status, login_attempt")
+            text(
+                "TRUNCATE inbound_mail, audit_log, component_status, login_attempt, "
+                "directory_entry, directory_scan_state, conversation, order_draft, "
+                "agent_reply, outbound_request, checkpoints, checkpoint_blobs, "
+                "checkpoint_writes, knowledge_use, knowledge_entry_version, "
+                "knowledge_proposal, knowledge_entry, llm_usage, app_setting, scaling_sample, "
+                "benchmark_result, benchmark_run, feedback_case, conversation_candidate CASCADE"
+            )
         )
     await engine.dispose()

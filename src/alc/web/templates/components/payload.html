@@ -4,7 +4,7 @@
 {% from "components/chip.html" import chip %}
 {% macro payload(text, mode=None) -%}
 <div class="payload">
-  {%- if mode %}{{ chip(mode, "amber" if mode == "Real" else "neutral") }}{% endif %}
+  {%- if mode %}{{ chip(mode, "amber" if mode == "Real" else "sand") }}{% endif %}
   <pre class="payload__body">{{ text }}</pre>
 </div>
 {%- endmacro %}

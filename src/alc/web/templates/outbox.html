@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/empty.html" import empty %}
+{% from "components/payload.html" import payload %}
+{% from "components/outbound.html" import outbound_card %}
+{% from "components/table.html" import table %}
+{% from "components/filter_row.html" import filter_row %}
+{% from "components/icon.html" import icon %}
+{% block title %}Outbox{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Outbox</h1>
+    <p class="muted">What would have been sent: every Outbound Request, newest first. Order-creating requests are Stubbed — recorded here, never sent. A Salesforce Case for a Stalled Order Draft is Real only while its switch is on.</p>
+  </div>
+</header>
+{% set filters %}{{ filter_row(targets, target, "/outbox", "target", "Filter Outbound Requests by target") }}{% endset %}
+{% call panel("Outbound Requests", actions=filters, id="outbound") %}
+{% if requests %}
+{% set stubbed = requests|selectattr("mode.value", "equalto", "stubbed")|list|length %}
+<p class="list-meta">
+  <span><strong class="tabular">{{ requests|length }}</strong> Outbound {{ "Request" if requests|length == 1 else "Requests" }}</span>
+  {%- if stubbed %}<span><strong class="tabular">{{ stubbed }}</strong> Stubbed: would have been sent</span>{% endif %}
+  {%- set by_hand = requests|selectattr("needs_a_person")|list|length %}
+  {%- if by_hand %}<span class="list-meta__alert">{{ icon("alert") }}<strong class="tabular">{{ by_hand }}</strong> {{ "Case" if by_hand == 1 else "Cases" }} to check by hand</span>{% endif %}
+  <span class="list-meta__note">Newest first.</span>
+</p>
+<ul class="stack stack--cards">
+  {% for o in requests %}
+  {{ outbound_card(o, open=loop.first, conversation=True) }}
+  {% endfor %}
+</ul>
+{% else %}
+{{ empty("No Outbound Request yet", "When a Sender confirms an Order Draft, its order-creating requests are recorded here instead of being sent.", icon_name="outbox", action_label="See where Conversations are on the Agent page", action_href="/agent") }}
+{% endif %}
+{% endcall %}
+{% call panel("Agent Replies", id="agent-replies") %}
+{% if replies %}
+{% set attention = replies|selectattr("reply.state.value", "in", ["refused", "failed", "unconfirmed"])|list|length %}
+<p class="list-meta">
+  <span><strong class="tabular">{{ replies|length }}</strong> Agent {{ "Reply" if replies|length == 1 else "Replies" }}</span>
+  {%- if attention %}<span><strong class="tabular">{{ attention }}</strong> not confirmed as sent</span>{% endif %}
+  <span class="list-meta__note">Newest first. Every reply goes to the allowlisted test address.</span>
+</p>
+{% call table([("Created", "col-time nowrap"), ("Conversation", "col-token nowrap"), ("Subject", "col-subject"), ("Intended recipient", "col-recipient hide-narrow"), ("Actual recipient", "col-recipient hide-narrow"), ("State", "col-reply-state")], caption="Agent Replies", extra_class="table--fixed table--stack", sticky=True) %}
+  {% for row in replies %}
+  {% set r = row.reply %}
+  <tr>
+    <td class="nowrap cell-time"><time class="when" datetime="{{ r.created_at.isoformat() }}" title="{{ r.created_at|local_time }}"><span class="when__rel">{{ r.created_at|relative_time }}</span><span class="when__abs tabular">{{ r.created_at|local_time }}</span></time></td>
+    <td class="nowrap cell-category"><span class="tabular">{{ row.thread_token }}</span></td>
+    <td class="cell-subject"><a class="row-link table__ellipsis" href="/conversations/{{ r.conversation_id }}">{{ r.subject }}</a><span class="table__ellipsis cell-sub show-narrow">To {{ r.intended_recipient or "unknown" }}</span></td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ r.intended_recipient or "unknown" }}</span></td>
+    <td class="hide-narrow"><span class="table__ellipsis">{{ r.actual_recipient or "none (not sent)" }}</span></td>
+    <td class="cell-state">{{ chip(r.state.value|capitalize, reply_state_tone(r.state)) }}</td>
+  </tr>
+  {% endfor %}
+{% endcall %}
+{% else %}
+{{ empty("No Agent Reply yet", "Agent Replies appear here once the agent answers a Sender. Each one is redirected to the allowlisted test address.", icon_name="mail", action_label="Go to the Inbox", action_href="/inbox") }}
+{% endif %}
+{% endcall %}
+{% endblock %}

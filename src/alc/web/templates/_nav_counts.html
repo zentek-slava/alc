@@ -1,0 +1,8 @@
+{# Response of GET /nav/counts: the navigation tree's counts, one out-of-band span each.
+   Numbers only. The spans keep their ids and width, so nothing in the tree moves. #}
+{%- for g in nav.groups %}
+{%- if g.count_key %}<span class="tree__count" id="nc-g-{{ g.key }}" hx-swap-oob="true">{{ nav.counts.get(g.count_key) if nav.counts.get(g.count_key) is not none }}</span>{% endif %}
+{%- for item in g.items %}
+{%- if item.count_key %}<span class="tree__count" id="nc-{{ item.key }}" hx-swap-oob="true">{{ nav.counts.get(item.count_key) if nav.counts.get(item.count_key) is not none }}</span>{% endif %}
+{%- endfor %}
+{%- endfor %}

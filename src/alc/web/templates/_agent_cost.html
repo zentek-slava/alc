@@ -1,0 +1,83 @@
+{# The Agent page's "Language-model cost" panel (issue #12): today's spend against the
+   daily limit, 7 and 30 days, the total since recording began, the last 14 days, cost by
+   purpose, per Conversation, the price list, and the limit editor. Amounts and tokens
+   only: no prompt or answer text exists to show. #}
+{% from "components/cost.html" import budget_meter, bar_list, stat %}
+{% from "components/confirm.html" import confirm_dialog %}
+{% from "components/empty.html" import empty %}
+{% from "components/field.html" import field %}
+{% from "components/status.html" import status %}
+<section id="llm-cost" class="panel" aria-labelledby="llm-cost-title">
+  <div class="panel__head">
+    <h2 id="llm-cost-title">Language-model cost</h2>
+    <p class="muted panel__hint">Estimates from the token counts OpenAI reports and the price list below; the provider's invoice is authoritative.</p>
+  </div>
+  {% if costs is none %}
+  {{ empty("Cost is not available", "The cost record could not be read just now. The agent keeps working; reload the page to try again.", icon_name="alert") }}
+  {% else %}
+  {%- set s = costs.summary %}{% set st = costs.state %}{% set b = st.budget %}
+  <div class="costs">
+    <div class="costs__today">
+      <h3 class="costs__title">Today</h3>
+      {{ budget_meter(s.today.cost_usd, b.limit_usd, st.share, st.reached, st.warning) }}
+      <p class="costs__line tabular">{{ s.today.tokens|thousands }} tokens of {{ b.token_cap|thousands }} · {{ s.today.calls }} call{{ "" if s.today.calls == 1 else "s" }}{% if s.today.unpriced_calls %} · {{ s.today.unpriced_calls }} call{{ "" if s.today.unpriced_calls == 1 else "s" }} without a price{% endif %}</p>
+      {%- if st.reached %}
+      <p class="costs__state">{{ status("degraded", "Daily budget reached — paused. Waiting mail continues by itself within about 5 minutes after midnight (Europe/Berlin) or after the limit that was reached is raised. No mail is lost.") }}</p>
+      {%- elif st.warning %}
+      <p class="costs__state">{{ status("degraded", "More than 80 % of today's budget used.") }}</p>
+      {%- endif %}
+    </div>
+    <dl class="costs__stats">
+      {{ stat("Last 7 days", "≈ " ~ (s.last_7_days.cost_usd|usd), (s.last_7_days.tokens|thousands) ~ " tokens") }}
+      {{ stat("Last 30 days", "≈ " ~ (s.last_30_days.cost_usd|usd), (s.last_30_days.tokens|thousands) ~ " tokens") }}
+      {{ stat("Total", "≈ " ~ (s.total.cost_usd|usd), (("Since " ~ (s.since|local_time)[:10]) if s.since else "Nothing recorded yet") ~ " · " ~ (s.total.tokens|thousands) ~ " tokens") }}
+      {{ stat("Per Conversation", ("≈ " ~ (s.average_per_conversation|usd)) if s.average_per_conversation is not none else "–", ("Average of " ~ s.conversations ~ " Conversation" ~ ("" if s.conversations == 1 else "s")) if s.conversations else "No Conversation yet") }}
+    </dl>
+  </div>
+  {% if s.total.calls == 0 %}
+  {{ empty("No language-model calls recorded yet", "Every call to the language model is recorded here with its tokens and estimated cost, from the first mail the worker categorises.", icon_name="coins") }}
+  {% else %}
+  <div class="costs__detail">
+    <div>
+      <h3 class="costs__title">Last 14 days</h3>
+      {{ bar_list(s.days, "Estimated cost per day, last 14 days") }}
+    </div>
+    <div>
+      <h3 class="costs__title">By purpose, last 30 days</h3>
+      <table class="table table--compact">
+        <caption class="visually-hidden">Estimated cost by purpose, last 30 days</caption>
+        <thead><tr><th scope="col">Purpose</th><th scope="col" class="num">Calls</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th></tr></thead>
+        <tbody>
+          {%- for purpose, spend in s.by_purpose.items()|sort(attribute="1.cost_usd", reverse=True) %}
+          <tr><td>{{ purpose_names.get(purpose, purpose) }}</td><td class="num tabular">{{ spend.calls|thousands }}</td><td class="num tabular">{{ spend.tokens|thousands }}</td><td class="num tabular nowrap">≈ {{ spend.cost_usd|usd }}</td></tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+      {%- if s.most_expensive %}
+      <p class="costs__line">Most expensive Conversation: <a class="tabular" href="/agent?conversation={{ s.most_expensive.conversation_id }}">{{ s.most_expensive.thread_token or "deleted Conversation" }}</a>, ≈ {{ s.most_expensive.cost_usd|usd }} · {{ s.most_expensive.tokens|thousands }} tokens</p>
+      {%- endif %}
+    </div>
+  </div>
+  {% endif %}
+  <div class="costs__limit">
+    <div>
+      <h3 class="costs__title">Daily limit</h3>
+      <p class="costs__line tabular">{{ b.limit_usd|usd }} per day (Europe/Berlin) · at most {{ b.token_cap|thousands }} tokens. When either is reached, the agent pauses: waiting mail is picked up again within about 5 minutes after midnight (Europe/Berlin) or after the limit that was reached is raised. No mail is lost.</p>
+      {%- if costs.changes %}
+      <ul class="costs__changes">
+        {%- for c in costs.changes %}
+        <li class="tabular"><time datetime="{{ c.at.isoformat() }}">{{ c.at|local_time }}</time> · {{ c.actor }} changed the {{ "daily limit" if c.key == "llm_daily_budget_usd" else "token cap" }} from {% if c.key == "llm_daily_budget_usd" %}{{ c["from"]|usd }} to {{ c["to"]|usd }}{% else %}{{ c["from"]|thousands }} to {{ c["to"]|thousands }}{% endif %}</li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+    </div>
+    {% call confirm_dialog("Change daily limits", "/agent/budget", csrf_token, "The new limits apply to every worker within 10 seconds, and each change is recorded with your name. A lower limit pauses the agent as soon as today's spend or tokens reach it.", "Set limits", kind="secondary", id="budget-dialog", open=limit_error is not none or token_cap_error is not none) %}
+      {{ field("Daily limit in US dollars", "limit", value=limit_value or b.limit_usd, hint="At least $0.01 and at most $1,000, for example 5.00.", error=limit_error, required=True) }}
+      {{ field("Daily token cap", "token_cap", value=token_cap_value or b.token_cap, hint="A whole number from 1,000 to 100,000,000; it also bounds models without a price.", error=token_cap_error, required=True) }}
+    {% endcall %}
+  </div>
+  <p class="costs__prices muted">Prices (USD per 1M tokens):
+    {%- for model, p in costs.prices.items() %} {{ model }} {{ p.input }} input{% if p.cached_input is not none %}, {{ p.cached_input }} cached{% endif %}{% if p.output is not none %}, {{ p.output }} output{% endif %} (<a href="{{ p.source }}" rel="noopener noreferrer">{{ p.source.split("/")[2] if "//" in p.source else p.source }}</a>, as of {{ p.as_of }}){{ ";" if not loop.last else "." }}{% endfor %}
+  </p>
+  {% endif %}
+</section>

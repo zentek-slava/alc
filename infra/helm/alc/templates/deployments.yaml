@@ -20,13 +20,14 @@
   "recreate" true
   "resources" .Values.poller.resources) }}
 ---
-# No replicas field: KEDA owns the replica count
-# (worker.scaling.minReplicaCount..maxReplicaCount, 2..6 by default).
+# No replicas field: KEDA owns the replica count (worker.minReplicas..worker.maxReplicas,
+# 2..6 by default). No PodDisruptionBudget: nothing holds a worker back on scale-down.
 {{ include "alc.deployment" (dict
   "root" $
   "name" "worker"
   "command" (list "python" "-m" "alc.worker")
   "liveness" true
+  "terminationGracePeriodSeconds" .Values.worker.terminationGracePeriodSeconds
   "resources" .Values.worker.resources) }}
 ---
 {{ include "alc.deployment" (dict

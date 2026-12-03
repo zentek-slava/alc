@@ -1,0 +1,82 @@
+{# The Agent overview: the Order Draft loop as a live scene (how many Conversations are at
+   each step; a packet runs along a line when a Conversation takes it), the recent
+   Conversations, the language-model cost and what each step does. The scene is refreshed
+   through data every 5 seconds (GET /agent/live), never replaced. #}
+{% extends "base.html" %}
+{% from "components/status.html" import status %}
+{% from "components/empty.html" import empty %}
+{% from "components/chip.html" import chip %}
+{% from "components/icon.html" import icon %}
+{% from "components/toast.html" import toast %}
+{% from "components/stage.html" import scene_data, stage_scripts, stage, live_refresh %}
+{% block title %}Agent{% endblock %}
+{% block scripts %}{{ stage_scripts() }}{% endblock %}
+{% block content %}
+{% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
+{% if missing %}
+<div class="callout callout--amber" role="status">
+  <span class="callout__icon" aria-hidden="true">{{ icon("info") }}</span>
+  <p><strong>This Conversation is no longer available.</strong> It may have been deleted after the retention period, or the link is wrong. Pick one from Recent Conversations.</p>
+</div>
+{% endif %}
+<div class="live" id="agent-live"{% if available %} data-live{% endif %}>
+  <section class="panel lesson" aria-labelledby="page-title">
+    <header class="lesson__head">
+      <div class="lesson__top">
+        <p class="crumbs"><span>Agent</span><span aria-hidden="true">/</span><span>Order Draft loop</span></p>
+        <span class="stale-note">{{ status("unknown", "Could not refresh. Showing the last known state; it will retry automatically.") }}</span>
+      </div>
+      <h1 id="page-title">Agent</h1>
+      <p class="lesson__meta"><span class="muted">How the agent turns a New Order Request into a confirmed order, and where each Conversation is right now. A dot runs along a line when a Conversation takes it. Updates every 5 seconds.</span></p>
+      {% with oob = False %}{% include "_agent_summary.html" %}{% endwith %}
+    </header>
+    {{ stage(scene.description, scene.legend, steps=False) }}
+  </section>
+  {{ scene_data(scene) }}
+  {% if available %}
+  <input type="hidden" id="agent-since" name="since" value="{{ since }}">
+  {{ live_refresh("/agent/live", 5, "#agent-since") }}
+  {% endif %}
+</div>
+
+{% if cost_wired %}{% include "_agent_cost.html" %}{% endif %}
+
+<section class="panel" aria-labelledby="steps-title">
+  <div class="panel__head"><h2 id="steps-title">What each step does</h2></div>
+  <dl class="roles">
+    {%- for key, info in steps.items() %}
+    <div class="roles__item">
+      <dt>{{ info.label }}</dt>
+      <dd>{{ info.description }}</dd>
+      {%- if marks.get(key) %}
+      <dd class="roles__marks">{% for m in marks[key] %}<span class="mark"><span class="mark__dot mark-{{ m.kind }}" aria-hidden="true"></span>{{ m.title }}</span>{% endfor %}</dd>
+      {%- endif %}
+    </div>
+    {%- endfor %}
+  </dl>
+</section>
+{% endblock %}
+{% block aside_label %}Recent Conversations{% endblock %}
+{% block aside %}
+<section class="panel" aria-labelledby="recent-title">
+  <div class="panel__head">
+    <h2 id="recent-title">Recent Conversations</h2>
+  </div>
+  <p class="muted panel__hint">Pick one to step through how the agent handled it.</p>
+  {% if recent %}
+  <ul class="picklist">
+    {%- for c in recent %}
+    <li><a class="picklist__item" href="/agent?conversation={{ c.id }}">
+      <span class="picklist__name tabular">{{ c.thread_token }}</span>
+      {{ chip(c.state.value, draft_state_tone(c.state)) }}
+      <time class="picklist__meta muted" datetime="{{ c.last_activity_at.isoformat() }}" title="{{ c.last_activity_at|local_time }}">{{ c.last_activity_at|relative_time }}</time>
+    </a></li>
+    {%- endfor %}
+  </ul>
+  {% elif available %}
+  {{ empty("No Conversation yet", "A Conversation starts when an Inbound Mail is categorised as a New Order Request. It appears here as soon as the agent picks it up.", icon_name="conversation", action_label="Go to the Inbox", action_href="/inbox") }}
+  {% else %}
+  {{ empty("Conversations are not available", "The agent's activity could not be read just now. The picture still shows how the agent works.", icon_name="alert") }}
+  {% endif %}
+</section>
+{% endblock %}

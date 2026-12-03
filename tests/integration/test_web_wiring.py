@@ -23,7 +23,19 @@ async def test_readiness_and_components_with_real_services(migrated, nats_url, s
     assert views["nats"].queue_depth is not None
     assert views["web"].state == "online"  # the web heartbeat ran on start
     assert views["web"].replicas is None  # not in a cluster
-    assert views["openai"].notes == ()  # the unclassifiable count was read (zero)
+    # the unclassifiable count was read (zero) and the daily budget too (issue #12)
+    assert views["openai"].notes == ("Today ≈ $0.00 of $5.00",)
+
+
+async def test_the_agent_page_reads_the_step_log_and_checkpoints(migrated, nats_url, sessions):
+    import uuid
+
+    settings = migrated.model_copy(update={"nats_url": nats_url})
+    async with production_services(settings) as services:
+        activity = await services.agent.activity()
+        assert all(n >= 0 for n in activity.counts.values())
+        assert await services.agent.run(uuid.uuid4()) is None
+        assert isinstance(await services.agent.recent(), list)
 
 
 async def test_openai_shows_mails_that_could_not_be_categorised(migrated, nats_url, sessions):
@@ -61,7 +73,10 @@ async def _with_store(database_url, action):
         else:
             async with engine.begin() as conn:
                 await conn.execute(
-                    text("TRUNCATE inbound_mail, audit_log, component_status, login_attempt")
+                    text(
+                        "TRUNCATE inbound_mail, audit_log, component_status, login_attempt, "
+                        "conversation CASCADE"
+                    )
                 )
     finally:
         await engine.dispose()

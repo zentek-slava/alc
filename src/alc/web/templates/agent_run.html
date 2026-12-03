@@ -1,0 +1,42 @@
+{# One Conversation's run as a step-through (the Agent page with ?conversation=): the
+   Order Draft loop as a scene, one step per step the Conversation actually took (step
+   log, checkpoint history, timer rows). Structured values only: no mail text. While the
+   Conversation is still going the steps are refreshed through data every 5 seconds. #}
+{% extends "base.html" %}
+{% from "components/status.html" import status %}
+{% from "components/button.html" import button %}
+{% from "components/empty.html" import empty %}
+{% from "components/stage.html" import scene_data, stage_scripts, stage, step_rail, step_panel, live_refresh %}
+{% block title %}Agent run {{ run.conversation.thread_token }}{% endblock %}
+{% block scripts %}{{ stage_scripts() }}{% endblock %}
+{% block content_class %} content--steps{% if scene.steps %} has-stepper{% endif %}{% endblock %}
+{% block content %}
+<div class="live" id="agent-live"{% if run.final %} data-final{% else %} data-live{% endif %}>
+  <section class="panel lesson" aria-labelledby="page-title">
+    <header class="lesson__head">
+      <div class="lesson__top">
+        <p class="crumbs"><a href="/agent">Agent</a><span aria-hidden="true">/</span><a href="/conversations/{{ run.conversation.id }}">Conversation <span class="tabular">{{ run.conversation.thread_token }}</span></a></p>
+        <div class="panel__actions">
+          <span class="stale-note">{{ status("unknown", "Could not refresh; it will retry automatically.") }}</span>
+          {{ button("All Conversations", "quiet", href="/agent", icon_name="back", small=True) }}
+          {{ button("Open Conversation", "secondary", href="/conversations/" ~ run.conversation.id, icon_name="conversation", small=True) }}
+        </div>
+      </div>
+      <h1 id="page-title">How the agent handled <span class="tabular">{{ run.conversation.thread_token }}</span></h1>
+      {% with oob = False %}{% include "_agent_run_meta.html" %}{% endwith %}
+    </header>
+    {{ stage(scene.description, scene.legend, steps=scene.steps|length > 0) }}
+    {% if scene.steps %}
+    {{ step_rail("Steps this Conversation took") }}
+    {% else %}
+    {{ empty("No step history", "This Conversation ran before the agent kept a step history, or its history was deleted with the retention purge. Its Order Draft and mails are still on the Conversation page.", icon_name="clock", action_label="Open Conversation", action_href="/conversations/" ~ run.conversation.id) }}
+    {% endif %}
+  </section>
+  {{ scene_data(scene) }}
+  {% if not run.final %}{{ live_refresh("/agent/live?conversation=" ~ run.conversation.id, 5) }}{% endif %}
+</div>
+{% endblock %}
+{% block aside_label %}Current step{% endblock %}
+{% block aside %}
+{% if scene.steps %}{{ step_panel(scene.steps) }}{% endif %}
+{% endblock %}

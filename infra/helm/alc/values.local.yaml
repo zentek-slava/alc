@@ -1,0 +1,7 @@
+# Overrides for the local k3d cluster only (`make up` adds this file through the
+# Terraform platform stage). Nothing here belongs in a shared or production deployment.
+config:
+  # The developer tools on the Conversation page: "Simulate Sender reply" adds a
+  # synthetic, marked Inbound Mail; "Skip time" moves one Conversation's waiting clock
+  # into the past so the scheduler's timer pass acts on it (reminder, Stalled).
+  devToolsEnabled: true

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, func, null, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -16,12 +16,16 @@ from alc.db.models import (
     AppUserRow,
     AuditLogRow,
     ComponentStatusRow,
+    FeedbackCaseRow,
     InboundMailRow,
+    LlmUsageRow,
     LoginAttemptRow,
 )
 from alc.domain import Category, Classification, FetchedMail, InboundMail
 
 INSERT_CHUNK = 500
+# Language-model usage rows are kept this long (review 18): over a year of cost history.
+LLM_USAGE_RETENTION = timedelta(days=400)
 
 
 def _to_domain(row: InboundMailRow) -> InboundMail:
@@ -41,6 +45,12 @@ def _to_domain(row: InboundMailRow) -> InboundMail:
         classified_at=row.classified_at,
         created_at=row.created_at,
         classify_attempts=row.classify_attempts,
+        conversation_id=row.conversation_id,
+        agent_attempts=row.agent_attempts,
+        agent_handled_at=row.agent_handled_at,
+        simulated=row.simulated,
+        follows_conversation_id=row.follows_conversation_id,
+        load_test=row.load_test,
     )
 
 
@@ -106,6 +116,8 @@ class SqlMailStore:
     def _claimable(max_attempts: int, stale_after: timedelta):
         return (
             InboundMailRow.category.is_(None),
+            # A reply attached to a Conversation is not categorised (alc.agent).
+            InboundMailRow.conversation_id.is_(None),
             InboundMailRow.classify_attempts < max_attempts,
             or_(
                 InboundMailRow.claimed_at.is_(None),
@@ -140,6 +152,19 @@ class SqlMailStore:
                 .values(claimed_at=func.now() - claim_ttl + retry_in)
             )
 
+    async def defer(self, mail_id: uuid.UUID, claim_ttl: timedelta, retry_in: timedelta) -> None:
+        """Give back a claim's attempt and keep the mail out of the sweep for `retry_in`
+        (the daily language-model budget is used up: not the mail's fault)."""
+        async with self._sessions.begin() as s:
+            await s.execute(
+                update(InboundMailRow)
+                .where(InboundMailRow.id == mail_id, InboundMailRow.category.is_(None))
+                .values(
+                    claimed_at=func.now() - claim_ttl + retry_in,
+                    classify_attempts=func.greatest(InboundMailRow.classify_attempts - 1, 0),
+                )
+            )
+
     async def recoverable(
         self, max_attempts: int, min_age: timedelta, stale_after: timedelta, limit: int = 500
     ) -> list[tuple[uuid.UUID, int]]:
@@ -163,6 +188,7 @@ class SqlMailStore:
                     .select_from(InboundMailRow)
                     .where(
                         InboundMailRow.category.is_(None),
+                        InboundMailRow.conversation_id.is_(None),
                         InboundMailRow.classify_attempts >= max_attempts,
                     )
                 )
@@ -307,21 +333,73 @@ class SqlMaintenance:
     def __init__(self, sessions: async_sessionmaker) -> None:
         self._sessions = sessions
 
-    async def purge_inbound_mail(self, retention_days: int) -> int:
-        """Delete Inbound Mails received before the retention window; audit the count only."""
+    async def purge_inbound_mail(
+        self, retention_days: int, conversation_max_age_days: int | None = None
+    ) -> int:
+        """Delete what holds mail or Sender data past the retention window; audit counts.
+
+        Conversations without activity for the window go first, with their Inbound
+        Mails, Order Draft, Agent Replies, Outbound Requests and checkpoint thread; then
+        Inbound Mails outside any Conversation received before the window. A Feedback
+        Case still waiting for pseudonymisation after PENDING_MAX_AGE is blocked and its
+        raw input cleared here too, so that never depends on a worker running (F2).
+        """
+        # Imported here: alc.db.conversations imports this module.
+        from alc.db.conversations import purge_conversations
+        from alc.feedback import PENDING_MAX_AGE
+
         async with self._sessions.begin() as s:
+            conversations = await purge_conversations(s, retention_days, conversation_max_age_days)
+            blocked = list(
+                await s.scalars(
+                    update(FeedbackCaseRow)
+                    .where(
+                        FeedbackCaseRow.pseudonymisation == "pending",
+                        FeedbackCaseRow.created_at < func.now() - PENDING_MAX_AGE,
+                    )
+                    .values(
+                        pseudonymisation="blocked",
+                        blocked_reason="pending_too_long",
+                        pending_expected=null(),  # SQL NULL, not a JSON null
+                        pending_note=None,
+                        claimed_at=None,
+                    )
+                    .returning(FeedbackCaseRow.id)
+                )
+            )
+            for case_id in blocked:
+                s.add(
+                    AuditLogRow(
+                        actor="scheduler",
+                        action="feedback_case_blocked",
+                        subject_type="feedback_case",
+                        subject_id=str(case_id),
+                        detail={"reason": "pending_too_long"},
+                    )
+                )
             result = await s.execute(
                 delete(InboundMailRow).where(
-                    InboundMailRow.received_at < func.now() - timedelta(days=retention_days)
+                    InboundMailRow.conversation_id.is_(None),
+                    InboundMailRow.received_at < func.now() - timedelta(days=retention_days),
                 )
             )
             deleted = result.rowcount or 0
+            # Language-model usage rows (ids and token counts only) go after 400 days.
+            usage = await s.execute(
+                delete(LlmUsageRow).where(LlmUsageRow.at < func.now() - LLM_USAGE_RETENTION)
+            )
             s.add(
                 AuditLogRow(
                     actor="scheduler",
                     action="retention_purge",
                     subject_type="inbound_mail",
-                    detail={"deleted": deleted, "retention_days": retention_days},
+                    detail={
+                        "deleted": deleted,
+                        "conversations_deleted": len(conversations),
+                        "llm_usage_deleted": usage.rowcount or 0,
+                        "feedback_cases_blocked": len(blocked),
+                        "retention_days": retention_days,
+                    },
                 )
             )
             return deleted
@@ -330,6 +408,11 @@ class SqlMaintenance:
         async with self._sessions.begin() as s:
             result = await s.execute(delete(column.class_).where(column < func.now() - older_than))
             return result.rowcount or 0
+
+    async def prune_llm_usage(self, older_than: timedelta | None = None) -> int:
+        """Language-model usage rows older than LLM_USAGE_RETENTION (part of the
+        retention purge above; callable on its own)."""
+        return await self._delete_older(LlmUsageRow.at, older_than or LLM_USAGE_RETENTION)
 
     async def prune_audit_log(self, older_than: timedelta) -> int:
         return await self._delete_older(AuditLogRow.at, older_than)

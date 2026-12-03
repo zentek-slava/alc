@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/button.html" import button %}
+{% from "components/toast.html" import toast %}
+{% from "components/empty.html" import empty %}
+{% block title %}Knowledge Entry{% endblock %}
+{% block content %}
+{% if notice %}{{ toast(notice[0], notice[1]) }}{% endif %}
+<header class="page-head">
+  <div>
+    <h1>{{ entry.title }}</h1>
+    <p class="muted">Knowledge Entry · version {{ entry.version }} · {{ kind_names[entry.kind] }} · applies to {{ applies_names[entry.applies_to]|lower }}</p>
+  </div>
+  <div class="panel__actions">
+    {{ button("Back to Knowledge", "quiet", href="/knowledge", icon_name="back") }}
+    {{ button("Edit", "secondary", href="/knowledge/entries/" ~ entry.id ~ "/edit", icon_name="edit") }}
+  </div>
+</header>
+<div class="split">
+  {% call panel("Text", id="entry-text") %}
+  <p class="knowledge-body">{{ entry.body }}</p>
+  {% endcall %}
+  {% call panel("Details", id="entry-details") %}
+  <dl class="meta">
+    <dt>Status</dt>
+    <dd><span class="chips">{{ chip("Active" if entry.status.value == "active" else "Archived", "green" if entry.status.value == "active" else "neutral") }}{% if entry.status.value == "active" and not entry.searchable %} {{ chip("Not yet searchable", "amber") }}{% endif %}</span>{% if entry.status.value == "active" and not entry.searchable %}<br><span class="muted">The worker embeds this version shortly; until then the agent finds it only when its title appears in a mail.</span>{% endif %}</dd>
+    <dt>Kind</dt>
+    <dd>{{ kind_names[entry.kind] }}</dd>
+    <dt>Applies to</dt>
+    <dd>{{ applies_names[entry.applies_to] }}</dd>
+    <dt>Used</dt>
+    <dd class="tabular">{{ entry.uses_30d }} {{ "time" if entry.uses_30d == 1 else "times" }} in the last 30 days</dd>
+    <dt>Created</dt>
+    <dd><span class="tabular">{{ entry.created_at|local_time }}</span> by {{ entry.created_by }}</dd>
+    <dt>Last changed</dt>
+    <dd class="tabular">{{ entry.updated_at|local_time }}</dd>
+  </dl>
+  <form class="entry-status" method="post" action="/knowledge/entries/{{ entry.id }}/{{ 'archive' if entry.status.value == 'active' else 'restore' }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if entry.status.value == "active" %}
+    {{ button("Archive", "secondary", type="submit", icon_name="archive") }}
+    <p class="field__hint">The agent stops using an archived entry. You can restore it at any time.</p>
+    {% else %}
+    {{ button("Restore", "secondary", type="submit", icon_name="check") }}
+    {% endif %}
+  </form>
+  {% endcall %}
+</div>
+{% call panel("Version history", id="versions") %}
+{% if versions %}
+<ol class="versions">
+  {% for v in versions %}
+  <li class="versions__item">
+    <details{% if loop.first %} open{% endif %}>
+      <summary class="versions__summary"><span class="tabular">Version {{ v.version }}</span> · {{ v.change.value|capitalize }} by {{ v.changed_by }} · <span class="tabular">{{ v.changed_at|local_time }}</span></summary>
+      <dl class="meta versions__meta">
+        <dt>Title</dt><dd>{{ v.title }}</dd>
+        <dt>Kind</dt><dd>{{ kind_names[v.kind] }}</dd>
+        <dt>Applies to</dt><dd>{{ applies_names[v.applies_to] }}</dd>
+        <dt>Status</dt><dd>{{ v.status.value|capitalize }}</dd>
+        <dt>Text</dt><dd class="knowledge-body">{{ v.body }}</dd>
+      </dl>
+    </details>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+{{ empty("No history yet", "Every change to this entry is kept here, newest first.", icon_name="clock") }}
+{% endif %}
+{% endcall %}
+{% endblock %}

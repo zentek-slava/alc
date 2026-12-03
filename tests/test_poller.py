@@ -185,3 +185,19 @@ async def test_cut_short_graph_read_reports_graph_degraded():
     assert graph["state"] == "degraded"
     assert graph["detail"] == "Next page link refused"
     assert graph["ok"] is False
+
+
+async def test_a_mail_body_is_stored_up_to_the_ingestion_cap():
+    """The cap bounds what any later step (and a Feedback Case's chunked model pass)
+    ever has to read: 64,000 characters."""
+    from alc.domain import MAX_STORED_BODY_CHARS
+
+    assert MAX_STORED_BODY_CHARS == 64_000
+    long_body = "Bitte die Mulde tauschen. " * 3000  # 78,000 characters
+    source = FakeMailSource()
+    source.mails = [fetched_mail(1, body_text=long_body), fetched_mail(2)]
+    store = FakeMailStore()
+    await make_poller(source, store=store).poll_once()
+    bodies = {m.graph_id: m.body_text for m in store.rows.values()}
+    assert bodies["graph-1"] == long_body[:MAX_STORED_BODY_CHARS]
+    assert bodies["graph-2"] == fetched_mail(2).body_text

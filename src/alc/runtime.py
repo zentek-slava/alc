@@ -42,6 +42,10 @@ class Health:
 
 
 WAITING_FOR_QUEUE = "Waiting for the queue"
+# A worker's last two status details: from SIGTERM until it has handed back its work,
+# and after a clean exit (the Architecture page then drops its tile at once).
+STOPPING = "Stopping"
+STOPPED = "Stopped"
 
 
 async def run_heartbeat(

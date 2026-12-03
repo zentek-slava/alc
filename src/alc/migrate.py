@@ -13,6 +13,7 @@ from alembic.config import Config
 from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from alc.agent.checkpoint import setup_checkpointer
 from alc.auth import hash_password
 from alc.config import Settings, get_settings
 from alc.db.models import AppUserRow
@@ -22,6 +23,7 @@ from alc.logging import configure_logging, get_logger
 log = get_logger(__name__)
 
 MIGRATION_LOCK_ID = 0x414C43  # "ALC"
+CHECKPOINT_LOCK_ID = 0x414C4347  # "ALCG"
 
 
 def alembic_config() -> Config:
@@ -74,6 +76,23 @@ async def run(settings: Settings) -> None:
             await upgrade(conn)
             log.info("migrations_applied")
             await seed_admin(conn, settings)
+        # The LangGraph checkpoint tables. Its migrations build indexes CONCURRENTLY,
+        # which would wait for the transaction above, so they run after it under a
+        # session-level lock on an autocommit connection. The lock is polled, not awaited:
+        # a session blocked inside pg_advisory_lock holds a snapshot that the other
+        # run's CONCURRENTLY build would wait for.
+        async with engine.connect() as conn:
+            conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+            lock_sql = text("SELECT pg_try_advisory_lock(:id)")
+            while not await conn.scalar(lock_sql, {"id": CHECKPOINT_LOCK_ID}):  # noqa: ASYNC110
+                await asyncio.sleep(0.5)
+            try:
+                await setup_checkpointer(settings.database_url)
+            finally:
+                await conn.execute(
+                    text("SELECT pg_advisory_unlock(:id)"), {"id": CHECKPOINT_LOCK_ID}
+                )
+        log.info("checkpointer_ready")
     finally:
         await engine.dispose()
 

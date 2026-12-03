@@ -1,10 +1,15 @@
 {% extends "base.html" %}
 {% from "components/panel.html" import panel %}
 {% from "components/button.html" import button %}
+{% from "components/icon.html" import icon %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-{% call panel(title, strong=True, heading="h1", id="error") %}
-<p>{{ message }}</p>
-<div>{{ button("Go to Inbox", "secondary", href="/inbox") }}</div>
-{% endcall %}
+<div class="notice-page">
+  {% call panel(None, id="error", extra_class="notice") %}
+  <span class="notice__icon" aria-hidden="true">{{ icon("info") }}</span>
+  <h1 id="error-title">{{ title }}</h1>
+  <p>{{ message }}</p>
+  <div>{{ button("Go to Inbox", "secondary", href="/inbox", icon_name="inbox") }}</div>
+  {% endcall %}
+</div>
 {% endblock %}

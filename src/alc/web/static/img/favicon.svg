@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="ALC">
-  <!-- Zentek green-700 (--zt-green-700); an image file cannot read CSS tokens -->
-  <rect width="32" height="32" rx="7" fill="#008239"/>
-  <path d="M7 11h18v11H7z" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
-  <path d="M7.5 11.5 16 18l8.5-6.5" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34"><path fill="#add6a5" d="M29 11.5l-12.5 7V30L29 23z"/><path fill="#cbe5c2" d="M4 11.5l12.5 7V30L4 23z"/><path fill="#e4f1dc" d="M4 11.5L16.5 4.5 29 11.5l-12.5 7z"/><path fill="none" stroke="#272626" stroke-width="1.6" stroke-linejoin="round" d="M4 11.5L16.5 4.5 29 11.5V23L16.5 30 4 23zM4 11.5l12.5 7 12.5-7M16.5 18.5V30M9.5 9.7l7 3.8 7-3.8"/></svg>

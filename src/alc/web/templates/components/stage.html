@@ -1,0 +1,131 @@
+{# The parts of a step-through page (docs/ui-guidelines.md "Stage, step rail, step panel").
+   static/js/stepthrough.js finds them by `data-role` and plays the page's scene document
+   (src/alc/web/scene.py), which scene_data() renders as a JSON data block.
+
+   scene_data(document)        the document as <script type="application/json"> (not executed).
+   stage(description, legend)  the framed scene: metric tiles and Zoom / Replay / Pause laid
+                               over it, the legend at its foot. `description` is one
+                               sentence, the scene's text alternative: the scene is one
+                               image, the step panel carries the content.
+                               legend: the document's `legend` list.
+   step_rail(title)            the numbered steps; done steps are joined by an ink line.
+   step_panel(steps)           the right-hand panel: the current step, Back / Next, the keys.
+                               Without JavaScript it lists every step in full.
+   step_details(s, n, total)   one step as the panel shows it (the server-rendered form).
+   live_refresh(url, seconds, include="")
+                               the hidden element htmx refreshes; the response carries a
+                               JSON data block (`scene_update`) and out-of-band fragments.
+                               The scene is updated through that data, never replaced.
+   scene_update(update)        that data, as the text of a hidden element: htmx removes every
+                               <script> from what it swaps in (allowScriptTags is off), a
+                               JSON data block included, so a swapped response cannot use one.
+   stage(…, steps=False)       a live scene without steps: no Zoom and no Replay. On a
+                               phone it shows the whole map small, without name tags, and
+                               an Enlarge button gives it a readable, sideways-scrolling width.
+
+   A page that uses them extends base.html, loads the three scripts in its `scripts` block
+   and sets `content_class` to " content--steps has-stepper". #}
+{% from "components/icon.html" import icon %}
+
+{% macro scene_data(document) -%}
+<script type="application/json" id="scene-data" data-stepthrough>{{ document|json_island }}</script>
+{%- endmacro %}
+
+{% macro stage_scripts() -%}
+<script src="/static/js/scene-core.js" defer></script>
+  <script src="/static/js/scene.js" defer></script>
+  <script src="/static/js/stepthrough.js" defer></script>
+{%- endmacro %}
+
+{% macro live_refresh(url, seconds=5, include="") -%}
+<div id="scene-live" data-role="live" hidden hx-get="{{ url }}" hx-trigger="every {{ seconds }}s"{% if include %} hx-include="{{ include }}"{% endif %} hx-swap="innerHTML"></div>
+{%- endmacro %}
+
+{% macro scene_update(update) -%}
+<div data-scene-update hidden>{{ update|json_island }}</div>
+{%- endmacro %}
+
+{% macro stage(description, legend=[], steps=True) -%}
+<div class="stage{% if not steps %} stage--live{% endif %}" data-role="stage">
+  <div class="stage__bar">
+    <div class="tiles" data-role="tiles"></div>
+    <div class="stage__controls">
+      {%- if steps %}
+      <button class="button button--sm button--icon" type="button" data-role="overview" aria-pressed="false" title="Zoom to the current step, or back to the whole map (F)">{{ icon("zoom") }}<span class="visually-hidden">Zoom to the current step</span></button>
+      <button class="button button--sm" type="button" data-role="replay">{{ icon("replay") }}<span class="button__label">Replay</span></button>
+      {%- endif %}
+      {%- if not steps %}
+      <button class="button button--sm button--icon stage__enlarge" type="button" data-role="enlarge" aria-pressed="false" title="Enlarge the map with its names, or show all of it small">{{ icon("zoom") }}<span class="visually-hidden">Enlarge the map</span></button>
+      {%- endif %}
+      <button class="button button--sm" type="button" data-role="pause" aria-pressed="false">{{ icon("pause") }}<span class="button__label">Pause</span></button>
+    </div>
+  </div>
+  <div class="stage__view">
+    <svg class="scene" data-role="scene" role="img" aria-label="{{ description }}" focusable="false"></svg>
+    <p class="stage__fallback">The picture is drawn by a script. Everything it shows is also in the step list.</p>
+    <span class="chip chip--amber stage__paused">Paused</span>
+  </div>
+  {%- if legend %}
+  <ul class="stage__legend" aria-label="Legend">
+    {%- for item in legend %}
+    <li class="legend__item"><svg class="legend__swatch" viewBox="0 0 14 11" aria-hidden="true" focusable="false">
+      {%- if item.shape == "dot" %}<circle cx="7" cy="5.5" r="4" class="sw-{{ item.swatch }}"/>
+      {%- else %}<rect x="1" y="1.5" width="12" height="8" rx="2" class="sw-{{ item.swatch }}{% if item.dashed %} sw-dashed{% endif %}"/>{% endif -%}
+    </svg>{{ item.label }}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- if not steps %}
+  <p class="stage__compact">The whole map, small. Names and statuses are on this page below; the button with the four corners enlarges the map.</p>
+  {%- endif %}
+</div>
+{%- endmacro %}
+
+{% macro step_rail(title="Steps") -%}
+<div class="railbox">
+  <div class="railbox__head"><span class="caps">{{ title }}</span><span class="muted" data-role="count"></span></div>
+  <ol class="rail" data-role="rail"></ol>
+</div>
+{%- endmacro %}
+
+{% macro step_details(s, n, total) -%}
+<div class="stepper__top"><span class="caps">Step {{ n }} / {{ total }}</span>{% if s.kind %}<span class="chip chip--caps chip--{{ s.kind_tone or "sand" }}">{{ s.kind }}</span>{% endif %}</div>
+<h2 class="stepper__title">{{ s.title }}</h2>
+{%- for t in s.text %}<p class="stepper__text">{{ t }}</p>{% endfor %}
+{%- if s.facts %}
+<ul class="facts">{% for f in s.facts %}<li><span class="facts__key">{{ f[0] }}</span><span>{{ f[1] }}</span></li>{% endfor %}</ul>
+{%- endif %}
+{%- for n in ([s.note] if s.note else []) + (s.notes or []) %}
+<div class="note tone-{{ n.tone or "sand" }}"><span class="note__icon" aria-hidden="true">{{ n.mark or "!" }}</span><div><span class="note__label">{{ n.label }}{% if n.chip %} <span class="chip chip--tag chip--{{ n.tone or "sand" }}">{{ n.chip }}</span>{% endif %}{% if n.simulated %} <span class="chip chip--tag chip--amber">Simulated</span>{% endif %}</span><p>{{ n.text }}</p></div></div>
+{%- endfor %}
+{%- if s.changes or s.unchanged %}
+<div class="stepper__section"><span class="caps">{{ s.changes_label or "What changed" }}</span>
+  {%- if s.changes %}
+  <ul class="changes">
+    {%- for c in s.changes %}
+    <li><span class="changes__mark changes__mark--{{ "minus" if c.mark == "-" else ("same" if c.mark == "=" else "plus") }}" aria-hidden="true">{{ "−" if c.mark == "-" else ("~" if c.mark == "=" else "+") }}</span><span><span class="changes__field">{{ c.field }}: </span>{% if c.old %}<span class="changes__old">{{ c.old }}</span> → {% endif %}<strong>{{ c.new or "cleared" }}</strong></span></li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- if s.unchanged %}<p class="muted">{{ s.unchanged }}</p>{% endif %}
+</div>
+{%- endif %}
+{%- if s.links %}<p class="stepper__links">{% for l in s.links %}<a class="button button--sm" href="{{ l.href }}">{{ l.label }}</a>{% endfor %}</p>{% endif %}
+{%- endmacro %}
+
+{% macro step_panel(steps=[]) -%}
+<section class="panel stepper" aria-label="Current step">
+  <div class="stepper__body" data-role="panel" aria-live="polite">
+    {%- for s in steps %}
+    <div class="stepper__section stepper__section--all">
+      {{ step_details(s, loop.index, steps|length) }}
+    </div>
+    {%- endfor %}
+  </div>
+  <div class="stepper__nav">
+    <button class="button" type="button" data-role="back">{{ icon("back") }}<span class="button__label">Back</span></button>
+    <button class="button button--primary button--next" type="button" data-role="next"><span class="button__label">Next</span>{{ icon("forward") }}</button>
+  </div>
+  <p class="stepper__keys"><kbd>←</kbd><kbd>→</kbd> step <span aria-hidden="true">·</span> <kbd>R</kbd> replay <span aria-hidden="true">·</span> <kbd>Space</kbd> pause <span aria-hidden="true">·</span> <kbd>F</kbd> zoom</p>
+</section>
+{%- endmacro %}

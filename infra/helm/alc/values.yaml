@@ -26,18 +26,51 @@ secretName: alc-secrets
 secretKeys:
   web:
     - { name: SESSION_SECRET }
+    # Bearer token of the improvement skill's internal API (/api/knowledge); without it
+    # the API answers 404.
+    - { name: SKILL_API_TOKEN, optional: true }
   poller:
     - { name: GRAPH_MAILBOX, optional: true }
     - { name: GRAPH_TENANT_ID, optional: true }
     - { name: GRAPH_CLIENT_ID, optional: true }
     - { name: GRAPH_CLIENT_SECRET, optional: true }
+    # Loop prevention: mail from this address (ALC's own Agent Replies) is ignored.
+    - { name: MAIL_FROM, optional: true }
   worker:
     - { name: OPENAI_API_KEY, optional: true }
     - { name: OPENAI_ORG, optional: true }
     - { name: OPENAI_PROJECT, optional: true }
     - { name: OPENAI_MODEL, optional: true }
     - { name: OPENAI_BASE_URL, optional: true }
-  scheduler: []
+    # Agent Replies (SendGrid; the allowlist guard lives in the adapter). GRAPH_MAILBOX
+    # is the Reply-To, so Sender replies come back to the shared mailbox.
+    - { name: SENDGRID_API_KEY, optional: true }
+    - { name: MAIL_FROM, optional: true }
+    - { name: MAIL_ALLOWLIST, optional: true }
+    - { name: GRAPH_MAILBOX, optional: true }
+    # Order history lookups of cited orders (read-only).
+    - { name: SNOWFLAKE_API_URL, optional: true }
+    - { name: SNOWFLAKE_API_KEY, optional: true }
+    # Zentek Connect order lookups (GET only).
+    - { name: ZENTEK_CONNECT_API_URL, optional: true }
+    - { name: ZENTEK_CONNECT_API_USERNAME, optional: true }
+    - { name: ZENTEK_CONNECT_API_PASSWORD, optional: true }
+  scheduler:
+    # The Location directory refresh (read-only order history).
+    - { name: SNOWFLAKE_API_URL, optional: true }
+    - { name: SNOWFLAKE_API_KEY, optional: true }
+    # Timers: reminder Agent Replies through the same SendGrid adapter as the worker's
+    # (its allowlist guard applies); GRAPH_MAILBOX is the Reply-To.
+    - { name: SENDGRID_API_KEY, optional: true }
+    - { name: MAIL_FROM, optional: true }
+    - { name: MAIL_ALLOWLIST, optional: true }
+    - { name: GRAPH_MAILBOX, optional: true }
+    # Timers: a Salesforce Case for a Stalled Order Draft, sent only while the switch is
+    # on and only to a sandbox org (ADR-0004); recorded as Stubbed otherwise.
+    - { name: SALESFORCE_CASE_ENABLED, optional: true }
+    - { name: SALESFORCE_URL, optional: true }
+    - { name: SALESFORCE_CLIENT_ID, optional: true }
+    - { name: SALESFORCE_CLIENT_SECRET, optional: true }
   migrate:
     - { name: ADMIN_USERNAME }
     - { name: ADMIN_PASSWORD }
@@ -58,11 +91,41 @@ config:
   classifyMaxAttempts: 5
   # Inbound Mails received longer ago are deleted daily by the scheduler (checklist A3).
   retentionDays: 90
+  # Order Draft loop attempts per Inbound Mail before the Order Draft is Handed to Human.
+  agentMaxAttempts: 5
+  # New Order Requests received within this many days get a Conversation (scheduler sweep).
+  conversationStartMaxAgeDays: 7
+  # Location directory refresh (ADR-0005): order-history calls per run, pause between
+  # calls, retries per call and hours between runs.
+  directoryRefreshMaxCalls: 300
+  directoryRefreshDelaySeconds: 0.5
+  directoryRefreshRetries: 2
+  directoryRefreshEveryHours: 6
+  # The dev tools ("Simulate Sender reply", "Skip time", "Send a burst of test mail"). Off
+  # by default; the local cluster switches them on in values.local.yaml.
+  devToolsEnabled: false
+  # Timers (scheduler): a reminder after reminderAfterDays of waiting for the Sender,
+  # Stalled after stallAfterDays; the timer pass runs every timerEveryMinutes (and right
+  # after "Skip time").
+  reminderAfterDays: 3
+  stallAfterDays: 7
+  timerEveryMinutes: 5
+  # Salesforce Case fields (empty: omitted) and the sandbox-only guard's override,
+  # which stays false: the owner authorised writes to the sandbox only.
+  salesforceCaseRecordTypeId: ""
+  salesforceCaseOwnerId: ""
+  salesforceAllowNonSandbox: false
+  # The stand-in classifier's pause per burst mail (the scaling proof's "Send a burst of
+  # test mail" dev tool), in seconds. Burst mail never reaches the language model.
+  burstStandInMinSeconds: 2
+  burstStandInMaxSeconds: 4
 
 # Exec liveness probe of poller, worker and scheduler: the main loop touches
 # livenessFile every turn; a file older than maxAgeSeconds restarts the container.
-# The worker's longest turn is one message (at most ~90 s of LLM time, see
-# alc.queue.ACK_WAIT_SECONDS); the poller's is one poll cycle.
+# The worker's longest turn is one message; while a long one (an agent run) is in hand,
+# its in-progress beat touches the file every 60 s for at most 15 minutes
+# (alc.queue.PROGRESS_*). The scheduler's timer pass stops within its time budget
+# (alc.timers.PASS_BUDGET); the poller's turn is one poll cycle.
 liveness:
   file: /tmp/alc-alive
   maxAgeSeconds: 300
@@ -86,18 +149,33 @@ poller:
     limits: { cpu: 500m, memory: 512Mi }
 
 worker:
+  # Floor of always-running workers (the owner's choice: 2). 0 enables scale-to-zero
+  # (the Architecture page then shows "Scaled to zero" while nothing is waiting);
+  # values.demo.yaml sets it for the scaling demo.
+  minReplicas: 2
+  # Ceiling.
+  maxReplicas: 6
+  # On scale-down a worker may finish its message for alc.queue.SHUTDOWN_GRACE_SECONDS
+  # (25 s) and then hands it back; this must stay above that plus the queue drain.
+  terminationGracePeriodSeconds: 60
   scaling:
     stream: ALC
     consumer: worker
+    # Background jobs (alc.jobs): one worker per this many waiting or running jobs. A
+    # Benchmark run (one at a time) never asks for more than one worker.
+    jobsConsumer: jobs
+    jobsLagThreshold: 1
     account: "$G"
+    # One more worker per this many waiting messages.
     lagThreshold: 5
+    # Waiting messages that wake a worker from zero (0: the first one).
     activationLagThreshold: 0
-    # Floor of always-running workers. 0 enables scale-to-zero (the Architecture
-    # page then shows "Scaled to zero" while nothing is waiting).
-    minReplicaCount: 2
-    maxReplicaCount: 6
+    # Seconds between KEDA's looks at the queue.
     pollingInterval: 10
+    # Seconds with nothing waiting before the last worker goes (only with minReplicas 0).
     cooldownPeriod: 120
+    # Seconds the HPA waits before removing workers above the floor (its default, 300).
+    scaleDownStabilizationSeconds: 300
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { cpu: "1", memory: 1Gi }
@@ -129,7 +207,8 @@ postgres:
 
 networkPolicy:
   enabled: true
-  # Cluster networks, excluded from the poller's and worker's external HTTPS egress.
+  # Cluster networks, excluded from the poller's, worker's and scheduler's external
+  # HTTPS egress.
   # k3s defaults (k3d does not change them): --cluster-cidr and --service-cidr.
   podCIDR: 10.42.0.0/16
   serviceCIDR: 10.43.0.0/16

@@ -13,9 +13,9 @@ def test_categories_are_exactly_the_glossary_terms():
 
 def test_fixed_tone_mapping():
     assert category_tone(Category.NEW_ORDER_REQUEST) == "green"
-    assert category_tone(Category.ORDER_CHANGE_CANCELLATION) == "blue"
-    assert category_tone(Category.REKLAMATION) == "amber"
-    assert category_tone(Category.GENERAL_INQUIRY) == "neutral"
+    assert category_tone(Category.ORDER_CHANGE_CANCELLATION) == "lilac"
+    assert category_tone(Category.REKLAMATION) == "peach"
+    assert category_tone(Category.GENERAL_INQUIRY) == "blue"
     assert category_tone(Category.NOT_RELEVANT) == "neutral"
     assert category_tone(None) == "neutral"
 

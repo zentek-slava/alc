@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from alc.db.repositories import StatusRow
@@ -88,11 +89,11 @@ def test_each_fresh_heartbeat_is_one_instance():
     assert {i.state for i in v.instances} == {"online"}
 
 
-def test_replicas_without_heartbeat_are_not_ready_instances():
+def test_replicas_without_heartbeat_are_starting_instances_beside_running_ones():
     rows = [row("worker", instance="alc-worker-7d-aaaaa")]
     v = by_key(derive(inputs(rows, replicas={"worker": Replicas(1, 3)})))["worker"]
     assert v.state == "degraded"
-    assert [(i.state, i.label) for i in v.instances][1:] == [("degraded", "Not ready")] * 2
+    assert [(i.state, i.label) for i in v.instances][1:] == [("unknown", "Starting")] * 2
 
 
 def test_default_floor_of_two_workers_without_heartbeat_is_offline_not_scaled_to_zero():
@@ -194,11 +195,105 @@ def test_stale_graph_result_is_unknown():
     assert v.state == "unknown"
 
 
-def test_not_yet_built_integrations_are_unknown_not_connected():
+def test_salesforce_waits_for_the_scheduler_to_report_its_switch():
     views = by_key(derive(inputs()))
-    for key in ("snowflake", "sendgrid", "salesforce", "mynature", "zentek_connect"):
-        assert views[key].state == "unknown"
-        assert views[key].label == "Not connected yet"
+    assert views["salesforce"].state == "unknown"
+    assert views["salesforce"].label == "Switch state not reported yet"
+
+
+def _switch(on, cases=None, calls=()):
+    detail = "Switch on" if on else "Switch off"
+    rows = [row("salesforce", instance="switch", detail=detail), *calls]
+    return replace(inputs(rows), salesforce_cases=cases)
+
+
+def test_salesforce_switched_off_counts_recorded_cases():
+    v = by_key(derive(_switch(False, {"stubbed": 2, "real": 0})))["salesforce"]
+    assert (v.state, v.label, v.switch_on) == (
+        "online",
+        "Switch off — 2 Cases recorded, none sent",
+        False,
+    )
+    one = by_key(derive(_switch(False, {"stubbed": 1, "real": 0})))["salesforce"]
+    assert one.label == "Switch off — 1 Case recorded, none sent"
+
+
+def test_salesforce_switched_on_counts_created_cases_and_shows_failures():
+    v = by_key(derive(_switch(True, {"stubbed": 1, "real": 3})))["salesforce"]
+    assert (v.state, v.label, v.switch_on) == ("online", "3 Cases created", True)
+    assert v.notes == ("1 Case recorded while the switch was off",)
+    failed = row(
+        "salesforce",
+        instance="-",
+        state="offline",
+        detail="Last Case failed (HTTP 401)",
+    )
+    v = by_key(derive(_switch(True, {"stubbed": 0, "real": 0}, [failed])))["salesforce"]
+    assert v.state == "offline" and v.label == "0 Cases created"
+    assert v.notes == ("Last Case failed", "Not authorised (HTTP 401)")
+
+
+def test_salesforce_cases_that_need_a_person_degrade_the_tile_with_a_fixed_reason():
+    counts = {"stubbed": 1, "real": 2, "failed": 1, "unconfirmed": 2, "retrying": 0}
+    off = by_key(derive(_switch(False, counts)))["salesforce"]
+    assert off.state == "degraded"
+    assert off.notes[0] == "Cases to check by hand: 1 failed, 2 unconfirmed"
+    on = by_key(derive(_switch(True, counts)))["salesforce"]
+    assert on.state == "degraded" and on.label == "2 Cases created"
+    assert "Cases to check by hand: 1 failed, 2 unconfirmed" in on.notes
+    retrying = {"stubbed": 0, "real": 0, "failed": 0, "unconfirmed": 0, "retrying": 1}
+    v = by_key(derive(_switch(True, retrying)))["salesforce"]
+    assert v.state == "online" and v.notes == ("1 Case to be tried again",)
+
+
+def test_snowflake_shows_the_location_directory():
+    refreshed = NOW - timedelta(minutes=12)
+    rows = [row("snowflake", instance="directory", detail="Last refresh succeeded")]
+    inp = replace(inputs(rows), directory_entries=1234, directory_refreshed_at=refreshed)
+    v = by_key(derive(inp))["snowflake"]
+    assert v.state == "online"
+    assert v.label == "Location directory: 1234 entries, refreshed 12 min ago"
+    assert v.notes == ()
+
+
+def test_snowflake_failure_is_shown_with_its_reason():
+    rows = [
+        row(
+            "snowflake",
+            instance="directory",
+            state="offline",
+            detail="Last refresh failed (HTTP 401)",
+        ),
+    ]
+    inp = replace(inputs(rows), directory_entries=0)
+    v = by_key(derive(inp))["snowflake"]
+    assert v.state == "offline"
+    assert v.label == "Location directory: 0 entries, not refreshed yet"
+    assert v.notes == ("Last refresh failed", "Not authorised (HTTP 401)")
+
+
+def test_sendgrid_shows_its_last_reply():
+    rows = [row("sendgrid", state="degraded", detail="Reply refused (Allowlist empty)")]
+    v = by_key(derive(inputs(rows)))["sendgrid"]
+    assert v.state == "degraded" and v.label == "Reply refused"
+    assert v.notes == ("Allowlist empty",)
+    assert by_key(derive(inputs()))["sendgrid"].label == "No call yet"
+
+
+def test_stubbed_targets_count_recorded_requests():
+    inp = replace(inputs(), outbound_counts={"mynature": 3, "zentek_connect": 1})
+    views = by_key(derive(inp))
+    assert views["mynature"].label == "3 requests recorded, none sent"
+    assert views["zentek_connect"].label == "1 request recorded, none sent"
+    assert views["mynature"].state == "online"
+    failed = [
+        row(
+            "zentek_connect", instance="lookup", state="degraded", detail="Lookup failed (HTTP 503)"
+        )
+    ]
+    v = by_key(derive(replace(inputs(failed), outbound_counts={})))["zentek_connect"]
+    assert v.state == "degraded" and v.label == "0 requests recorded, none sent"
+    assert v.notes == ("Lookup failed", "Service error (HTTP 503)")
 
 
 def test_error_class_names_become_short_human_phrases():
@@ -257,3 +352,51 @@ def test_replica_tiles_are_capped_at_the_desired_count_keeping_the_newest():
 def test_replica_tiles_are_not_capped_when_the_desired_count_is_unknown():
     rows = [row("worker", instance=f"w-{n}") for n in range(3)]
     assert len(by_key(derive(inputs(rows)))["worker"].instances) == 3
+
+
+def test_a_url_without_https_reads_as_not_configured():
+    from alc.status.derive import split_detail
+
+    assert split_detail("Last refresh failed (URL must use https)") == (
+        "Last refresh failed",
+        "Not configured (URL must use https)",
+    )
+
+
+def _budget(spent: str, limit: str = "5.00", tokens: int = 0):
+    from decimal import Decimal
+
+    from alc.llm_usage import Budget, BudgetState, Spend
+
+    return BudgetState(Budget(Decimal(limit)), Spend(Decimal(spent), tokens, 1))
+
+
+def test_openai_shows_todays_spend_against_the_daily_limit():
+    inp = replace(inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("1.234"))
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "online"
+    assert "Today ≈ $1.23 of $5.00" in v.notes
+
+
+def test_openai_warns_from_80_percent_of_the_daily_limit():
+    inp = replace(inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("4.10"))
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "online"
+    assert "82 % of today's language-model budget used" in v.notes
+
+
+def test_a_reached_budget_degrades_openai_with_a_plain_reason():
+    inp = replace(inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("5.01"))
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "degraded"
+    assert v.label == "Daily budget reached — paused until tomorrow or until the limit is raised"
+    assert "Today ≈ $5.01 of $5.00" in v.notes
+
+
+def test_a_reached_token_cap_also_pauses():
+    inp = replace(
+        inputs([row("openai", detail="Last call OK")]), llm_budget=_budget("0.10", tokens=2_000_000)
+    )
+    v = by_key(derive(inp))["openai"]
+    assert v.state == "degraded" and v.label.startswith("Daily budget reached")
+    assert "Today ≈ $0.10 of $5.00 · 2,000,000 of 2,000,000 tokens" in v.notes

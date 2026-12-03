@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% from "components/panel.html" import panel %}
+{% from "components/chip.html" import chip %}
+{% from "components/button.html" import button %}
+{% from "components/choices.html" import choices %}
+{% from "components/field.html" import field, textarea_field, select_field, char_count %}
+{% block title %}Mark as incorrect{% endblock %}
+{% block content %}
+{% set back = "/conversations/" ~ view.conversation.id if view else "/inbound-mail/" ~ mail.id %}
+<header class="page-head">
+  <div>
+    <h1>Mark as incorrect</h1>
+    <p class="muted">Say what the agent got wrong and what would have been right. This becomes a Feedback Case: names, addresses and numbers are replaced before anyone works on it, and the Benchmark replays it after every improvement.</p>
+  </div>
+  <div class="panel__actions">
+    {{ button("Cancel", "quiet", href=back, icon_name="back") }}
+  </div>
+</header>
+
+{% call panel("What the agent saw and did", id="context") %}
+<dl class="meta">
+  <dt>Mail</dt>
+  <dd>{{ mail.subject or "(no subject)" }} <span class="muted tabular">· {{ mail.received_at|local_time }}</span></dd>
+  <dt>Category</dt>
+  <dd>{% if mail.category %}{{ chip(mail.category.value, category_tone(mail.category), tag=True) }}{% else %}{{ chip("Unclassified", "neutral", outline=True) }}{% endif %}</dd>
+  {% if view %}
+  {% set d = view.draft %}
+  <dt>Draft State</dt>
+  <dd>{{ chip(d.state.value, draft_state_tone(d.state)) }}</dd>
+  <dt>Customer and Location</dt>
+  <dd>{% if d.customer_number %}{{ d.customer_name or "" }} · {{ d.location_name or "" }} <span class="muted tabular">({{ d.customer_number }}/{{ d.location_id }})</span>{% else %}<span class="muted">Not resolved</span>{% endif %}</dd>
+  <dt>Order details</dt>
+  <dd>{{ action_names.get(d.action, d.action) if d.action else "no action" }} · {{ d.container or "no container" }} · {{ d.waste_type or "no waste type" }} · {{ d.quantity or "no quantity" }} · {{ d.requested_date.strftime("%d.%m.%Y") if d.requested_date else "no date" }}</dd>
+  {% endif %}
+</dl>
+{% endcall %}
+
+{% if not what %}
+{% call panel("What was wrong?", id="what") %}
+<form class="form form--narrow" method="get" action="{{ action }}">
+  {{ choices("What was wrong?", "what", options, values.get("what", ""), errors.get("what")) }}
+  {% if mails|length > 1 %}
+  {% set mail_options = [] %}
+  {% for m in mails %}{% set _ = mail_options.append((m.id|string, (m.subject or "(no subject)") ~ " · " ~ (m.received_at|local_time), "From the Sender" if loop.first else "A later mail in this Conversation")) %}{% endfor %}
+  {{ choices("Which mail was handled wrongly?", "mail", mail_options, mail.id|string, hint="For a misunderstood reply, choose the reply.") }}
+  {% endif %}
+  <div class="form__actions">{{ button("Continue", "primary", type="submit") }}</div>
+</form>
+{% endcall %}
+{% else %}
+{% call panel(what_names[what], id="expected") %}
+<p class="feedback-steps"><span class="muted">What was wrong:</span> {{ chip(what_names[what], "amber") }} {{ button("Change", "quiet", href=action ~ ("?mail=" ~ mail.id if view else "")) }}</p>
+{% if errors %}<p class="form__alert" role="alert">Some answers are missing or not valid. Check the fields marked in red.</p>{% endif %}
+<form class="form form--narrow" method="post" action="{{ action }}" data-busy-on-submit>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="what" value="{{ what.value }}">
+  {% if view %}<input type="hidden" name="mail" value="{{ mail.id }}">{% endif %}
+
+  {% if what.value == "category" %}
+  {{ choices("Which Category should the mail have had?", "expected_category", categories, values.get("expected_category", ""), errors.get("expected_category")) }}
+
+  {% elif what.value == "customer_location" %}
+  {% set cand_options = [] %}
+  {% for c in candidates %}{% set _ = cand_options.append((c.key, c.label, "The one the agent chose" if c.resolved else "")) %}{% endfor %}
+  {% set _ = cand_options.append((none_of_these, "None of these", "The right Customer or Location was not among the candidates.")) %}
+  {% set _ = cand_options.append((should_be_unclear, "It should have been unclear", "The agent should have asked the Sender instead of choosing.")) %}
+  {{ choices("Which Customer and Location were right?", "expected_candidate", cand_options, values.get("expected_candidate", ""), errors.get("expected_candidate"), hint="These are the candidates the agent saw for this Conversation.") }}
+
+  {% elif what.value in ("order_details", "asking") %}
+  {% if what.value == "order_details" %}
+  <p class="muted">Fill in only what was wrong, as it should have been. Leave the rest empty.</p>
+  <div class="form__row">
+    {{ select_field("Action", "expected_action", actions, values.get("expected_action", ""), error=errors.get("expected_action")) }}
+    {{ field("Container", "expected_container", value=values.get("expected_container", ""), hint="For example 7 m³ Absetzmulde", error=errors.get("expected_container")) }}
+  </div>
+  <div class="form__row">
+    {{ field("Waste type", "expected_waste_type", value=values.get("expected_waste_type", ""), error=errors.get("expected_waste_type")) }}
+    {{ field("Quantity", "expected_quantity", value=values.get("expected_quantity", ""), hint="A whole number", error=errors.get("expected_quantity")) }}
+    {{ field("Requested date", "expected_requested_date", value=values.get("expected_requested_date", ""), hint="DD.MM.YYYY", error=errors.get("expected_requested_date")) }}
+  </div>
+  {% endif %}
+  {{ choices("Should the agent have asked the Sender?", "expected_asks", [("yes", "Yes, it should have asked"), ("no", "No, it had everything it needed")] + ([("", "Not the point here")] if what.value == "order_details" else []), values.get("expected_asks", ""), errors.get("expected_asks")) }}
+
+  {% elif what.value == "reply_understanding" %}
+  {{ choices("How should the reply have been understood?", "expected_intent", intents, values.get("expected_intent", ""), errors.get("expected_intent")) }}
+
+  {% else %}
+  <p class="muted">Describe what went wrong in the note. A case of this kind is kept for people to read; the Benchmark does not replay it.</p>
+  {% endif %}
+
+  <div class="field-group">
+    {{ textarea_field("Note (optional)", "note", values.get("note", ""), hint="Avoid names, addresses and numbers; they are replaced anyway before anyone works on the case.", error=errors.get("note"), rows=3, maxlength=note_max) }}
+    {{ char_count("field-note", values.get("note", "")|length, note_max) }}
+  </div>
+  <div class="form__actions">
+    {{ button("Save Feedback Case", "primary", type="submit", icon_name="feedback") }}
+    {{ button("Cancel", "quiet", href=back) }}
+  </div>
+</form>
+{% endcall %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,23 @@
+{# The line under a run's title: Draft State, where it is now, the total cost, Feedback,
+   and what the page could not show. Refreshed out of band while the run is going. #}
+{% from "components/chip.html" import chip %}
+{% from "components/icon.html" import icon %}
+<div id="agent-run" class="lesson__meta run-meta"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <span class="chips">
+    {{ chip(run.conversation.state.value, draft_state_tone(run.conversation.state)) }}
+    <span class="chip chip--tag chip--sand">{% if run.current in ("Confirmed", "Declined", "Handed to Human", "Stalled") %}Ended: {{ run.current }}{% else %}Now: {{ node_labels.get(run.current, run.current) }}{% endif %}</span>
+    {%- if run.total_cost %}
+    <span class="chip chip--tag chip--lilac tabular">≈ {{ run.total_cost.cost_usd|usd }} · {{ run.total_cost.tokens|thousands }} tokens · {{ run.total_cost.calls }} call{{ "" if run.total_cost.calls == 1 else "s" }}{% if run.total_cost.unpriced_calls %} ({{ run.total_cost.unpriced_calls }} without a price){% endif %}</span>
+    {%- endif %}
+  </span>
+  <span class="muted">Step by step through the Order Draft loop. Mail text stays on the <a href="/conversations/{{ run.conversation.id }}">Conversation page</a>.</span>
+  {%- if run.hand_over %}
+  <span class="run-meta__line"><strong>Why a person:</strong> <span class="run-meta__reason">{{ run.hand_over }}</span></span>
+  {%- endif %}
+  {%- if feedback_cases is not none %}
+  <span class="run-meta__line">{% if feedback_cases %}{% for fc in feedback_cases %}<a href="/feedback/cases/{{ fc.id }}" class="tabular">Feedback Case {{ fc.short_id }}</a> {{ chip(status_names[fc.status], status_tones[fc.status]) }} {% endfor %}{% else %}<span class="muted">No Feedback Case yet.</span>{% endif %}
+    <a class="link-action" href="/conversations/{{ run.conversation.id }}/feedback">{{ icon("feedback") }}Mark as incorrect</a></span>
+  {%- endif %}
+  {%- if run.history_cut %}<span class="run-meta__line muted">Only the latest steps are shown.</span>{% endif %}
+  {%- if run.source == "step log" %}<span class="run-meta__line muted">Step log only: the agent's saved state is no longer kept for this Conversation.</span>{% endif %}
+</div>
