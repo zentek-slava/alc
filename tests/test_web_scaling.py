@@ -247,3 +247,57 @@ def test_without_dev_tools_the_demo_is_a_recording_and_never_observes(env):
         assert 'id="burst"' not in page and "hx-get" not in page.split("<main", 1)[1]
         assert "The Live page shows this system's numbers." in page
         assert off.get("/architecture/scaling/live?sent=20").status_code == 404
+
+
+def test_a_recorded_burst_replays_through_every_later_step(client, env):
+    """The fixture (system_scene.REPLAY_FRAMES) drives the page like a real burst: the
+    same view, phrases, steps and phase, one frame per refresh, deterministic."""
+    from alc.web.system_scene import REPLAY_FRAMES, replay_frame
+    from tests.test_web import scene_of, scene_update
+
+    page = client.get("/architecture/scaling").text
+    assert re.search(
+        r'href="/architecture/scaling\?replay=\d+#step=3">replay a recorded burst', page
+    )
+
+    phases = []
+    for frame in range(len(REPLAY_FRAMES)):
+        r = client.get(f"/architecture/scaling/live?frame={frame}")
+        assert r.status_code == (286 if frame == len(REPLAY_FRAMES) - 1 else 200)
+        update = scene_update(r.text)
+        phases.append(update["phase"])
+        depth, ready, wanted = replay_frame(frame, 2, 6, 50)
+        tiles = update["steps"][0]["tiles"]
+        assert tiles["depth"] == depth and tiles["mode"] == "replayed"
+        assert tiles["replicas"] == (str(ready) if ready >= wanted else f"{ready} of {wanted}")
+        assert len(update["series"]["depth"]) == frame + 2
+        assert update["series"]["depth"][-1] == [(frame + 1) * 5, depth]
+    # queue fills, Workers scale up, the queue drains, scale back down: in this order
+    assert phases == [2, 3, 3, 4, 4, 4, 5, 5, 5]
+    last = scene_update(client.get("/architecture/scaling/live?frame=99").text)
+    assert last["steps"][5]["tiles"]["replicas"] == "2"  # back at the floor
+    assert last["steps"][3]["state"]["pal"] == {}
+
+    page = client.get("/architecture/scaling?frame=2").text
+    assert "Replayed recording" in page and "Observed now" not in page
+    assert 'hx-get="/architecture/scaling/live?frame=2"' in page
+    assert scene_of(page)["steps"][3]["state"]["pal"] == {
+        "w3": "blue",
+        "w4": "blue",
+        "w5": "amber",
+        "w6": "amber",
+    }
+    started = int(datetime.now(UTC).timestamp()) - 11  # two refreshes ago
+    page = client.get(f"/architecture/scaling?replay={started}").text
+    assert f'hx-get="/architecture/scaling/live?replay={started}"' in page
+    assert '"phase":3' in re.search(r'id="scaling-data">(.*?)</script>', page, re.S)[1]
+    assert env.burst.inserted == []  # nothing was sent
+
+
+def test_the_replay_is_a_developer_tool(env):
+    with make_client(env, dev_tools=False) as off:
+        login(off)
+        page = off.get("/architecture/scaling?frame=3").text
+        assert "Recorded sequence" in page and "Replayed" not in page
+        assert "replay a recorded burst" not in page
+        assert off.get("/architecture/scaling/live?frame=3").status_code == 404

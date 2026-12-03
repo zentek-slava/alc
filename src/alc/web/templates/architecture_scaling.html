@@ -12,7 +12,7 @@
   <script src="/static/js/scaling-demo.js" defer></script>{% endblock %}
 {% block content_class %} content--steps has-stepper{% endblock %}
 {% block content %}
-{% if sent is not none %}{{ toast(sent ~ " test mails queued. The steps now follow what is observed.", "green") }}{% endif %}
+{% if sent is not none and not replayed %}{{ toast(sent ~ " test mails queued. The steps now follow what is observed.", "green") }}{% endif %}
 {% if removed is not none %}{{ toast(removed ~ " burst mails removed.", "green") }}{% endif %}
 <div class="live" id="architecture-live"{% if live %} data-live{% endif %}>
   <section class="panel lesson" aria-labelledby="page-title">
@@ -23,8 +23,9 @@
       </div>
       <h1 id="page-title">How the Workers scale</h1>
       <p class="lesson__meta">
-        {% if live %}{{ chip("Observed now", "blue") }}<span class="muted">Real burst mail was sent; every number is what the queue and Kubernetes report now. The steps move on when the next stage is observed.</span> <a href="/architecture/scaling">Back to the recorded sequence</a>
-        {% else %}{{ chip("Recorded sequence", "sand") }}<span class="muted">Invented numbers that follow the real scaling rule. {% if dev_tools %}Step 2 can send a real burst.{% else %}The Live page shows this system's numbers.{% endif %}</span>{% endif %}
+        {% if replayed %}{{ chip("Replayed recording", "amber") }}<span class="muted">Developer tool: a recorded burst of {{ sent }} test mails, replayed one frame every 5 seconds through the code that shows a real one. Nothing is sent and no number is this system's.</span> <a href="/architecture/scaling">Back to the recorded sequence</a>
+        {% elif live %}{{ chip("Observed now", "blue") }}<span class="muted">Real burst mail was sent; every number is what the queue and Kubernetes report now. The steps move on when the next stage is observed.</span> <a href="/architecture/scaling">Back to the recorded sequence</a>
+        {% else %}{{ chip("Recorded sequence", "sand") }}<span class="muted">Invented numbers that follow the real scaling rule. {% if dev_tools %}Step 2 can send a real burst; or <a href="/architecture/scaling?replay={{ replay_start }}#step=3">replay a recorded burst</a> to see the steps move on by themselves.{% else %}The Live page shows this system's numbers.{% endif %}</span>{% endif %}
         <span class="stale-note">{{ status("unknown", "Could not refresh; it will retry automatically.") }}</span>
       </p>
     </header>
@@ -37,7 +38,7 @@
   </section>
   {{ scene_data(scene) }}
   <script type="application/json" id="scaling-data">{{ {"series": series, "live": live, "phase": phase}|json_island }}</script>
-  {% if live %}{{ live_refresh("/architecture/scaling/live?sent=" ~ sent, 5) }}{% endif %}
+  {% if live and not replay_done %}{{ live_refresh("/architecture/scaling/live?" ~ live_query, 5) }}{% endif %}
 </div>
 {% endblock %}
 {% block aside_class %}{% if dev_tools %} content__aside--two{% endif %}{% endblock %}

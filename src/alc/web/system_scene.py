@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from alc.runtime import STOPPING
 from alc.status import components as c
@@ -931,6 +931,7 @@ def scaling_document(
     live: ScalingView | None = None,
     sent: int | None = None,
     can_send: bool = False,
+    replayed: bool = False,
 ) -> SceneDocument:
     """The six steps. Without `live` (and `sent`) the numbers are a recorded sequence:
     invented, shaped by the real rule. With them every step shows what is observed now;
@@ -1026,7 +1027,8 @@ def scaling_document(
                 ("Floor / ceiling", f"{floor} / {ceiling}"),
                 ("Rule", rule),
             )
-            notes = (Note("Observed now", live.phrase, "blue", "i"),)
+            label = "Replayed recording" if replayed else "Observed now"
+            notes = (Note(label, live.phrase, "amber" if replayed else "blue", "i"),)
         elif i == 0:
             notes = (
                 Note(
@@ -1058,7 +1060,9 @@ def scaling_document(
                     "depth": depth,
                     "replicas": f"{ready}" if not starting else f"{ready} of {ready + starting}",
                     "processed": f"{processed} of {burst}",
-                    "mode": "observed now" if observed else "recorded",
+                    "mode": ("replayed" if replayed else "observed now")
+                    if observed
+                    else "recorded",
                 },
                 links=(Link("Worker scaling, live", "/architecture#scaling"),) if i == 5 else (),
                 key=short,
@@ -1107,3 +1111,58 @@ def recorded_series(floor: int, ceiling: int, burst: int = RECORDED_BURST) -> di
         "max_replicas": ceiling,
         "floor": floor,
     }
+
+
+# --- a recorded burst, replayed (developer tool and tests) ---------------------------------
+
+REPLAY_STEP_SECONDS = 5  # one frame per refresh of the page
+# (share of the burst still waiting, replicas ready, replicas wanted); "floor" / "want"
+# stand for the configured floor and what the rule asks for at the burst's peak.
+REPLAY_FRAMES: tuple[tuple[float, str, str], ...] = (
+    (0.9, "floor", "floor"),  # the burst waits; nothing asked for yet
+    (0.96, "floor", "want"),  # KEDA asked for more
+    (0.8, "half", "want"),  # some have started
+    (0.62, "want", "want"),  # all ready: the queue drains
+    (0.3, "want", "want"),
+    (0.06, "want", "want"),
+    (0.0, "want", "want"),  # empty: the scale-down window runs
+    (0.0, "want", "want"),
+    (0.0, "floor", "floor"),  # back at the floor
+)
+
+
+@dataclass(frozen=True)
+class ReplaySample:
+    """One frame as a scaling sample: seconds since the burst, depth, running Workers."""
+
+    seconds: int
+    queue_depth: int
+    workers: int
+
+
+def replay_frame(frame: int, floor: int, ceiling: int, burst: int) -> tuple[int, int, int]:
+    """(waiting, ready, wanted) of one frame of the recorded burst. Deterministic."""
+    share, ready, wanted = REPLAY_FRAMES[max(0, min(frame, len(REPLAY_FRAMES) - 1))]
+    want = _wanted(round(burst * 0.96), floor, ceiling)
+    counts = {"floor": floor, "want": want, "half": floor + max(1, (want - floor) // 2)}
+    return round(burst * share), min(counts[ready], want), counts[wanted]
+
+
+def replay_view(frame: int, floor: int, ceiling: int, burst: int) -> ScalingView:
+    """The frame as the strip's view, with the same phrases as the real one."""
+    from alc.status.scaling import _phrase
+
+    depth, ready, wanted = replay_frame(frame, floor, ceiling, burst)
+    phrase, tone = _phrase(ready, wanted, floor, ceiling, depth)
+    return ScalingView(ready, wanted, floor, ceiling, depth, phrase, tone)
+
+
+def replay_samples(frame: int, floor: int, ceiling: int, burst: int) -> list[ReplaySample]:
+    """The samples up to and including `frame`, one per REPLAY_STEP_SECONDS, after a
+    calm one before the burst."""
+    last = max(0, min(frame, len(REPLAY_FRAMES) - 1))
+    out = [ReplaySample(0, 0, floor)]
+    for i in range(last + 1):
+        depth, ready, _ = replay_frame(i, floor, ceiling, burst)
+        out.append(ReplaySample((i + 1) * REPLAY_STEP_SECONDS, depth, ready))
+    return out

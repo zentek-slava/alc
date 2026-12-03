@@ -92,10 +92,14 @@ from alc.web.security import (
 )
 from alc.web.services import WebServices
 from alc.web.system_scene import (
+    REPLAY_FRAMES,
+    REPLAY_STEP_SECONDS,
     component_pairs,
     live_document,
     live_update,
     recorded_series,
+    replay_samples,
+    replay_view,
     scaling_document,
     scaling_phase,
     walkthrough_document,
@@ -831,46 +835,94 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         update = {"steps": _walkthrough(components)["steps"]}
         return render(request, "_scene_update.html", update=update)
 
+    REPLAY_BURST = 50
+
+    def _replay_frame(request: Request) -> int | None:
+        """Which frame of the recorded burst to show: `frame=N` names one; `replay=<unix
+        seconds>` is when the replay began, one frame per refresh. Developer tools only."""
+        if not _dev_burst(request):
+            return None
+        frame, started = _int_param(request, "frame"), _int_param(request, "replay")
+        if frame is not None:
+            return min(frame, len(REPLAY_FRAMES) - 1)
+        if started is None:
+            return None
+        elapsed = max(0, int(datetime.now(UTC).timestamp()) - started)
+        return min(elapsed // REPLAY_STEP_SECONDS, len(REPLAY_FRAMES) - 1)
+
     async def _scaling_demo(request: Request, sent: int | None) -> dict:
-        """The Scaling demo's context: the recorded sequence, or after a burst was sent
-        with the developer tool, what is observed now."""
+        """The Scaling demo's context: the recorded sequence; after a burst was sent with
+        the developer tool, what is observed now; or a recorded burst replayed frame by
+        frame through the same code (developer tool: it shows the later steps where no
+        Worker scales, and makes them testable)."""
         dev_tools = _dev_burst(request)
         floor = settings.worker_min_replicas if settings.worker_min_replicas is not None else 2
         ceiling = max(settings.worker_max_replicas or 6, floor)
         observed = None
-        samples: list = []
-        if dev_tools and sent is not None:
+        series = None
+        frame = _replay_frame(request)
+        if frame is not None:
+            sent = REPLAY_BURST
+            observed = replay_view(frame, floor, ceiling, sent)
+            samples = replay_samples(frame, floor, ceiling, sent)
+            series = {
+                "depth": [[x.seconds, x.queue_depth] for x in samples],
+                "replicas": [[x.seconds, x.workers] for x in samples],
+                "max_depth": sent,
+                "max_replicas": ceiling,
+                "floor": floor,
+            }
+        elif dev_tools and sent is not None:
             components = await _components(request)
             observed = await _scaling(request, components)
             history = svc(request).scaling_history
+            samples = []
             if observed is not None and history is not None:
                 try:
                     async with asyncio.timeout(3):
                         samples = await history(SCALING_WINDOW)
                 except Exception as exc:
                     log.warning("scaling_history_failed", error=type(exc).__name__)
+            if observed is not None:
+                start = samples[0].at if samples else datetime.now(UTC)
+                series = {
+                    "depth": [
+                        [round((x.at - start).total_seconds()), x.queue_depth or 0] for x in samples
+                    ],
+                    "replicas": [
+                        [round((x.at - start).total_seconds()), x.workers] for x in samples
+                    ],
+                    "max_depth": max([sent or 0, *(x.queue_depth or 0 for x in samples)]),
+                    "max_replicas": ceiling,
+                    "floor": floor,
+                }
         live = observed is not None
         document = scaling_document(
-            floor, ceiling, live=observed, sent=sent if live else None, can_send=dev_tools
+            floor,
+            ceiling,
+            live=observed,
+            sent=sent if live else None,
+            can_send=dev_tools,
+            replayed=frame is not None,
         ).to_dict()
         if live:
-            start = samples[0].at if samples else datetime.now(UTC)
-            series = {
-                "depth": [
-                    [round((x.at - start).total_seconds()), x.queue_depth or 0] for x in samples
-                ],
-                "replicas": [[round((x.at - start).total_seconds()), x.workers] for x in samples],
-                "max_depth": max([sent or 0, *(x.queue_depth or 0 for x in samples)]),
-                "max_replicas": ceiling,
-                "floor": floor,
-            }
             phase = scaling_phase(observed.queue_depth, observed.ready, observed.desired, floor)
         else:
             series, phase = recorded_series(floor, ceiling), None
+        query = ""
+        if frame is not None:
+            started = _int_param(request, "replay")
+            query = f"replay={started}" if started is not None else f"frame={frame}"
+        elif live:
+            query = f"sent={sent}"
         return dict(
             scene=document,
             series=series,
             live=live,
+            replayed=frame is not None,
+            replay_done=frame is not None and frame >= len(REPLAY_FRAMES) - 1,
+            live_query=query,
+            replay_start=int(datetime.now(UTC).timestamp()),
             phase=phase,
             observed=observed,
             sent=sent if live else None,
@@ -899,7 +951,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             "series": context["series"],
             "phase": context["phase"],
         }
-        return render(request, "_scene_update.html", update=update)
+        # 286 ends the polling: the replayed recording has reached its last frame
+        status_code = 286 if context["replay_done"] else 200
+        return render(request, "_scene_update.html", status_code=status_code, update=update)
 
     async def _burst_form(request: Request):
         """The form of a burst action, or a 404 page while dev tools are off."""
