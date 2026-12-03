@@ -401,6 +401,7 @@ tr:hover .row-link { text-decoration: underline; }
 
 /* Column widths of the fixed-layout tables: the subject or title takes what is left. */
 .col-time { width: 8.5rem; }
+.col-fb-run { width: 10.5rem; }
 .col-sender { width: 20%; }
 .col-category { width: 13.5rem; }
 .col-state { width: 13.5rem; }
@@ -1177,6 +1178,8 @@ tr.is-selected td { background: var(--green-100); }
 @media (min-width: 1700px) {
   :root { --nav-w: 18rem; --aside-w: 24rem; --gutter: var(--s-5); }
   body { font-size: var(--text-lg); }
+  .col-time { width: 10rem; }
+  .col-fb-run { width: 11.5rem; }
   .stepper__title { font-size: 1.1875rem; }
   .detail { grid-template-columns: minmax(0, 1fr) minmax(37.5rem, 42%); }
   .detail__aside { grid-template-columns: 1fr 1fr; align-items: start; }

@@ -30,7 +30,7 @@
 </dl>
 {% endif %}
 {% if history %}
-{% call table([("Run", "col-time nowrap"), ("Started by", "col-fb-by hide-narrow"), ("Score", "col-fb-score nowrap"), ("Change", "col-fb-change nowrap"), ("Regressions", "col-fb-regressions"), ("Cost", "col-fb-cost num nowrap"), ("Prompts and knowledge", "col-fb-prompts hide-narrow")], caption="Benchmark runs", extra_class="table--fixed table--stack") %}
+{% call table([("Run", "col-fb-run nowrap"), ("Started by", "col-fb-by hide-narrow"), ("Score", "col-fb-score nowrap"), ("Change", "col-fb-change nowrap"), ("Regressions", "col-fb-regressions"), ("Cost", "col-fb-cost num nowrap"), ("Prompts and knowledge", "col-fb-prompts hide-narrow")], caption="Benchmark runs", extra_class="table--fixed table--stack") %}
   {% for row in history %}
   {% set run = row.run %}
   {% set t = run.totals or {} %}
