@@ -4,14 +4,23 @@ a mutation property test.
 
 Seeded synthetic cases register a person, an e-mail address, a company, a street, a
 town, a postcode, a customer number, a service point and a phone number, and write every
-one of them into the mail through mutations, alone and combined:
+one of them into the mail through mutations, alone and combined. The value shapes: a
+person with a distinctive, short or generic surname; a company of a distinctive word
+and a trade, of generic words only, or of a distinctive word and several generic ones
+("Wiesel Bau Service Nord GmbH"); a street with a distinctive or a generic name; a town
+of one distinctive or generic word, "Bad" and a word, or a generic head with an
+addition ("Halle (Saale)", "Hof/Saale", "Halle an der Quell"); a customer number of
+digits (also with leading zeros) or an id with letters or a slash ("S-502", "K4711",
+"L 815", "47/11"). The mutations:
 
     as registered; lower or upper case; joined without spaces; camel-joined;
     hyphenated; split by a line break or a space inside a word at a morpheme boundary;
     letters glued directly before or after; a cue glued before a number; separators
     between digits; leading zeros dropped; the house number dropped; the legal form
     dropped; umlauts respelled (ä as ae or a, ß as ss); and for an e-mail address the
-    "(at)" spelling, the local part or the domain alone.
+    "(at)" spelling, the local part or the domain alone; a run of two or more of a
+    company's words that is not the whole name; a town's head without its addition;
+    an id's digits alone, also after a cue compound ("Standortnummer 502").
 
 The pseudonymiser runs as the worker runs it (register, run, model pass, run, verify),
 with **no model spans**: the guarantee must not depend on the model. For every case:
@@ -23,19 +32,23 @@ with **no model spans**: the guarantee must not depend on the model. For every c
 (the rule docs/compliance/checklist.md states):
 
 - every variant of five or more letters or digits (the whole value; a person's full
-  name; the company with and without its legal form; the street with and without its
-  house number; a multi-word town; a distinctive name word; the e-mail address, its
+  name; the company with and without its legal form and every run of two or more of
+  its words; the street with and without its
+  house number; a multi-word town and each word of a town's addition; a distinctive
+  name word; an id with its letters and separators; the e-mail address, its
   local part and its domain; a number's or postcode's significant digits; a phone
   number's digits) as a substring of the squeezed text (case-folded, diacritics and
   umlaut spellings folded, everything but letters and digits removed), at no boundary;
 - a shorter distinctive word as a whole word (also at a capital inside a compound);
-- a town or company that is one generic word, written where it is the name ("in
-  Halle", "Firma Logistik"), as a whole word;
+- a town that is one generic word or has a generic head ("Halle", "Halle (Saale)"),
+  written where it is the name (not after an article, not joined by a hyphen), as a
+  whole word;
 - a person's surname equal to a generic word ("Damm", "Hof"), written as a name, as a
   capitalised whole word not joined by a hyphen;
 - a number of three or four significant digits as a digit run with up to three
   separators between the digits, not inside a longer digit run (letters glued count);
-  one or two digits after an identifier cue.
+  one or two digits directly after an identifier cue; for an id with letters, the
+  same for its digits alone.
 
 What falls outside these definitions is a documented limit (a short word glued into a
 compound, an ambiguous surname in lower case, a one- or two-digit number without a cue).
@@ -81,6 +94,8 @@ GENERIC_STREETS = [["Am", "Damm"], ["Am", "Ring"], ["Im", "Hof"], ["An", "der", 
 TOWN_HEADS = ["Quell", "Oster", "Kranz", "Heide", "Wiesen", "Möwen"]
 TOWN_TAILS = ["brück", "moor", "felde", "walde", "stedt", "hausen"]
 GENERIC_TOWNS = ["Halle", "Hof"]
+TOWN_ADDITIONS = ["(Saale)", "/Saale", "an der Quell", "(Oster)"]  # "Halle (Saale)"
+ID_PREFIXES = ["S-", "K", "SP-", "L "]  # ids with letters: "S-502", "K4711", "L 815"
 
 
 @dataclass
@@ -89,6 +104,7 @@ class Value:
     words: list[list[str]]  # each word as its parts (morphemes), joined without a gap
     legal: str = ""  # companies
     house: str = ""  # streets
+    addition: str = ""  # towns: "(Saale)", "/Saale", "an der Quell"
     generic: bool = False  # every word generic (companies, streets, towns)
     ambiguous: bool = False  # a person's surname equal to a generic word
 
@@ -98,6 +114,8 @@ class Value:
             out += " " + self.house
         if self.legal:
             out += " " + self.legal
+        if self.addition:
+            out += ("" if self.addition.startswith("/") else " ") + self.addition
         return out
 
 
@@ -114,10 +132,14 @@ def _person(rng) -> tuple[Value, str, str]:
 
 
 def _company(rng) -> Value:
-    if rng.random() < 0.3:
+    roll = rng.random()
+    if roll < 0.3:
         words, legal = rng.choice(GENERIC_COMPANIES)
         return Value("company", [[w] for w in words], legal=legal, generic=True)
     head = [rng.choice(COMPANY_HEADS), rng.choice(COMPANY_TAILS)]
+    if roll < 0.5:  # a distinctive word and several generic ones: "Wiesel Bau Service Nord"
+        words, _ = rng.choice(GENERIC_COMPANIES)
+        return Value("company", [head] + [[w] for w in words], legal=rng.choice(LEGAL))
     return Value("company", [head, [rng.choice(TRADES)]], legal=rng.choice(LEGAL))
 
 
@@ -132,11 +154,21 @@ def _street(rng) -> Value:
 
 def _town(rng) -> Value:
     roll = rng.random()
-    if roll < 0.25:
+    if roll < 0.15:
         return Value("town", [[rng.choice(GENERIC_TOWNS)]], generic=True)
+    if roll < 0.3:  # a generic head with an addition: "Halle (Saale)", "Hof/Saale"
+        return Value(
+            "town", [[rng.choice(GENERIC_TOWNS)]], generic=True, addition=rng.choice(TOWN_ADDITIONS)
+        )
     if roll < 0.4:
         return Value("town", [["Bad"], [rng.choice(TOWN_HEADS), rng.choice(TOWN_TAILS)]])
     return Value("town", [[rng.choice(TOWN_HEADS), rng.choice(TOWN_TAILS)]])
+
+
+def _significant(number: str) -> str:
+    """The digits of a registered number, leading zeros dropped ("S-0502" -> "502")."""
+    digits = re.sub(r"\D", "", number)
+    return digits.lstrip("0") or digits
 
 
 def _digits(rng, n: int) -> str:
@@ -148,12 +180,14 @@ def _digits(rng, n: int) -> str:
 WORD_MUTATIONS = [
     "lower", "upper", "joined", "camel", "hyphen", "split", "glue_before", "glue_after", "umlaut",
 ]  # fmt: skip
-NUMBER_MUTATIONS = ["digit_sep", "glue_before", "glue_after", "cue_glued", "zeros_dropped"]
+NUMBER_MUTATIONS = [
+    "digit_sep", "glue_before", "glue_after", "cue_glued", "zeros_dropped", "digits_only",
+]  # fmt: skip
 MUTATIONS = {
     "person": WORD_MUTATIONS,
-    "company": [*WORD_MUTATIONS, "no_legal_form"],
+    "company": [*WORD_MUTATIONS, "no_legal_form", "partial_run"],
     "street": [*WORD_MUTATIONS, "no_house_number"],
-    "town": WORD_MUTATIONS,
+    "town": [*WORD_MUTATIONS, "head_only"],
     "postcode": ["digit_sep", "glue_before", "glue_after", "zeros_dropped"],
     "number": NUMBER_MUTATIONS,
     "service_point": ["digit_sep", "cue_glued"],
@@ -176,7 +210,13 @@ def _respell(text: str, rng) -> str:
 
 def mutate_words(v: Value, chosen: list[str], rng) -> str:
     words = [list(w) for w in v.words]
-    legal = "" if "no_legal_form" in chosen else v.legal
+    if "partial_run" in chosen and len(words) >= 3:
+        i = rng.randrange(0, len(words) - 1)
+        j = rng.randrange(i + 1, min(len(words), i + 3))
+        if (i, j) == (0, len(words) - 1):
+            i += 1
+        words = words[i : j + 1]  # a run of two or more of its words, not the whole name
+    legal = "" if {"no_legal_form", "partial_run"} & set(chosen) else v.legal
     house = "" if "no_house_number" in chosen else v.house
     if "split" in chosen:
         options = [(i, k) for i, w in enumerate(words) for k in range(1, len(w))]
@@ -196,6 +236,8 @@ def mutate_words(v: Value, chosen: list[str], rng) -> str:
         body += ("" if "joined" in chosen or "camel" in chosen else " ") + house
     if legal:
         body += " " + legal
+    if v.addition and "head_only" not in chosen:
+        body += ("" if v.addition.startswith("/") else " ") + v.addition
     if "lower" in chosen:
         body = body.lower()
     elif "upper" in chosen:
@@ -217,7 +259,9 @@ def _separate(digits: str, rng) -> str:
 
 
 def mutate_number(digits: str, registered: str, chosen: list[str], rng, cue: str) -> str:
-    body = digits if "zeros_dropped" in chosen else registered
+    body = digits if {"zeros_dropped", "digits_only"} & set(chosen) else registered
+    if "digits_only" in chosen and rng.random() < 0.5:
+        cue = rng.choice(["Standortnummer", "Kundennummer", "Standort"])  # cue compounds
     if "digit_sep" in chosen:
         body = _separate(body, rng)
     if "glue_after" in chosen:
@@ -264,6 +308,9 @@ def generate(rng: random.Random) -> Case:
     postcode = rng.choice(["0", ""]) + _digits(rng, 5 if True else 4)
     postcode = postcode[:5]
     number = rng.choice(["", "", "00"]) + _digits(rng, rng.randint(3, 9))
+    if rng.random() < 0.35:  # an id with letters or a separator: "S-502", "K4711", "47/11"
+        n = _digits(rng, rng.randint(3, 4))
+        number = rng.choice([*[x + n for x in ID_PREFIXES], n[:2] + "/" + n[2:]])
     service_point = _digits(rng, rng.randint(1, 2))
     town_word = "".join(town.words[-1]).lower()
     email = f"{first.lower()}.{surname.lower()}@kontor-{town_word}.example"
@@ -288,7 +335,7 @@ def generate(rng: random.Random) -> Case:
         "street": mutate_words(street, m["street"], rng),
         "town": mutate_words(town, m["town"], rng),
         "postcode": mutate_number(postcode.lstrip("0"), postcode, m["postcode"], rng, "PLZ"),
-        "number": mutate_number(number.lstrip("0"), number, m["number"], rng, "Kundennummer"),
+        "number": mutate_number(_significant(number), number, m["number"], rng, "Kundennummer"),
         "service_point": mutate_number(
             service_point, service_point, m["service_point"], rng, "Servicepunkt"
         ),
@@ -451,9 +498,14 @@ def leaks(case: Case, p: Pseudonymiser, stored: list[str]) -> list[str]:
     core = " ".join("".join(w) for w in company.words)
     sub("company:full", company.text())
     sub("company:core", core)
+    flat = ["".join(w) for w in company.words]
+    for i in range(len(flat)):
+        for j in range(i + 1, len(flat)):
+            sub("company:run", " ".join(flat[i : j + 1]))  # every run of two or more words
+    generic_words = {w for words, _ in GENERIC_COMPANIES for w in words}
     for w in company.words:
         word = "".join(w)
-        if not company.generic and word not in TRADES:
+        if not company.generic and word not in TRADES and word not in generic_words:
             sub("company:word", word)
     # street
     sub("street:full", street.text())
@@ -461,7 +513,12 @@ def leaks(case: Case, p: Pseudonymiser, stored: list[str]) -> list[str]:
     if not street.generic:
         sub("street:word", "".join(street.words[0]))
     # town
-    town_text = town.text()
+    town_text = "".join(town.words[0])
+    if town.addition:
+        sub("town:full", town.text())
+        for word in re.findall(r"[^\W_]+", town.addition):
+            if word not in ("an", "der"):
+                sub("town:addition", word)
     if town.generic:
         # where it is the name: not after an article, not joined by a hyphen (limits)
         for m in re.finditer(rf"(?<![\w-]){re.escape(town_text)}(?![\w-])", text, re.I):
@@ -483,7 +540,9 @@ def leaks(case: Case, p: Pseudonymiser, stored: list[str]) -> list[str]:
     sub("email:label", domain.split(".")[0])
     # numbers
     for kind, registered in case.numbers.items():
-        significant = registered.lstrip("0") or registered
+        significant = _significant(registered)
+        if not registered.isdigit():
+            sub(f"{kind}:id", registered)  # the whole id, separators and letters too
         if len(significant) >= LONG:
             sub(f"{kind}:digits", significant)
         elif len(significant) >= 3:
@@ -519,6 +578,24 @@ def test_the_mutation_set_covers_every_value_kind_and_mutation(generated):
             assert seen[(kind, m)] >= 10, (kind, m, seen[(kind, m)])
     combined = sum(1 for case, *_ in generated for ms in case.mutations.values() if len(ms) >= 2)
     assert combined >= 300
+    # the value shapes of the fourth review, each generated often enough
+    shapes = Counter()
+    for case, *_ in generated:
+        number, town = case.numbers["number"], case.values["town"]
+        company = case.values["company"]
+        shapes["id with letters"] += any(c.isalpha() for c in number)
+        shapes["id with a slash"] += "/" in number
+        shapes["town with an addition"] += bool(town.addition)
+        shapes["company: distinctive and generic words"] += (
+            not company.generic and len(company.words) >= 3
+        )
+    for shape in (
+        "id with letters",
+        "id with a slash",
+        "town with an addition",
+        "company: distinctive and generic words",
+    ):
+        assert shapes[shape] >= 10, (shape, shapes[shape])
 
 
 def test_every_mutated_case_is_blocked_or_stores_no_registered_variant(generated):

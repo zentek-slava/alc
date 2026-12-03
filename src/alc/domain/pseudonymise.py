@@ -68,52 +68,77 @@ The layers, in order:
    placeholders. A hit, a place it cannot decide, or a value it cannot check is a leak;
    the caller then stores no text at all.
 
-What the verifier guarantees, without the model (proven by the seeded mutation test
-tests/test_pseudonymisation_mutations.py: 400 cases, every value kind, every mutation
-alone and combined, no model spans; every case is blocked or stores no registered
-variant): (a) a registered variant of five or more letters or digits is a leak anywhere
-as a substring, glued to anything: the whole value, a person's full name and every run
-of two or more of its words, each distinctive name word, the company with and without
-its legal forms and every run of its significant words, the street with and without its
-house number (also as "...str."), the town, the e-mail address, its local part (unless a
-role word such as "info") and its domain; (b) a shorter variant is a leak as a whole
-word, also at a capital inside a compound and with the endings s, es, n, en; (c) a
-person's name word equal to a generic word or a word the agent reads ("Damm", "Hof",
+What the verifier guarantees, without the model, holds for exactly the value shapes and
+written forms the tests enumerate (tests/test_pseudonymisation_mutations.py: 400 seeded
+cases, every shape and written form alone and combined, no model spans; and the review
+reproductions in tests/test_pseudonymise.py): for these, every case is blocked or stores
+no registered value. Value shapes: a person of a first name and a distinctive, short
+(under five letters) or generic surname; a company of a distinctive word and a trade, of
+generic words only, or of a distinctive word and several generic words, with a legal
+form; a street of a distinctive or generic name and a house number; a town of one
+distinctive or generic word, of "Bad" and a word, or of a generic head with an addition
+("Halle (Saale)", "Hof/Saale", "Halle an der Quell"); a postcode; a customer number of
+three to nine digits, also with leading zeros, or an id with letters or a slash
+("S-502", "K4711", "L 815", "47/11"); a service point of one or two digits; an e-mail
+address; a phone number. Written forms: as registered; in lower or upper case; joined,
+camel-joined or hyphenated; split by a space or a line break inside a word; with letters
+glued before or after; with umlauts respelled (ä as ae or a, ß as ss); without the legal
+form or the house number; a run of two or more of a company's words; a town's head
+without its addition; an e-mail address with "(at)", or its local part or domain alone;
+a number with separators between its digits, without its leading zeros, with a cue glued
+before it, or an id's digits alone (also after "Standortnummer"); a surname the agent
+reads beside a replaced first name or address ("Freitag, Anna"). How it checks them, in
+its own squeezed form of the text (case folded, diacritics and the umlaut spellings
+ä/ae/a and ß/ss folded, every character that is not a letter or digit removed), excusing
+a hit only inside this case's placeholders: (a) a registered variant of five or more
+letters or digits is a leak anywhere as a substring; (b) a shorter variant is a leak as
+a whole word, also at a capital inside a compound and with the endings s, es, n, en; (c)
+a person's name word equal to a generic word or a word the agent reads ("Damm", "Hof",
 "Freitag") is a leak where it stands as a name (after a salutation, greeting or closing,
-in a signature, capitalised outside a common phrase); a company, street or town that is
-a single generic word ("Logistik", "Am Damm", "Halle") is a leak where it stands as the
-name (after a postcode, in an address line, after "in", "aus", "nach", "bei", "von",
-"Baustelle", "Firma", on a line of its own) and is not checked where it is the common
-word (after an article: "in der Halle", "auf dem Hof"; beside a word the agent reads; in
-a hyphen compound); where neither can be decided the case is blocked as unchecked; (d) a
-registered number, postcode or phone number of five or more significant digits is a leak
-as a substring (letters glued, any separators, leading zeros dropped); one of three or
-four significant digits is a leak as a digit run with up to three separators between its
+in a signature, beside a replaced name or address); a town that is a single generic
+word, and each generic word of a longer town name ("Halle", "Halle (Saale)"), is a leak
+where it stands as the name (after a postcode, after a house number and a comma, after
+"in", "aus", "nach", "bei", "von", "Baustelle", "Firma", on a line of its own) and is
+not checked where it is the common word (after an article, beside a word the agent
+reads, in a hyphen compound); where neither can be decided the case is blocked as
+unchecked; (d) a registered number of five or more significant digits is a leak as a
+substring; of three or four, as a digit run with up to three separators between its
 digits that is not part of a longer digit run, letters glued included; three digits are
 excused only wholly inside a date, time or quantity with no letter glued to them, four
-digits never; one or two digits are a leak only after an identifier cue (Kunde, Kd.-Nr.,
-Servicepunkt, Auftrag, Standort, Nr. ..., also glued: "Kunde12"); (e) e-mail addresses,
-URLs, IBANs, phone numbers, order and tax numbers, unknown postcodes, long digit runs, a
-name after Herr/Frau, a large German city and a word mixing Latin with letters of
-another script are leaks wherever they are not this case's placeholders.
+never; one or two digits are a leak only directly after an identifier cue (Kunde,
+Kd.-Nr., Servicepunkt, Auftrag, Standort, Nr. ..., also glued: "Kunde12"); an id with
+letters is a leak as a whole, any separator standing for its own, and by its digits
+under the same rule; (e) e-mail addresses, URLs, IBANs, phone numbers, order and tax
+numbers, unknown postcodes, long digit runs, a name after Herr/Frau, a large German city
+and a word mixing Latin with letters of another script are leaks wherever they are not
+this case's placeholders. Pseudonymisation of any other value shape or written form is
+best effort (the replacer and the model pass), not a guarantee: a stored Feedback Case
+is therefore still treated as personal data, readable only behind the UI login and the
+skill API token.
 
 What it cannot guarantee (the same list as in docs/compliance/checklist.md and
 docs/architecture.md): (1) a name, company or place nobody registered that the patterns
 miss is found only by the model (recall is not perfect); (2) a registered word shorter
-than five letters glued into another word without a capital or derived from ("Kochbau"
-for Herr Koch, "Tölzer" for Tölz); (3) spellings beyond the folding: letters spaced out
-("K o c h"), misspellings ("Maier" for Meyer), a full transliteration into another
-script; (4) a person's ambiguous name word written as the common word: in lower case,
-after an article, inside a compound or hyphenated, or alone in capitals ("auf dem Hof",
-"der Damm", "Postmulde", "Damm-Baustelle" for Herr Damm or Herr Post), and a name word
-the agent reads in a common context ("Freitag, Mulde tauschen" for Frau Freitag); (5) a
-single generic word of a company, street or town in a common context or glued into
-another word ("die Logistik", "in der Halle" for the town Halle), and part of a generic
-street name ("Damm 5" for "Am Damm 5"); (6) a company with only generic words reordered,
-abbreviated or in part ("West Logistik", "BSN", "Service Nord" for "Bau Service Nord
-GmbH"); (7) a one- or two-digit registered number without a cue, and a number with its
-digit groups reordered ("11-47" for 4711); (8) an e-mail local part shorter than five
-characters on its own.
+than five letters glued into another word without a capital, glued to a digit, after a
+single capital, or derived ("Kochbau", "Koch2", "UKoch" for Herr Koch, "Tölzer" for
+Tölz); (3) spellings beyond the folding: letters spaced out ("K o c h"), misspellings
+("Maier" for Meyer), nicknames, a full transliteration into another script, and
+abbreviations other than "...str." ("Bahnhofspl.", "Kranzw.", "Neust."); (4) a person's
+ambiguous name word written as the common word: in lower case, after an article, inside
+a compound or hyphenated ("auf dem Hof", "der Damm", "Postmulde", "Damm-Baustelle" for
+Herr Damm or Herr Post), or where the stored string holds no other word, in any case
+("Damm", "DAMM." as a whole subject or field), and a name word the agent reads in a
+common context ("Freitag, Mulde tauschen", "bitte Freitag anrufen" for Frau Freitag);
+(5) a single generic word of a company, street or town in a common context, glued into
+another word, or in a genitive or derived form ("die Logistik", "in der Halle" for the
+town Halle, "Logistiks Mulde", "Hofer"); a generic word of a longer company or street
+name on its own ("Nord" of "Wiesel Bau Service Nord GmbH"); part of a generic street
+name ("Damm 5" for "Am Damm 5"); (6) a company with only generic words reordered or
+abbreviated ("West Logistik" for "Logistik West AG", "BSN" for "Bau Service Nord GmbH");
+(7) a one- or two-digit registered number without an identifier cue directly before it
+("Kunde ist 12", "Kunde (12)", or after a word not in the cue list: "KNR", "Kto",
+"Debitor", "customer"), and a number with its digit groups reordered ("11-47" for 4711);
+(8) an e-mail local part or domain label shorter than five characters on its own.
 """
 
 from __future__ import annotations
@@ -307,6 +332,35 @@ def _letter_beside(text: str, a: int, b: int, protected: list[tuple[int, int]]) 
         return text[i].isalpha() and not any(pa <= i < pb for pa, pb in protected)
 
     return (a > 0 and free(a - 1)) or (b < len(text) and free(b))
+
+
+def _town_place_word(form: str) -> bool:
+    """A word of a longer town name that is a generic word or a word the agent reads
+    ("Halle", "Hof", "Bad"), not a small connecting word ("am", "an der", "bei")."""
+    return (
+        len(form) >= 3
+        and (form in GENERIC_WORDS or form in KEEP_WORDS)
+        and form not in DETERMINERS
+        and form not in _CONNECTORS
+        and form not in PLACE_CUES
+    )
+
+
+def _sub_runs(indices: list[int]) -> list[tuple[int, int]]:
+    """Every (first, last) of two or more adjacent indices: [1, 2, 3, 5] gives (1, 2),
+    (1, 3), (2, 3)."""
+    out = []
+    runs: list[list[int]] = []
+    for k in indices:
+        if runs and k == runs[-1][-1] + 1:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    for run in runs:
+        for x in range(len(run)):
+            for y in range(x + 1, len(run)):
+                out.append((run[x], run[y]))
+    return out
 
 
 def _ascii_digits(text: str) -> str:
@@ -711,6 +765,23 @@ def name_context(text: str, a: int, b: int, keep: bool, genitive: bool = False) 
     return UNCLEAR
 
 
+def beside_placeholder(text: str, a: int, b: int, bases: set[str]) -> bool:
+    """Whether the capitalised word at text[a:b] stands right beside a name or address
+    placeholder ("Freitag, Sascha", "Sascha Freitag", "Freitag" on the line above a
+    placeholder street, "Freitag (Sascha)", "Freitag; kontakt1@..."): then it is part of
+    that name, address or contact block. Only spaces, one punctuation mark (, ; : | / (
+    < ) or one line break may stand between; not after an article ("am Freitag, Sascha
+    kommt")."""
+    if not text[a:b][:1].isupper():
+        return False
+    prev = _words_of(text[:a])[-1:]
+    if prev and base_form(prev[0]) in DETERMINERS:
+        return False
+    left = re.search(r"([^\W_]+)[ \t]*(?:[,;:|/)>][ \t]*|\r?\n[ \t>]*)?$", text[:a])
+    right = re.match(r"(?:[ \t]*[,;:|/(<]|[ \t]*\r?\n[ \t>]*|[ \t]+)[ \t]*([^\W_]+)", text[b:])
+    return any(m and base_form(m[1]) in bases for m in (left, right))
+
+
 _POSTCODE_BEFORE = re.compile(r"(?<!\d)\d{5}[ \t]*(?:\r?\n[ \t>]*)?$")
 _HOUSE_NUMBER_BEFORE = re.compile(r"\d{1,4}[ \t]?[a-zA-Z]?[ \t]*,[ \t]*$")
 
@@ -953,6 +1024,45 @@ class Pseudonymiser:
                 placeholder = self._token(form, kind, make_one, False)
             outs.append(_shape_case(word, placeholder))
             replaced = True
+        town_words = [k for k, m in enumerate(words) if not m[0].isdigit()]
+        if kind == CITY and len(town_words) >= 2:
+            # A generic word of a longer town name ("Halle" of "Halle (Saale)", "Hof" of
+            # "Hof/Saale"): a placeholder of its own, replaced where it stands as the
+            # name ("in Halle", "Am Ring 12, Halle"; place_context).
+            for k in town_words:
+                form = base_form(words[k][0])
+                if _town_place_word(form):
+                    if base_form(outs[k]) == form:
+                        outs[k] = self._remember(
+                            self._token("\x00" + form, kind, lambda: self._next(CITY), False)
+                        )
+                    self._places.setdefault(form, (outs[k], form in KEEP_WORDS))
+                    replaced = True
+        if kind == COMPANY and replaced:
+            # Two or more adjacent generic words beside a distinctive one ("Bau Service
+            # Nord" of "Wiesel Bau Service Nord GmbH") get one placeholder in the name's
+            # own placeholder, so the company's signature does not keep them.
+            run: list[int] = []
+            for k in [*range(len(words)), -1]:
+                form = base_form(words[k][0]) if k >= 0 else ""
+                plain = (
+                    k >= 0
+                    and form not in LEGAL_FORMS
+                    and form not in _CONNECTORS
+                    and not words[k][0].isdigit()
+                    and base_form(outs[k]) == form
+                )
+                if plain:
+                    run.append(k)
+                    continue
+                if len(run) >= 2:
+                    core = " ".join(base_form(words[i][0]) for i in run)
+                    outs[run[0]] = self._remember(
+                        self._token("\x00" + core, kind, lambda: self._next(COMPANY), False)
+                    )
+                    for i in run[1:]:
+                        outs[i] = ""
+                run = []
         significant = [
             k
             for k, m in enumerate(words)
@@ -1000,14 +1110,15 @@ class Pseudonymiser:
             spans |= {(i, j) for i in ends for j in ends if i < j and j - i <= 5}
         elif kind == COMPANY and significant:
             spans.add((significant[0], significant[-1]))
-            run: list[int] = []
-            for k in [*significant, -1]:
-                if run and k != run[-1] + 1:
-                    if len(run) >= 2:
-                        spans.add((run[0], run[-1]))
-                    run = []
-                if k >= 0:
-                    run.append(k)
+            # every run of two or more adjacent significant words, also part of a longer
+            # run ("Bau Service Nord" and "Service Nord" of "Wiesel Bau Service Nord GmbH")
+            for x, i in enumerate(significant):
+                j = i
+                for k in significant[x + 1 :]:
+                    if k != j + 1:
+                        break
+                    j = k
+                    spans.add((i, j))
             if significant[-1] - significant[0] + 1 > len(significant):
                 # "Bau & Service" for "Bau und Service GmbH": without the connectors
                 joined = "".join(words[k][0] for k in significant)
@@ -1019,6 +1130,13 @@ class Pseudonymiser:
                 continue
             real = value[words[i].start() : words[j].end()]
             fake = rebuild(i, j)
+            if kind == COMPANY and (not fake.strip() or base_form(fake) == base_form(real)):
+                # a run of generic words inside a company with a distinctive one ("Bau
+                # Service Nord" of "Wiesel Bau Service Nord GmbH"): a placeholder of its own
+                form = " ".join(base_form(m[0]) for m in words[i : j + 1])
+                fake = self._remember(
+                    self._token("\x00" + form, kind, lambda: self._next(COMPANY), False)
+                )
             if base_form(fake) != base_form(real):
                 form = " ".join(base_form(m[0]) for m in words[i : j + 1])
                 self._token(form, kind, lambda f=fake: f, True)
@@ -1177,11 +1295,27 @@ class Pseudonymiser:
                     out.append(ch)
             fake = "".join(out)
             fake_key = re.sub(r"[\s-]", "", fake).upper()
-            if fake_key != key and fake_key not in self._taken_numbers():
+            taken = self._taken_numbers()
+            fake_digits = re.sub(r"\D", "", fake_key)
+            # An id with letters: its digits alone must differ from the real ones too.
+            plain = key.isdigit() or sum(c.isdigit() for c in key) <= keep
+            if (
+                fake_key != key
+                and fake_key not in taken
+                and (plain or fake_digits != re.sub(r"\D", "", key))
+                and (plain or (fake_digits.lstrip("0") or fake_digits) not in taken)
+            ):
                 break
         self._numbers[key] = self._remember(fake)
         self._number_kinds[key] = NUMBER
         digits = re.sub(r"\D", "", key)
+        if not key.isdigit() and digits and digits not in self._numbers:
+            # An id with letters or separators ("S-502", "K4711", "47/11"): its digits
+            # also on their own ("Standort 502", "Standortnummer 502", "xS-502a").
+            fake_digits = re.sub(r"\D", "", fake)
+            if fake_digits != digits:
+                self._numbers[digits] = self._remember(fake_digits)
+                self._number_kinds[digits] = NUMBER
         self._squeeze_variant(key, fake)
         if len(digits.lstrip("0")) >= LONG_TOKEN:
             self._squeeze_variant(digits.lstrip("0"), re.sub(r"\D", "", fake))
@@ -1557,6 +1691,7 @@ class Pseudonymiser:
         tokens = [t for t in self._tokens.values() if t.context and not t.standalone]
         if not tokens:
             return s
+        bases = {w for w in self._placeholder_bases if not w.isdigit()}
         for t in sorted(tokens, key=lambda t: len(t.form), reverse=True):
             folded = _fold(s)
             out, last = [], 0
@@ -1565,6 +1700,8 @@ class Pseudonymiser:
             ):
                 a, b = folded.original(m.start(), m.end())
                 where = name_context(s, a, b, t.keep, genitive=m[0] != t.form)
+                if where != NAME and beside_placeholder(s, a, b, bases):
+                    where = NAME  # "Freitag, Sascha", "Freitag" above a replaced street
                 if where == NAME or (where == UNCLEAR and (not t.keep or t.model)):
                     core = s[a:b]
                     tail = next((e for e in ("'s", "\u2019s", "s") if core.endswith(e)), "")
@@ -1641,8 +1778,9 @@ class Pseudonymiser:
         for p in sorted(self.placeholders, key=len, reverse=True):
             # a number or phone placeholder: also glued to letters ("SP571", "Tel030 ...")
             numeric = bool(re.fullmatch(r"[\d \t()+./-]+", p)) and p[:1].isdigit()
+            # never a part of a longer digit run with a separator ("5" of "5.75 6")
             text = re.sub(
-                rf"(?<!\d){re.escape(p)}(?!\d)"
+                rf"(?<!\d)(?<!\d[^\w\n]){re.escape(p)}(?!\d)(?![^\w\n]\d)"
                 if numeric
                 else rf"(?<![^\W_]){re.escape(p)}(?![^\W_])",
                 lambda m: _MASK * len(m[0]),
@@ -1672,18 +1810,22 @@ class Pseudonymiser:
             digits = re.sub(r"\D", "", real)
             significant = digits.lstrip("0") or digits
             if not real.isdigit():
+                # An id with letters or separators ("S-502", "K4711", "47/11"): the whole
+                # id, its separators as gaps and letters glued on either side ("xS-502a");
+                # then its digits alone by the digit-run rule below ("Standort 502").
                 whole = _squeeze(real)
                 if len(whole) >= SQUEEZE_MIN and _found(whole, squeezed, regions):
                     leaks.add(label)
-                if len(significant) >= SQUEEZE_MIN and _found(significant, squeezed, regions):
-                    leaks.add(label)
-                body = _VERIFY_GAP.join(re.escape(c) for c in real)
-                for m in re.finditer(rf"(?<![^\W_]){body}(?![^\W_])", masked, re.IGNORECASE):
+                chars = [c for c in _ascii_digits(real) if c.isalnum()]
+                body = _VERIFY_GAP.join(re.escape(c) for c in chars)
+                ascii_masked = _ascii_digits(masked)
+                for m in re.finditer(rf"(?<!\d){body}(?!\d)", ascii_masked, re.IGNORECASE):
                     before = masked[max(0, m.start() - 40) : m.start()]
-                    if re.search(rf"(?:{NUMBER_LABEL})$", before, re.I) or len(real) >= MIN_NUMBER:
+                    if re.search(rf"(?:{NUMBER_LABEL})$", before, re.I) or len(chars) >= MIN_NUMBER:
                         leaks.add(label)
                         break
-                continue
+                if not significant:
+                    continue
             if len(significant) >= SQUEEZE_MIN:
                 if _found(significant, squeezed, regions):
                     leaks.add(label)
@@ -1714,6 +1856,7 @@ class Pseudonymiser:
         told (both leaks), None where every occurrence is the common word."""
         worst = None
         if check.context:
+            bases = {w for w in self._placeholder_bases if not w.isdigit()}
             folded = _fold(masked)
             for word, keep, everywhere in check.context:
                 for m in re.finditer(
@@ -1723,6 +1866,8 @@ class Pseudonymiser:
                         return NAME
                     a, b = folded.original(m.start(), m.end())
                     where = name_context(masked, a, b, keep, genitive=m[0] != word)
+                    if where != NAME and beside_placeholder(clean, a, b, bases):
+                        where = NAME  # "Freitag, Sascha": masked, the name looked alone
                     if where == NAME:
                         return NAME
                     if where == UNCLEAR:
@@ -1991,8 +2136,9 @@ class _Check:
       word the agent reads ("Logistik" of "Logistik GmbH", "Halle"), judged by
       place_context: (word, the agent reads it).
 
-    A generic word that is part of a longer name ("Nord" of "Bau Service Nord") is not
-    checked on its own."""
+    A generic word of a longer town name ("Halle" of "Halle (Saale)") is judged by
+    place_context too; a generic word that is part of a longer company or street name
+    ("Nord" of "Bau Service Nord") is not checked on its own."""
 
     subs: tuple[str, ...] = ()
     phrases: tuple[str, ...] = ()
@@ -2089,14 +2235,10 @@ class _Check:
                         subs.add("".join(parts[k][1] for k in core))
                     else:
                         phrases.add(" ".join(bases))
-                run: list[int] = []
-                for k in [*core, -1]:
-                    if run and k != run[-1] + 1:
-                        if len(run) >= 2:
-                            span(run[0], run[-1])
-                        run = []
-                    if k >= 0:
-                        run.append(k)
+                # every run of two or more adjacent significant words ("Bau Service
+                # Nord" and "Service Nord" of "Wiesel Bau Service Nord GmbH")
+                for i, j in _sub_runs(core):
+                    span(i, j)
             if kind == STREET:
                 for k in core:
                     base, squeezed = parts[k]
@@ -2112,8 +2254,12 @@ class _Check:
                     return None
             else:
                 for k in core:
-                    if parts[k][0] not in GENERIC_WORDS and parts[k][0] not in KEEP_WORDS:
+                    base = parts[k][0]
+                    if base not in GENERIC_WORDS and base not in KEEP_WORDS:
                         alone(k)
+                    elif kind == CITY and _town_place_word(base):
+                        # "Halle" of "Halle (Saale)": judged by place_context
+                        places.append((base, base in KEEP_WORDS))
         return cls(
             tuple(sorted(subs)),
             tuple(sorted(phrases)),
