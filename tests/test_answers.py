@@ -68,6 +68,32 @@ ACCEPT = [
     f"Ja\n-- \n{SIGNATURE}",
     "Ja, passt so\n\nGesendet von meinem iPhone",
     "Yes, confirmed.\n\nSent from my phone",
+    # declaratives that look like the start of a question but are not one
+    "Ist so richtig.",
+    "Ja, das ist so richtig.",
+    "Ja, ist richtig.",
+    # realistic greetings and signatures (compliance review F3: usefulness holds)
+    "Hallo Frau Muster,\nja, passt so.\nGruß\nMax",
+    "Hallo Anna und Max,\nja passt.\nGruß Erika",
+    "Hallo Team Disposition,\nja passt.\nLG Anna",
+    "Ja, passt.\nVielen Dank!\nViele Grüße\nAnna Beispiel",
+    "Ja passt\nVG\nAnna Beispiel\nPolier\nTel. 030 1234567 | Mobil 0171 7654321",
+    "Einverstanden.\nGruß\nDr. Anna Beispiel\nGeschäftsführerin\nBeispiel Bau AG\n"
+    "Beispielstr. 5, 12345 Musterstadt",
+    "OK, danke.\nViele Grüße\nMax Muster (Disposition)\nmax.muster@beispiel.example",
+    "Ja, passt.\n\nMit freundlichen Grüßen\ni.A. Max Muster\nBauleitung\n"
+    "Muster Bau GmbH & Co. KG\nMusterweg 12a\nD-12345 Musterstadt\n"
+    "Tel.: +49 (0)30 123456-0\nFax: +49 (0)30 123456-99\nE-Mail: max.muster@muster-bau.example",
+    "Sehr geehrter Herr Muster,\nwir bestätigen die Bestellung.\nMit freundlichem Gruß\n"
+    "i. A. Anna Beispiel\nEinkauf\nBeispiel Bau GmbH\nTel. 030/1234567\nFax 030/1234568",
+    "Guten Tag Herr Dr. Beispiel,\nja, bestätigt.\nMfG\nAnna Muster\nMuster GmbH\n"
+    "Amtsgericht Musterstadt HRB 12345",
+    "Passt so.\n-- \nAnna Beispiel\nBeispiel Garten- und Landschaftsbau GmbH\nAm Hafen 3\n"
+    "12345 Musterstadt\nwww.beispiel-galabau.example",
+    "Yes, confirmed.\nBest regards\nMax Example\nSite Manager\nExample Construction Ltd\n"
+    "Phone: +44 20 7946 0000",
+    "Ja.\nGruß\nAnna Beispiel | Beispiel Bau GmbH | Musterstraße 9 | 12345 Musterstadt",
+    "Ja passt\n\nVon meinem iPhone gesendet",
 ]
 
 # (text, intent the backstop gives instead of confirm)
@@ -172,6 +198,73 @@ REJECT = [
     # digits before the closing reject, even in a signature-like line
     ("Ja, passt.\nTel. 030 1234567\nGruß Anna", "change"),
     ("Hallo 2 Container, ja passt", "change"),
+    # compliance review F3: these were accepted as plain agreements
+    ("Hallo Frau Muster stornieren, passt so", "change"),
+    ("Hallo doppelte Anzahl, ja", "change"),
+    ("Hallo Anlieferung vormittags, passt so", "change"),
+    ("Ja.\nMfG\nMax\nStornieren Sie den Auftrag", "change"),
+    ("Passt so.\nVG\nMax\nMenge 5", "change"),
+    ("ok\nLG\nstattdessen 10 Kubik", "change"),
+    ("Ja.\nVG Max\nGröße 10 cbm", "change"),
+    ("Passt so.\nDanke\nBeim Pförtner melden", "change"),
+    ("Ok\n-- \nLieferung an Lager Zwei Hamburg", "change"),
+    ("Ja passt. Gruß stornieren Sie alles", "change"),
+    ("Ist das so richtig", "unclear"),
+    # a change in the greeting stretch
+    ("Hallo Herr Muster bitte stornieren, ja", "change"),
+    ("Guten Tag Frau Beispiel Menge verdoppeln, passt", "change"),
+    ("Hallo Max Lieferung morgen, ja passt", "change"),
+    ("Sehr geehrte Damen und Herren stornieren Sie bitte, danke", "change"),
+    ("Hallo Kubik Zehn, passt", "change"),
+    ("Hallo Herr Muster Storno, ja passt", "change"),
+    ("Hi Anna cancel the order, yes", "change"),
+    # a question without a question mark
+    ("Passt das so", "unclear"),
+    ("Stimmt das", "unclear"),
+    ("Geht das so", "unclear"),
+    ("Ja, ist das so richtig", "unclear"),
+    ("Kann man das so machen", "unclear"),
+    ("Is that correct", "unclear"),
+    ("Hallo Frau Muster,\nist das so in Ordnung\nGruß Max", "unclear"),
+    ("Ja.\nGruß\nMax\nGeht das so", "unclear"),
+    ("Passt so.\nVielen Dank!\nAnna\nKommt das so", "unclear"),
+    # a change in a signature line: verbs, cancellations, quantities, units, products
+    ("Ja.\nViele Grüße\nMax Muster\nBitte alles stornieren", "change"),
+    ("Passt.\nMfG\nAnna\nAuftrag absagen", "change"),
+    ("Ok.\nLG Max\nStorno", "change"),
+    ("Ja.\nGruß\nMax\nStornieren", "change"),
+    ("Yes.\nBest regards\nMax\nPlease cancel the order", "change"),
+    ("Ja.\nGruß\nAnna\nDoppelte Menge", "change"),
+    ("Ja.\nGruß\nAnna\nZehn Kubik", "change"),
+    ("Ja.\nGruß\nAnna\nFünf Stück", "change"),
+    ("Ja.\nGruß\nAnna\n3 Mulden", "change"),
+    ("Passt.\nVG\nMax\n10 cbm statt 7 cbm", "change"),
+    ("Ja.\nMfG\nAnna\nAnzahl: 3", "change"),
+    ("Ja.\nGruß\nAnna\nAbrollcontainer 20 m³", "change"),
+    ("Yes.\nRegards\nMax\nTwo skips instead", "change"),
+    # a delivery instruction in a signature line
+    ("Ja.\nGruß\nMax\nLieferung bitte an Halle 3", "change"),
+    ("Ja.\nGruß\nMax\nAnlieferung über Tor 2", "change"),
+    ("Ja.\nGruß\nMax\nVorher anrufen", "change"),
+    ("Ja.\nGruß\nAnna\nBeim Pförtner abgeben", "change"),
+    ("Ok.\nCheers\nMax\nDeliver to gate 2", "change"),
+    # a change on the closing's own line
+    ("Ja passt. Gruß Max, bitte Menge 5", "change"),
+    ("Ja passt. Viele Grüße und stornieren Sie alles", "change"),
+    ("Ja. MfG Anna Muster Lieferung abbestellen", "change"),
+    # a change after "-- ", a mail app's footer or a thanks line
+    ("Ok\n-- \nBitte stornieren", "change"),
+    ("Ok\n-- \nMax Muster\nMenge verdoppeln", "change"),
+    ("Ja\n\nGesendet von meinem iPhone\nStorniert bitte", "change"),
+    ("Ja\nSent from my phone\ncancel it", "change"),
+    ("Passt so.\nDanke\nAnlieferung nur vormittags", "change"),
+    # a contact or address shape that carries more than contact or address
+    ("Ja.\nGruß\nAnna\nTel. 030 1234567\nStattdessen Größe 7", "change"),
+    ("Ja.\nGruß\nAnna\nwww.beispiel.example\nund bitte doppelt", "change"),
+    ("Ja.\nGruß\nMax\nMusterweg 5 Container hinten", "change"),
+    ("Ja.\nGruß\nMax\n12345 Musterstadt Lieferung", "change"),
+    ("Ja.\nGruß\nMax\nTel. 5 Container", "change"),
+    ("Ja.\nGruß\nMax Muster\nGeschäftsführer\nbitte nicht liefern", "change"),
 ]
 
 
