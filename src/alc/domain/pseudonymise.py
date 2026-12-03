@@ -39,6 +39,10 @@ The layers, in order:
    they coincide with a date, time, quantity, AVV code or kept value without a cue they
    stay (and from four characters on the verifier blocks the case as ambiguous);
    elsewhere replaced from three characters on, one or two characters only after a cue.
+   A squeeze pass then replaces every registered form of five or more letters or digits
+   wherever it occurs with only non-alphanumerics removed (the company "Wieselstein"
+   written "WIESEL STEIN" or glued into "Wieselsteinmulde"), so the verifier's substring
+   check rarely finds what is left.
 2. **Patterns.** E-mail addresses, URLs, IBANs, phone numbers, order numbers (EN + 8
    digits), tax ids, postcodes (also "D-12345", with the town after them), street +
    house number, names after Herr/Frau, a greeting or a closing, in quoted-reply
@@ -56,23 +60,60 @@ The layers, in order:
    replaced everywhere, a word the agent reads wherever it is not the common word; a
    two-letter name everywhere. A span of only generic words is taken as a phrase when it
    has two or more words.
-4. **Verifier** (`verify`): fails closed and does not trust the replacer. It checks the
-   output against every registered value, whether or not the replacer chose to replace
-   it, with its own normalisation (case, diacritics, whitespace, hyphens, line-end
-   hyphenation, compounds split at a capital; phrases and words with word boundaries,
-   long words inside other words), every company in its reduced forms, every ambiguous
-   person name word wherever `name_context` does not find the common word, every
-   registered number in the raw text with only separators between its digits (after a
-   cue; anywhere from four characters on; from three outside a date or quantity), and
-   the patterns. A registered value still present, a value it cannot check, or a
-   pattern match that is not one of this case's own placeholders is a leak; the caller
-   then stores no text at all.
+4. **Verifier** (`verify`): fails closed and does not trust the replacer; it shares no
+   matching code with it. It checks the output against every registered value, whether
+   or not the replacer chose to replace it, in its own squeezed form of the text (case
+   folded, diacritics and the umlaut spellings ä/ae/a and ß/ss folded, every character
+   that is not a letter or digit removed) and excuses a hit only inside this case's
+   placeholders. A hit, a place it cannot decide, or a value it cannot check is a leak;
+   the caller then stores no text at all.
 
-What it cannot guarantee (listed in docs/compliance/checklist.md): a name nobody
-registered that the patterns and the model both miss; a registered number of one or two
-digits without a cue (it cannot be told from any small number); a company name that is a
-single generic word ("Logistik GmbH": checked with its legal form only); an ambiguous
-person name word in the common word's place ("auf dem Hof" for Herr Hof) stays.
+What the verifier guarantees, without the model (proven by the seeded mutation test
+tests/test_pseudonymisation_mutations.py: 400 cases, every value kind, every mutation
+alone and combined, no model spans; every case is blocked or stores no registered
+variant): (a) a registered variant of five or more letters or digits is a leak anywhere
+as a substring, glued to anything: the whole value, a person's full name and every run
+of two or more of its words, each distinctive name word, the company with and without
+its legal forms and every run of its significant words, the street with and without its
+house number (also as "...str."), the town, the e-mail address, its local part (unless a
+role word such as "info") and its domain; (b) a shorter variant is a leak as a whole
+word, also at a capital inside a compound and with the endings s, es, n, en; (c) a
+person's name word equal to a generic word or a word the agent reads ("Damm", "Hof",
+"Freitag") is a leak where it stands as a name (after a salutation, greeting or closing,
+in a signature, capitalised outside a common phrase); a company, street or town that is
+a single generic word ("Logistik", "Am Damm", "Halle") is a leak where it stands as the
+name (after a postcode, in an address line, after "in", "aus", "nach", "bei", "von",
+"Baustelle", "Firma", on a line of its own) and is not checked where it is the common
+word (after an article: "in der Halle", "auf dem Hof"; beside a word the agent reads; in
+a hyphen compound); where neither can be decided the case is blocked as unchecked; (d) a
+registered number, postcode or phone number of five or more significant digits is a leak
+as a substring (letters glued, any separators, leading zeros dropped); one of three or
+four significant digits is a leak as a digit run with up to three separators between its
+digits that is not part of a longer digit run, letters glued included; three digits are
+excused only wholly inside a date, time or quantity with no letter glued to them, four
+digits never; one or two digits are a leak only after an identifier cue (Kunde, Kd.-Nr.,
+Servicepunkt, Auftrag, Standort, Nr. ..., also glued: "Kunde12"); (e) e-mail addresses,
+URLs, IBANs, phone numbers, order and tax numbers, unknown postcodes, long digit runs, a
+name after Herr/Frau, a large German city and a word mixing Latin with letters of
+another script are leaks wherever they are not this case's placeholders.
+
+What it cannot guarantee (the same list as in docs/compliance/checklist.md and
+docs/architecture.md): (1) a name, company or place nobody registered that the patterns
+miss is found only by the model (recall is not perfect); (2) a registered word shorter
+than five letters glued into another word without a capital or derived from ("Kochbau"
+for Herr Koch, "Tölzer" for Tölz); (3) spellings beyond the folding: letters spaced out
+("K o c h"), misspellings ("Maier" for Meyer), a full transliteration into another
+script; (4) a person's ambiguous name word written as the common word: in lower case,
+after an article, inside a compound or hyphenated, or alone in capitals ("auf dem Hof",
+"der Damm", "Postmulde", "Damm-Baustelle" for Herr Damm or Herr Post), and a name word
+the agent reads in a common context ("Freitag, Mulde tauschen" for Frau Freitag); (5) a
+single generic word of a company, street or town in a common context or glued into
+another word ("die Logistik", "in der Halle" for the town Halle), and part of a generic
+street name ("Damm 5" for "Am Damm 5"); (6) a company with only generic words reordered,
+abbreviated or in part ("West Logistik", "BSN", "Service Nord" for "Bau Service Nord
+GmbH"); (7) a one- or two-digit registered number without a cue, and a number with its
+digit groups reordered ("11-47" for 4711); (8) an e-mail local part shorter than five
+characters on its own.
 """
 
 from __future__ import annotations
