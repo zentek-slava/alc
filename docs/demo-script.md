@@ -74,7 +74,7 @@ Open **Knowledge**: Knowledge Entries the agent consults (each shows whether it 
 
 Open the Conversation from step 4 (or any Conversation) and choose **Mark as incorrect**. In "What was wrong?" pick the stage (e.g. order details), enter the right value, and save. The case appears on **Feedback** with "Being pseudonymised" and within seconds without it: a Worker has pseudonymised it. Open the case: "What the agent saw and did" shows the mail with names, addresses and numbers replaced by placeholders; "What the agent did and what would have been right" shows the correction.
 
-Say: the mail is pseudonymised before it is stored, and a fail-closed check keeps nothing if anything recognisable is left; cases outlive the 90-day mail purge because they hold no personal data.
+Say: the mail is pseudonymised before it is stored, and a fail-closed check keeps nothing if anything recognisable is left; cases outlive the mail retention purge because they hold no personal data.
 
 On Feedback choose **Run Benchmark…**; the confirmation states the number of model calls and that they count against today's budget. Progress shows "n of N cases"; the run's row shows its score, Regressions and cost.
 

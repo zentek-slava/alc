@@ -4,6 +4,10 @@ The model is shown text that is already pseudonymised by the known values and pa
 and returns only a list of remaining sensitive spans, never a rewritten text; the spans
 are replaced locally and checked by the fail-closed verifier. Errors are the LLM
 adapter's (alc.adapters.llm.LLMError).
+
+One call takes at most `max_chars` characters: the caller cuts longer text into
+overlapping chunks (alc.domain.pseudonymise.chunks), and text beyond the cap is refused,
+never cut silently, so no part of a case escapes the model pass.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from alc.adapters.llm import load_named_prompt, render_mail
+from alc.adapters.llm import MAX_BODY_CHARS, load_named_prompt, render_mail
 from alc.llm_usage import Purpose
 
 MAX_SPANS = 100
@@ -36,12 +40,15 @@ class OpenAISpanFinder:
 
     def __init__(self, model) -> None:
         self._model = model  # alc.adapters.llm.OpenAIAgentModel
+        self.max_chars = MAX_BODY_CHARS  # what render_mail passes on uncut
 
     @property
     def configured(self) -> bool:
         return self._model.configured
 
     async def find(self, text: str) -> list[tuple[str, str]]:
+        if len(text) > self.max_chars:
+            raise ValueError("text longer than one model pass")
         out: _Spans = await self._model._parse(
             Purpose.PSEUDONYMISATION,
             load_named_prompt("pseudonymise"),

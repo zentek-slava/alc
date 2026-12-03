@@ -1595,3 +1595,42 @@ class FakeCaseCreator:
         if self.state != "created":
             return CaseResult(self.state, status_code=400, reason="HTTP 400")
         return CaseResult("created", case_id=f"500TEST{len(self.payloads):011d}", status_code=201)
+
+
+class FakeSpanFinder:
+    """The model pass of Feedback Case pseudonymisation (alc.adapters.spans).
+
+    Like the real finder it takes at most `max_chars` characters per call (more is an
+    error, never a silent cut) and returns (text, kind) spans. It plays the model by
+    "finding" each of `words` that occurs in the text it is shown (in any case, returned
+    as written in `words`), and returns the fixed
+    `spans` on every call. `texts` records what each call saw."""
+
+    def __init__(
+        self,
+        spans: Sequence[tuple[str, str]] = (),
+        *,
+        words: dict[str, str] | None = None,
+        configured: bool = True,
+        fail: Exception | None = None,
+        max_chars: int = 12_000,
+    ) -> None:
+        self._spans = list(spans)
+        self._words = dict(words or {})
+        self._configured = configured
+        self._fail = fail
+        self.max_chars = max_chars
+        self.texts: list[str] = []
+
+    @property
+    def configured(self) -> bool:
+        return self._configured
+
+    async def find(self, text: str) -> list[tuple[str, str]]:
+        if len(text) > self.max_chars:
+            raise ValueError("text longer than one model pass")
+        self.texts.append(text)
+        if self._fail:
+            raise self._fail
+        found = [(w, kind) for w, kind in self._words.items() if w.casefold() in text.casefold()]
+        return self._spans + found

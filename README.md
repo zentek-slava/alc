@@ -112,7 +112,7 @@ Every step is written to the **Step log** (no mail text), which the Agent page d
 When a person marks an Inbound Mail as wrongly handled it becomes a **Feedback Case** (stored pseudonymised). The full set of Feedback Cases is the **Benchmark**, re-run to score the agent. An improvement skill reads Feedback Cases through the local backend, proposes knowledge changes as **Knowledge Proposals** that a person approves in the UI, and puts only prompt and code changes into pull requests ([ADR-0002](docs/adr/0002-public-repo-domain-data-in-database.md)). Knowledge Entries, Feedback Cases and the Benchmark live only in the database, never in this repository.
 
 - **Knowledge:** the worker embeds each entry; the closest active entries go into the prompt of each model call that reads a mail.
-- **Feedback Cases:** "Mark as incorrect" on an Inbound Mail, Conversation or agent run; a worker pseudonymises the case and a fail-closed verifier decides whether it is kept. Cases are exempt from the 90-day mail purge because they hold no raw mail text.
+- **Feedback Cases:** "Mark as incorrect" on an Inbound Mail, Conversation or agent run; a worker pseudonymises the case and a fail-closed verifier decides whether it is kept. Cases are exempt from the mail retention purge because they hold no raw mail text.
 - **Benchmark:** "Run Benchmark" on the Feedback page replays every open and addressed case through the current agent steps in a dry run and scores it; the run's cost counts toward the daily budget.
 - **Improvement skill:** `.claude/skills/improve-interpretation`, run on a developer machine with `eval "$(make skill-env)"`, talks to the cluster through the token-protected skill API.
 

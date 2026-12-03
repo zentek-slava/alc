@@ -11,7 +11,7 @@ benchmark_run.attempts counts claims that did not end cleanly; a run handed back
 shutdown gives its attempt back (alc.db.feedback.MAX_RUN_ATTEMPTS).
 
 Revision ID: 0015
-Revises: 0013
+Revises: 0014
 Create Date: 2026-12-03
 """
 
@@ -20,7 +20,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0015"
-down_revision = "0013"
+down_revision = "0014"
 branch_labels = None
 depends_on = None
 

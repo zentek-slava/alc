@@ -698,7 +698,7 @@ class FeedbackCaseRow(Base):
             "pseudonymisation IN ('pending', 'done', 'blocked')",
             name="ck_feedback_case_pseudonymisation",
         ),
-        CheckConstraint("char_length(note) <= 500", name="ck_feedback_case_note_length"),
+        CheckConstraint("char_length(note) <= 4000", name="ck_feedback_case_note_length"),
         CheckConstraint(FEEDBACK_REASON_CHECK, name="ck_feedback_case_status_reason"),
         Index("ix_feedback_case_status", "status", "created_at"),
         Index("ix_feedback_case_pseudonymisation", "pseudonymisation", "created_at"),

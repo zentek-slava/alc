@@ -29,7 +29,14 @@ from alc.domain.feedback import CaseStatus, Pseudonymisation, Stage, WhatWrong, 
 from alc.domain.knowledge import AppliesTo, EntryDraft, Kind, ProposalSource
 from alc.feedback import CaseBuilder
 from alc.web.app import create_app
-from tests.fakes import BASE_TIME, FakeAgentModel, FakeClassifier, FakeEmbedder, fetched_mail
+from tests.fakes import (
+    BASE_TIME,
+    FakeAgentModel,
+    FakeClassifier,
+    FakeEmbedder,
+    FakeSpanFinder,
+    fetched_mail,
+)
 
 SENDER = "Wiebke Quandtmeier"
 COMPANY = "Kranzhuber Bau GmbH"
@@ -51,22 +58,7 @@ RAW_VALUES = (
 )
 
 
-class FakeSpans:
-    """The model's span pass: lists what a pattern cannot know (here: nothing more)."""
-
-    def __init__(self, spans=(), configured=True, fail=None):
-        self._spans, self._configured, self._fail = list(spans), configured, fail
-        self.texts: list[str] = []
-
-    @property
-    def configured(self) -> bool:
-        return self._configured
-
-    async def find(self, text: str):
-        self.texts.append(text)
-        if self._fail:
-            raise self._fail
-        return self._spans
+FakeSpans = FakeSpanFinder  # the model's span pass: here it finds nothing more
 
 
 def _entry(cn, lid, company, street, **values) -> DirectoryEntry:
@@ -252,6 +244,18 @@ async def test_without_a_model_or_when_the_verifier_objects_nothing_is_stored(se
     assert outcomes == ["retry", "retry", "blocked"]
     case = await feedback.get_case(case_id)
     assert case.blocked_reason == "verifier:pattern:number" and case.input is None
+
+
+async def test_a_note_that_grows_past_500_characters_is_stored(sessions):
+    """A person types at most 500 characters; placeholders can be longer than what they
+    replace (an e-mail address becomes kontaktN@beispielN.invalid)."""
+    note = " ".join(f"a{i}@k.example" for i in range(60))[:500]
+    feedback, case_id, _, _ = await _resolution_case(sessions, note=note)
+    assert await _builder(sessions).process(case_id) == "done"
+    case = await feedback.get_case(case_id)
+    assert case.pseudonymisation is Pseudonymisation.DONE
+    assert len(case.note) > 500 and "k.example" not in case.note
+    assert case.input["mail"]["received_at"].endswith("T12:00:00+01:00")  # the day only
 
 
 async def test_the_purge_nulls_the_references_and_keeps_the_case(sessions):

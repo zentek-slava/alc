@@ -19,7 +19,11 @@ from enum import StrEnum
 from alc.domain import Category
 from alc.domain.orders import ACTIONS
 
-NOTE_MAX = 500
+NOTE_MAX = 500  # what a person may type
+# What a case may store of the note once pseudonymised: placeholders can be longer than
+# what they replace (an address becomes kontaktN@beispielN.invalid), so a typed note
+# of NOTE_MAX characters may grow; this bounds it (migration 0014).
+STORED_NOTE_MAX = 4000
 FIELD_MAX = 120
 
 
