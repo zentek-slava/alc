@@ -9,7 +9,9 @@ worker takes too, re-reads the Order Draft and then acts at most once:
   Sender answer starts a new period. It is sent like every Agent Reply: recorded as
   `sending`, handed to the mail adapter (whose allowlist guard applies), then given its
   outcome (alc.reply_sending). One found still `sending` (the scheduler stopped in
-  between) becomes `unconfirmed` and is never sent again; a failed one is not retried.
+  between), or cut off after the request may have left (a read timeout, a dropped
+  connection), becomes `unconfirmed` and is never sent again; a failed one is not
+  retried.
   In Awaiting Confirmation it shows the summary and counts as one for the Sender's
   confirmation. If the summary itself is not known to have left (failed, unconfirmed,
   or no longer the draft's), the summary is sent again instead of a reminder.
@@ -20,9 +22,10 @@ worker takes too, re-reads the Order Draft and then acts at most once:
 - The Case goes through the CaseCreator port, whose switch decides whether it is sent.
   While it is off the payload is recorded as Stubbed. While it is on the request is
   recorded as `sending` before the call and gets the Case id (`sent`) afterwards; one
-  found still `sending` becomes `unconfirmed` (no second Case: a person checks); one
-  that failed is tried again with backoff, CASE_MAX_ATTEMPTS times in all (about a day),
-  then left `failed` for a person.
+  found still `sending`, or whose Case request was cut off after it may have left,
+  becomes `unconfirmed` (no second Case: a person checks); one that failed (refused,
+  an error answer, or no connection at all) is tried again with backoff,
+  CASE_MAX_ATTEMPTS times in all (about a day), then left `failed` for a person.
 - Each reminder and each stall is written to the step log (agent_step, trigger
   "timer"), so the Agent page shows them on the waiting step and as the transition
   Wait for the Sender → Stalled.
@@ -362,6 +365,17 @@ class Timers:
                 last_error=None,
                 actor=ACTOR,
             )
+        elif result.state == "unconfirmed":
+            # Cut off after the request left: the Case may exist, so no second one; a
+            # person checks (review O8).
+            await self._store.settle_outbound(
+                request.id,
+                state=OutboundState.UNCONFIRMED,
+                last_error=(result.reason or result.state)[:_REASON_MAX],
+                actor=ACTOR,
+            )
+            log.warning("salesforce_case_unconfirmed", conversation_id=str(conversation_id))
+            return
         elif result.state == "stubbed":  # the switch went off between two attempts
             await self._store.settle_outbound(
                 request.id,

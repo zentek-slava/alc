@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from alc.adapters import may_have_left
 from alc.domain.replies import banner
 from alc.logging import get_logger
 from alc.ports import StatusStore
@@ -54,7 +55,7 @@ class OutgoingReply:
 
 @dataclass(frozen=True, slots=True)
 class SendResult:
-    state: str  # sent | refused | failed
+    state: str  # sent | refused | failed | unconfirmed (may have left: never resent)
     intended_recipient: str | None
     actual_recipient: str | None
     subject: str
@@ -165,6 +166,13 @@ class SendGridMailSender:
             )
         except httpx.HTTPError as exc:
             why = type(exc).__name__
+            if may_have_left(exc):
+                # The request may have reached SendGrid: never sent again (review O8).
+                await self._status.report(
+                    c.SENDGRID, c.SINGLETON, "offline", f"Last reply unconfirmed ({why})", ok=False
+                )
+                log.warning("agent_reply_unconfirmed", error=why)
+                return SendResult("unconfirmed", intended, actual, subject, body, reason=why)
             await self._status.report(
                 c.SENDGRID, c.SINGLETON, "offline", f"Last reply failed ({why})", ok=False
             )

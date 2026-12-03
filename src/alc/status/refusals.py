@@ -9,7 +9,8 @@ and with no row a tile falls back to "online" or "No call yet". A refusal report
 at start would therefore vanish while every call is still skipped. So the components
 that hold the configuration report it again every REPORT_EVERY while they run: the
 worker in its own loop (OpenAI, SendGrid, Zentek Connect), the scheduler on every timer
-pass (SendGrid, beside the Salesforce switch). Each skipped call reports it too. We chose
+pass (SendGrid, and the Salesforce switch with a refused URL or missing credentials
+while it is on). Each skipped call reports it too. We chose
 re-reporting over exempting such rows from the expiry: the row then always describes
 the configuration of a running component, and once the configuration is fixed the old
 refusal is overwritten by the next call or expires a day later, instead of staying
