@@ -134,6 +134,30 @@ open http://localhost:8080
 
 Local development without the cluster: `docker compose -f docker-compose.dev.yml up -d`, then `uv run python -m alc.migrate`, `uv run pytest` (integration tests start their own containers).
 
+## Demo
+
+A static demo of the web UI runs entirely in the browser, with no backend, database, API key or `.env`: **https://workshop.zentek.dev/alc/** (behind the workshop demo library's login; overview at https://workshop.zentek.dev/).
+
+```sh
+npm install          # no dependencies; Python comes from uv
+npm run demo         # build, then preview at http://127.0.0.1:4173/alc/
+npm run build:demo   # static build into dist-demo/
+npm run deploy:demo  # build, then upload with scripts/deploy-demo.mjs
+```
+
+The build needs [uv](https://docs.astral.sh/uv/) and Node 20 or later. The upload reads its token from `~/.config/demo-library/token`; it is never in the repository.
+
+**How it works.** `demo/build.py` starts the real web app (`create_app`) over in-memory stores and signs in as the demo user. Then it renders every page and htmx fragment it can reach into `dist-demo/`, with every URL under `/alc/`. The data comes from `demo/seed.py`: invented Customers, Locations and mails (`.example` domains) run through the real Order Draft loop (LangGraph) with a scripted language model and the fakes from `tests/fakes.py`. Ids come from a fixed seed, and dates are relative to the day of the build. `demo/static/demo.js` maps htmx requests onto the stored fragments and answers every write with a notice. The top bar shows "Demo – Daten sind simuliert". None of this is in the image: the Dockerfile copies `src/` only.
+
+**What is simulated:** the mailbox, the language model, Snowflake, Zentek Connect, MyNature, SendGrid and Salesforce. Agent Replies and Outbound Requests are what the fakes recorded. The system status, the Worker scaling history, language-model cost, Knowledge Entries and Proposals, Feedback Cases and Benchmark runs are also seeded.
+
+**What does not work in the demo:**
+
+- Writes are shown but not saved: Knowledge Entries, deciding Knowledge Proposals, reporting a Feedback Case (the two-step form opens, sending it does not), Run Benchmark, the daily limits.
+- The Knowledge search box (the search palette, Ctrl K, works).
+- The live views (Agent, Architecture) show one fixed moment.
+- The developer tools (Simulate Sender reply, Skip time, burst mail) are off.
+
 ## Repository map
 
 | Path | What it holds |
@@ -152,6 +176,7 @@ Local development without the cluster: `docker compose -f docker-compose.dev.yml
 | `scripts/scaling-proof.sh` | The repeatable scaling proof |
 | `tests/` | Unit tests; `tests/integration/` runs against real PostgreSQL and NATS via testcontainers |
 | `docs/` | ADRs, compliance checklist, UI guidelines, architecture, demo script |
+| `demo/`, `package.json`, `demo.json` | The static browser demo (see [Demo](#demo)); not part of the image |
 
 ## How changes get merged
 

@@ -1,0 +1,17 @@
+{
+  "slug": "alc",
+  "name": "ALC – Kundenmails zu Auftragsentwürfen",
+  "owner": "Viacheslav Litvinov",
+  "contact": "viacheslav.litvinov@zentek.de",
+  "description": "ALC liest ein Postfach, erkennt Auftragsanfragen von Kunden zur Containerentsorgung und klärt per Mail Kunde, Standort und Details, bis ein Auftragsentwurf bestätigt ist. Für Disposition und Innendienst.",
+  "status": "eingeschränkt",
+  "tags": ["ki-agent", "e-mail", "entsorgung", "fastapi", "htmx"],
+  "repo": "https://github.com/zentek-slava/alc",
+  "limitations": [
+    "Schreibaktionen (Knowledge Entries anlegen und ändern, Proposals entscheiden, Feedback melden, Benchmark starten, Tageslimits ändern) werden angezeigt, aber nicht gespeichert.",
+    "Freie Suche in Knowledge ist nicht vorbereitet; die Suchpalette (Strg K) funktioniert.",
+    "Live-Ansichten (Agent, Architecture) zeigen einen festen Stand und bewegen sich nicht weiter.",
+    "Keine echten Mails, kein Sprachmodell, keine Umsysteme: alle Daten sind synthetisch und beim Build erzeugt.",
+    "Entwicklerwerkzeuge (Sender-Antwort simulieren, Zeit überspringen, Mail-Burst) sind ausgeblendet."
+  ]
+}

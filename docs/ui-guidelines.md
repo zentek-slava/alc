@@ -405,6 +405,7 @@ Every page renders in the shell and in this design language. Four pages are scen
 - **A refresh never restarts a running animation.** htmx does not swap a scene; see "Motion".
 - **Destructive or outward actions** (approve a Knowledge Proposal, skip time, anything that triggers a Real Outbound Request) ask for confirmation in the inline confirmation dialog, which states exactly what will happen.
 - **Mail content is untrusted.** It is always rendered escaped as text, never as HTML, and never re-flowed in a way that changes it (no automatic hyphenation). It never reaches a scene document, the search palette or the navigation tree.
+- **The static demo** (`demo/`, README "Demo") changes no template. The build puts the existing `chip` in the top bar in place of "Sign out": amber, "Demo – Daten sind simuliert". A write in the demo is answered by `demo/static/demo.js` with an amber `toast` that disappears after 4 s, and no request is sent.
 - **Errors** say what happened and what to do next, in one sentence. No stack traces, no codes alone. Example: after five failed sign-ins in 15 minutes the login form answers "Too many failed sign-ins. Wait 15 minutes, then try again."
 
 ## Accessibility

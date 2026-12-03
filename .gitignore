@@ -37,3 +37,7 @@ build/
 
 # Scaling proof reports (scripts/scaling-proof.sh)
 scaling-proof/
+
+# Static demo build (npm run build:demo)
+dist-demo/
+node_modules/
