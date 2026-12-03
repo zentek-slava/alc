@@ -991,7 +991,6 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             since=now.isoformat(),
             missing=False,
             conversation_id=None,
-            layout_key="overview",
             feedback_cases=None,
             status_names=FEEDBACK_STATUS_NAMES,
             status_tones=FEEDBACK_STATUS_TONES,
@@ -1014,9 +1013,6 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
                         context["run"] = run
                         context["conversation_id"] = conversation_id
                         context["feedback_cases"] = await _feedback_cases(request, conversation_id)
-                        context["layout_key"] = (
-                            f"{conversation_id}:{len(run.path)}:{run.current}:{len(run.steps)}"
-                        )
                 if since is not None:
                     moves = await agent.moves(since, context["conversation_id"])
                     context["once"] = move_packets(amap, moves)

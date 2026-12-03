@@ -336,6 +336,12 @@ async def test_the_timer_pass_logs_reminder_and_stall_in_the_step_log(sessions):
     assert [(r.node, r.next) for r in moved] == [("wait", "Stalled")]
     assert steps[0].draft["timer_reply"] == "sent"
 
+    # the run's Agent Replies for the Agent page: kind and send state, in time order, no text
+    replies = await SqlAgentLog(sessions).replies(conversation.id)
+    assert replies and all(not hasattr(r, "body_text") for r in replies)
+    assert [r.at for r in replies] == sorted(r.at for r in replies)
+    assert ("reminder", "sent") in [(r.kind, r.state) for r in replies]
+
     events = await SqlAgentLog(sessions).events(conversation.id)
     assert [(e.kind, e.label, e.simulated) for e in events] == [
         ("time_skipped", "Skipped 7 days (simulated)", True),
