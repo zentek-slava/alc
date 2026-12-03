@@ -52,6 +52,7 @@ from alc.domain.knowledge import ProposalStatus, clean_reason, word_diff
 from alc.domain.orders import ACTIONS
 from alc.jobs import BENCHMARK_SUBJECT, FEEDBACK_SUBJECT, publish_job
 from alc.logging import get_logger
+from alc.web.api_input import parse_json
 from alc.web.security import check_csrf, require_user
 
 log = get_logger(__name__)
@@ -225,6 +226,67 @@ def case_json(case: FeedbackCase, latest=None) -> dict:
         run_id, passed, detail = latest
         out["latest_result"] = {"run_id": str(run_id), "passed": passed, "detail": detail}
     return out
+
+
+_DETAIL_KEYS = {"fields", "observed", "knowledge", "calls", "error"}
+_FIELD_KEYS = {"ok", "expected", "observed"}
+_SNAPSHOT_KEYS = {"entries", "proposals", "working_copy"}
+_SCALAR = (str, int, float, bool, type(None))
+
+
+def detail_problem(detail: object) -> str | None:
+    """Why an external result's detail cannot be stored, or None. Its shape is what
+    alc.benchmark.runner.score_case writes, so the case page can show it."""
+    if not isinstance(detail, dict):
+        return "must be an object"
+    if set(detail) - _DETAIL_KEYS:
+        return f"only {', '.join(sorted(_DETAIL_KEYS))}"
+    if len(json.dumps(detail)) > API_MAX_DETAIL:
+        return "too large"
+    error = detail.get("error")
+    if error is not None and (not isinstance(error, str) or len(error) > 64):
+        return "error is a short string"
+    fields = detail.get("fields", {})
+    if not isinstance(fields, dict):
+        return "fields is an object"
+    for f in fields.values():
+        if not isinstance(f, dict) or set(f) - _FIELD_KEYS or not isinstance(f.get("ok"), bool):
+            return "each field is {ok, expected, observed}"
+        if not all(isinstance(f.get(k), _SCALAR) for k in ("expected", "observed")):
+            return "expected and observed are plain values"
+    if not isinstance(detail.get("observed", {}), dict):
+        return "observed is an object"
+    knowledge = detail.get("knowledge", [])
+    if not isinstance(knowledge, list) or not all(isinstance(k, dict) for k in knowledge):
+        return "knowledge is a list of objects"
+    calls = detail.get("calls", 0)
+    if not isinstance(calls, int) or isinstance(calls, bool) or calls < 0:
+        return "calls is a count"
+    return None
+
+
+def snapshot_problem(snapshot: object) -> str | None:
+    if not isinstance(snapshot, dict):
+        return "must be an object"
+    if set(snapshot) - _SNAPSHOT_KEYS:
+        return f"only {', '.join(sorted(_SNAPSHOT_KEYS))}"
+    if len(json.dumps(snapshot)) > API_MAX_DETAIL * 2:
+        return "too large"
+    entries = snapshot.get("entries", [])
+    if not isinstance(entries, list) or not all(
+        isinstance(e, dict)
+        and set(e) == {"id", "version"}
+        and isinstance(e["id"], str)
+        and isinstance(e["version"], int)
+        for e in entries
+    ):
+        return "entries is a list of {id, version}"
+    proposals = snapshot.get("proposals", [])
+    if not isinstance(proposals, list) or not all(isinstance(p, str) for p in proposals):
+        return "proposals is a list of ids"
+    if not isinstance(snapshot.get("working_copy", False), bool):
+        return "working_copy is true or false"
+    return None
 
 
 def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) -> None:
@@ -685,10 +747,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         raw = await request.body()
         if len(raw) > limit:
             raise HTTPException(status_code=413, detail="Request body too large.")
-        try:
-            return json.loads(raw or b"null")
-        except ValueError:
-            return None
+        return parse_json(raw)
 
     async def _open_proposals(request: Request, ids) -> list[str] | None:
         if not isinstance(ids, list) or len(ids) > 20:
@@ -740,18 +799,25 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
                 case_id = uuid.UUID(str(item.get("case_id")))
             except (AttributeError, ValueError):
                 return JSONResponse({"detail": "Each result needs a case_id."}, status_code=422)
-            passed, detail = item.get("passed"), item.get("detail") or {}
+            passed, detail = item.get("passed"), item.get("detail")
+            detail = {} if detail is None else detail
             if case_id not in known or (passed is not None and not isinstance(passed, bool)):
                 return JSONResponse(
                     {"detail": f"Result for {case_id} is not valid."}, status_code=422
                 )
-            if not isinstance(detail, dict) or len(json.dumps(detail)) > API_MAX_DETAIL:
-                return JSONResponse({"detail": "detail is too large."}, status_code=422)
+            if any(case_id == seen for seen, _, _ in parsed):
+                return JSONResponse(
+                    {"detail": f"More than one result for {case_id}."}, status_code=422
+                )
+            problem = detail_problem(detail)
+            if problem:
+                return JSONResponse({"detail": f"detail: {problem}"}, status_code=422)
             parsed.append((case_id, passed, detail))
             scored.append(CaseResult(case_id, known[case_id].stage, passed, detail))
-        snapshot = data.get("knowledge_snapshot")
-        if not isinstance(snapshot, dict) or len(json.dumps(snapshot)) > API_MAX_DETAIL * 2:
-            snapshot = {}
+        snapshot = data.get("knowledge_snapshot") or {}
+        problem = snapshot_problem(snapshot)
+        if problem:
+            return JSONResponse({"detail": f"knowledge_snapshot: {problem}"}, status_code=422)
         run_id = await fb.record_external_run(
             actor=SKILL_ACTOR,
             prompt_version=version,
@@ -798,6 +864,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
     async def api_runs(request: Request) -> JSONResponse:
         fb = api_store(request)
         runs = await fb.list_runs(20)
+        await _audit(request, "skill_api_runs_read", count=len(runs))
         return JSONResponse(
             {
                 "runs": [
@@ -821,6 +888,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         run = await fb.get_run(run_id)
         if run is None:
             return JSONResponse({"detail": "No such Benchmark run."}, status_code=404)
+        await _audit(request, "skill_api_runs_read", count=1)
         return JSONResponse(await _run_json(fb, run))
 
     @app.get("/api/knowledge/proposals", dependencies=[Depends(skill_caller)])
@@ -829,6 +897,7 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         kb = svc(request).knowledge
         chosen = ProposalStatus.OPEN if status == "open" else None
         proposals = await kb.list_proposals(chosen, limit=200)
+        await _audit(request, "skill_api_proposals_read", count=len(proposals))
         return JSONResponse(
             {
                 "proposals": [

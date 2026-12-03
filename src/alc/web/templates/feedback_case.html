@@ -121,12 +121,13 @@
 {% if case.stage.value == "other" %}
 <p class="muted">The Benchmark does not replay cases of this kind.</p>
 {% elif latest %}
-<p>{% if latest[1] is none %}{{ chip("Not scored", "neutral") }} The replay failed{% if latest[2].get("error") %} ({{ latest[2]["error"] }}){% endif %}; the next run tries again.{% elif latest[1] %}{{ chip("Passes", "green") }}{% else %}{{ chip("Fails", "red") }}{% endif %}
+{% set detail = latest[2] if latest[2] is mapping else {} %}
+<p>{% if latest[1] is none %}{{ chip("Not scored", "neutral") }} The replay failed{% if detail.get("error") is string %} ({{ detail["error"] }}){% endif %}; the next run tries again.{% elif latest[1] %}{{ chip("Passes", "green") }}{% else %}{{ chip("Fails", "red") }}{% endif %}
   <span class="muted">in the run of <span class="tabular">{{ latest_run.created_at|local_time if latest_run else "" }}</span>{% if latest_run and latest_run.what_if %} (what-if){% endif %}</span></p>
-{% set fields = latest[2].get("fields") or {} %}
+{% set fields = detail.get("fields") if detail.get("fields") is mapping else {} %}
 {% if fields %}
 <dl class="meta">
-  {% for name, f in fields.items() %}
+  {% for name, f in fields.items() if f is mapping %}
   <dt>{{ detail_names.get(name, name) }}</dt>
   <dd>{{ chip("Right" if f.ok else "Wrong", "green" if f.ok else "red") }} <span class="tabular">expected {{ f.expected if f.expected is not none else "nothing" }}, got {{ f.observed if f.observed is not none else "nothing" }}</span></dd>
   {% endfor %}
