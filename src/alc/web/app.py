@@ -95,6 +95,7 @@ from alc.web.services import WebServices
 from alc.web.system_scene import (
     REPLAY_FRAMES,
     REPLAY_STEP_SECONDS,
+    burst_window,
     component_pairs,
     live_document,
     live_update,
@@ -907,6 +908,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
                 except Exception as exc:
                     log.warning("scaling_history_failed", error=type(exc).__name__)
             if observed is not None:
+                samples = burst_window(samples, floor)
                 start = samples[0].at if samples else datetime.now(UTC)
                 series = {
                     "depth": [
@@ -929,7 +931,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             replayed=frame is not None,
         ).to_dict()
         if live:
-            phase = scaling_phase(observed.queue_depth, observed.ready, observed.desired, floor)
+            phase = scaling_phase(
+                observed.queue_depth, observed.ready, observed.desired, floor, ceiling
+            )
         else:
             series, phase = recorded_series(floor, ceiling), None
         query = ""

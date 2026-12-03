@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 from alc.runtime import STOPPING
 from alc.status import components as c
@@ -879,14 +880,44 @@ def scaling_objects(ceiling: int) -> tuple[SceneObject, ...]:
     )
 
 
-def scaling_phase(depth: int | None, ready: int | None, desired: int | None, floor: int) -> int:
-    """The step (0-based) the observed numbers correspond to after a burst was sent."""
+def scaling_phase(
+    depth: int | None,
+    ready: int | None,
+    desired: int | None,
+    floor: int,
+    ceiling: int | None = None,
+) -> int:
+    """The step (0-based) the observed numbers correspond to after a burst was sent.
+
+    Workers are still being added while fewer are ready than Kubernetes asks for, or than
+    the scaling rule will ask for at this queue depth (`ceiling` given): from a floor of 0
+    KEDA first asks for one Worker and only then for the rest, and for that moment
+    "ready = asked for" does not mean the scale-up is over."""
     ready, desired = ready or 0, desired or 0
     if depth:
         if ready <= floor and desired <= floor:
             return 2
+        if ceiling is not None:
+            desired = max(desired, _wanted(depth, floor, ceiling))
         return 3 if ready < desired else 4
     return 5
+
+
+def burst_window(samples: Sequence[Any], floor: int) -> list[Any]:
+    """The samples of the latest burst: from the last quiet sample before it (nothing
+    waiting, no Worker above the floor) to the newest one. The charts then show the burst,
+    not the quiet half hour before it. Samples have `queue_depth` and `workers`."""
+
+    def quiet(sample: Any) -> bool:
+        return not (sample.queue_depth or 0) and (sample.workers or 0) <= floor
+
+    end = len(samples)
+    while end > 0 and quiet(samples[end - 1]):
+        end -= 1  # the quiet tail after the burst stays in the picture
+    start = end
+    while start > 0 and not quiet(samples[start - 1]):
+        start -= 1
+    return list(samples[max(0, start - 1) :])
 
 
 def _wanted(depth: int, floor: int, ceiling: int) -> int:

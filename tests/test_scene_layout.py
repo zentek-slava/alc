@@ -188,6 +188,14 @@ def test_the_demo_moves_on_with_what_is_observed():
     assert scaling_phase(12, 6, 6, 2) == 4  # all ready, the queue drains
     assert scaling_phase(0, 6, 6, 2) == 5  # empty: waiting for the scale-down
     assert scaling_phase(0, 2, 2, 2) == 5
+    # From a floor of 0 KEDA first asks for one Worker; with 50 waiting the rule will ask
+    # for the ceiling, so one ready of one asked for is still the scale-up, not the drain.
+    assert scaling_phase(50, 1, 1, 0) == 4  # without the ceiling the old reading stands
+    assert scaling_phase(50, 1, 1, 0, 6) == 3
+    assert scaling_phase(43, 5, 6, 0, 6) == 3
+    assert scaling_phase(27, 6, 6, 0, 6) == 4
+    assert scaling_phase(9, 6, 6, 0, 6) == 4  # fewer wanted than ready: draining
+    assert scaling_phase(50, 0, 0, 0, 6) == 2  # nothing asked for yet
 
 
 def test_extents_equal_the_scene_kit_defaults():
@@ -205,3 +213,23 @@ def test_the_scaling_rule_in_the_demo_is_the_deployed_one():
     assert scaling["lagThreshold"] == system_scene.LAG_THRESHOLD
     assert scaling["pollingInterval"] == system_scene.POLLING_SECONDS
     assert scaling["scaleDownStabilizationSeconds"] == system_scene.SCALE_DOWN_SECONDS
+
+
+def test_the_observed_charts_begin_with_the_latest_burst():
+    from types import SimpleNamespace as S
+
+    from alc.web.system_scene import burst_window
+
+    def series(*pairs):
+        return [S(queue_depth=d, workers=w, n=i) for i, (d, w) in enumerate(pairs)]
+
+    quiet, earlier, burst = [(0, 2)] * 4, [(20, 2), (5, 4), (0, 3)], [(50, 2), (30, 6), (0, 6)]
+    samples = series(*quiet, *earlier, *quiet, *burst, (0, 2), (0, 2))
+    window = burst_window(samples, floor=2)
+    # one quiet sample before the burst, the burst, and the quiet tail after it
+    assert [(s.queue_depth, s.workers) for s in window] == [(0, 2), *burst, (0, 2), (0, 2)]
+    assert window[0].n == len(quiet) + len(earlier) + len(quiet) - 1
+    # nothing but quiet, or nothing at all: the window as it is, never an error
+    assert len(burst_window(series(*quiet), 2)) == len(quiet) and burst_window([], 2) == []
+    # a burst still running at the newest sample
+    assert len(burst_window(series(*quiet, (50, 2), (40, 4)), 2)) == 3
