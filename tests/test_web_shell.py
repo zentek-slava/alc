@@ -111,6 +111,8 @@ def test_the_tree_lists_every_section_with_its_children(client):
         "Order Draft loop",
         "Architecture",
         "Live",
+        "Walkthrough",
+        "Scaling demo",
     ]
     # the folder of the page being shown is open and marked; the others are closed
     assert nav.count('aria-current="page"') == 1
@@ -316,4 +318,5 @@ def test_the_scene_demo_is_a_developer_page(env):
         doc = json.loads(island)
         assert doc["version"] == 1 and len(doc["steps"]) == 7
         # without JavaScript the steps are still readable in the panel
-        assert "1. A mail arrives" in html and "7. A person looks" in html
+        assert "A mail arrives" in html and "A person looks" in html
+        assert "Step 7 / 7" in html

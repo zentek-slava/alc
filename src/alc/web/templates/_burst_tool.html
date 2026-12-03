@@ -4,17 +4,17 @@
 {% from "components/panel.html" import panel %}
 {% from "components/chip.html" import chip %}
 {% from "components/confirm.html" import confirm_dialog %}
-{% call panel("Send a burst of test mail", strong=True, id="burst", extra_class="devtool burst") %}
+{% call panel("Send a burst of test mail", id="burst", extra_class="devtool burst") %}
 <p class="muted devtool__note">{{ chip("Developer tool", "amber") }} adds synthetic Inbound Mails (invented German texts across the five Categories, marked Simulated) and queues them, so you can watch the Workers scale. {{ stand_in_note }} Burst mail never starts a Conversation, sends an Agent Reply or creates an Outbound Request.</p>
 <div class="burst__choices">
   {%- for n in burst_choices %}
-  {{ confirm_dialog(n ~ " test mails", "/architecture/burst", csrf_token, "Send " ~ n ~ " test mails? This adds " ~ n ~ " synthetic Inbound Mails to the Inbox and puts them in the queue. A stand-in categorises each one in a few seconds, without the language model; they never start a Conversation, and nothing is sent to anyone.", "Send " ~ n ~ " test mails", kind="primary", trigger_kind="secondary", id="burst-" ~ n, fields={"count": n}, icon_name="mail") }}
+  {{ confirm_dialog(n ~ " test mails", "/architecture/burst", csrf_token, "Send " ~ n ~ " test mails? This adds " ~ n ~ " synthetic Inbound Mails to the Inbox and puts them in the queue. A stand-in categorises each one in a few seconds, without the language model; they never start a Conversation, and nothing is sent to anyone.", "Send " ~ n ~ " test mails", kind="primary", trigger_kind="secondary", id="burst-" ~ n, fields={"count": n, "next": burst_next or ""}, icon_name="mail") }}
   {%- endfor %}
 </div>
 {%- if burst_count %}
 <div class="burst__existing">
   <p class="burst__count muted"><strong class="tabular">{{ burst_count }}</strong> burst {{ "mail" if burst_count == 1 else "mails" }} in the Inbox</p>
-  {{ confirm_dialog("Remove burst mail", "/architecture/burst/remove", csrf_token, "Remove " ~ burst_count ~ " burst " ~ ("mail" if burst_count == 1 else "mails") ~ "? This deletes every Inbound Mail made by this tool, including any still waiting in the queue (their queue messages are then skipped). Real Inbound Mails are not touched.", "Remove burst mail", kind="danger", trigger_kind="quiet", id="burst-remove", icon_name="archive") }}
+  {{ confirm_dialog("Remove burst mail", "/architecture/burst/remove", csrf_token, "Remove " ~ burst_count ~ " burst " ~ ("mail" if burst_count == 1 else "mails") ~ "? This deletes every Inbound Mail made by this tool, including any still waiting in the queue (their queue messages are then skipped). Real Inbound Mails are not touched.", "Remove burst mail", kind="danger", trigger_kind="quiet", fields={"next": burst_next or ""}, id="burst-remove", icon_name="archive") }}
 </div>
 {%- endif %}
 {% endcall %}

@@ -1,10 +1,9 @@
-{# Response of GET /agent/live: the tiles (main swap), the summary, the travelling dots and
-   (for one Conversation) its step list out of band; the edge layer only when the layout
-   key changed, so lines never flicker. #}
+{# Response of GET /agent/live: the data the scene is updated with (new counts and one
+   packet per transition taken, or a run's steps), and out of band the summary line or
+   the run's meta line and the time the next refresh asks from. #}
+{% from "components/stage.html" import scene_update %}
+{{ scene_update(update) }}
 {% with oob = True %}
-{% include "_agent_nodes.html" %}
-{% include "_agent_summary.html" %}
-{% include "_agent_moves.html" %}
-{% if run %}{% include "_agent_run.html" %}{% endif %}
-{% if send_edges %}{% include "_agent_edges.html" %}{% endif %}
+{% if run %}{% include "_agent_run_meta.html" %}{% else %}{% include "_agent_summary.html" %}
+<input type="hidden" id="agent-since" name="since" value="{{ since }}" hx-swap-oob="true">{% endif %}
 {% endwith %}

@@ -229,7 +229,7 @@
     });
 
     C.paintOrder(def.objects.map(C.withDefaults)).forEach(function (o) {
-      var rec = { def: o };
+      var rec = { def: o, pal: o.pal };
       var outer = el('g', { 'class': 'o o--' + o.kind + ' pal-' + o.pal + (o.dashed ? ' is-dashed' : ''), 'data-id': o.id, display: 'none' }, self.layers.objects);
       rec.g = el('g', { 'class': 'pop-origin' }, outer);
       rec.outer = outer;
@@ -268,6 +268,7 @@
 
     this._bubbleEls = [];
     this._packetEls = [];
+    this._packetTweens = [];
     this._ro = window.ResizeObserver ? new ResizeObserver(function () { if (!self.dead) self.refit(false); }) : null;
     if (this._ro) this._ro.observe(svg);
   }
@@ -357,16 +358,32 @@
   /* Draws `state` (see src/alc/web/scene.py SceneState). opts.animate plays the
      differences to the previous state in the order of the choreography; under reduced
      motion the state is shown at once and no packet is created. opts.packets === false
-     draws the state without packets. */
+     draws the state without packets. opts.keep is a live refresh: what is already moving
+     keeps moving (packets whose description did not change, the camera, running
+     animations); only what differs from the previous state is touched. */
   Scene.prototype.render = function (state, opts) {
     opts = opts || {};
     state = C.fullState(state);
     var animated = !!opts.animate && !reducedMotion();
     var self = this, clock = this.clock, prev = this.state || C.fullState(null);
-    clock.clear();
-    this._bubbleEls.forEach(function (n) { n.remove(); });
-    this._packetEls.forEach(function (n) { n.remove(); });
-    this._bubbleEls = []; this._packetEls = [];
+    var keep = !!opts.keep && !!this.state;
+    var sig = function (v) { return JSON.stringify(v); };
+    var samePackets = keep && sig(state.packets) === sig(prev.packets);
+    var sameCallouts = keep && sig(state.callouts) === sig(prev.callouts);
+    if (!keep) {
+      clock.clear();
+      this._packetEls.forEach(function (n) { n.remove(); });
+      this._packetEls = []; this._packetTweens = [];
+    } else if (!samePackets) {
+      (this._packetTweens || []).forEach(function (t) { t.dead = true; if (t.cancel) t.cancel(); });
+      this._packetTweens = [];
+    }
+    if (!sameCallouts) {
+      this._bubbleEls.forEach(function (n) { n.remove(); });
+      this._bubbleEls = [];
+    }
+    var wasFocus = {};
+    prev.focus.forEach(function (id) { wasFocus[id] = true; });
 
     var show = {}, ghost = {}, focus = {}, wasShown = {};
     state.show.forEach(function (id) { show[id] = true; });
@@ -398,7 +415,7 @@
         if (r.tag) setShown(r.tag, on);
       }
       setShown(r.ring, on && !!focus[id]);
-      if (on && focus[id] && animated) {
+      if (on && focus[id] && animated && !(keep && wasFocus[id])) {
         animate(clock, r.ring, [{ opacity: 0, transform: 'scale(0.7)' }, { opacity: 1, transform: 'scale(1.06)', offset: 0.6 }, { opacity: 1, transform: 'none' }], { duration: 560, delay: was ? TL.ringMoved : TL.ring });
       }
       if (r.dot) {
@@ -407,6 +424,8 @@
         r.dot.setAttribute('class', 'tag__status st-' + st);
         r.dotTitle.textContent = C.STATUS_WORDS[st];
       }
+      var pal = C.PALETTES.indexOf(state.pal[id]) >= 0 ? state.pal[id] : r.def.pal;
+      if (pal !== r.pal) { r.outer.classList.remove('pal-' + r.pal); r.outer.classList.add('pal-' + pal); r.pal = pal; }
       if (r.slots) self._slots(r, state.slots[id] || 0, animated);
     });
 
@@ -425,7 +444,7 @@
     });
 
     // callouts: one small rectangular note per object, above it (or below its tag)
-    state.callouts.forEach(function (c, i) {
+    (sameCallouts ? [] : state.callouts).forEach(function (c, i) {
       var r = self.objects[c.on]; if (!r) return;
       var w = C.calloutWidth(c.text);
       var x = r.c[0] + (c.dx || 0), y = (c.below && r.tagBox ? r.tagBox.y1 - 1 : r.box.y0 - 32) + (c.dy || 0);
@@ -436,18 +455,20 @@
       el('text', { x: 0, y: 16.6, 'text-anchor': 'middle', 'class': 'bubble__text' }, g).textContent = c.text;
       if (c.key) outer.setAttribute('data-key', c.key);
       self._bubbleEls.push(outer);
-      if (animated) animate(clock, g, [{ opacity: 0, transform: 'translateY(6px) scale(0.9)' }, { opacity: 1, transform: 'none' }], { duration: T.enter, delay: TL.callout + i * TL.calloutGap, easing: EASE_POP });
+      if (animated && !keep) animate(clock, g, [{ opacity: 0, transform: 'translateY(6px) scale(0.9)' }, { opacity: 1, transform: 'none' }], { duration: T.enter, delay: TL.callout + i * TL.calloutGap, easing: EASE_POP });
     });
 
     // packets keep looping while the step is shown (never under reduced motion)
-    if (!reducedMotion() && opts.packets !== false) {
+    if (!reducedMotion() && opts.packets !== false && !samePackets) {
       state.packets.forEach(function (p, i) {
-        self.packet({ edge: p.edge, kind: p.kind, shape: p.shape, reverse: p.reverse, loop: p.loop !== false, gap: p.gap == null ? 900 : p.gap },
-          animated ? TL.packets + i * TL.packetGap : TL.packetsStill + i * TL.packetsStillGap);
+        var tw = self.packet({ edge: p.edge, kind: p.kind, shape: p.shape, reverse: p.reverse, loop: p.loop !== false, gap: p.gap == null ? 900 : p.gap },
+          keep ? i * TL.packetsStillGap : animated ? TL.packets + i * TL.packetGap : TL.packetsStill + i * TL.packetsStillGap);
+        if (tw) self._packetTweens.push(tw);
       });
     }
 
     this.state = state;
+    if (keep && sig([state.show, state.focus, state.near]) === sig([prev.show, prev.focus, prev.near]) && sameCallouts) return;
     this.refit(animated && !!prev.show.length);
   };
 

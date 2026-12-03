@@ -153,6 +153,49 @@ class RunEvent:
     days: float = 0  # a "Skip time" jump's days (added to the shown waiting time)
 
 
+REPLY_KINDS = {
+    "clarification": "asks which Customer is meant",
+    "details": "asks for the missing details",
+    "confirmation_request": "the summary, asking for a confirmation",
+    "confirmed": "the confirmation",
+    "declined": "confirms that nothing is ordered",
+    "handed_over": "says that a person takes over",
+    "reminder": "a reminder",
+    "summary_resent": "the summary again",
+}
+REPLY_STATES = {
+    "sending": ("being sent", "blue"),
+    "sent": ("sent", "green"),
+    "refused": ("not sent: refused by the allowlist", "amber"),
+    "failed": ("not sent: the mail provider failed", "red"),
+    "unconfirmed": ("handed over, not confirmed sent", "amber"),
+}
+# Replies of the timer pass are shown as markers on the waiting step (RunEvent).
+_TIMER_REPLIES = {"reminder", "summary_resent"}
+
+
+@dataclass(frozen=True)
+class ReplySent:
+    """An Agent Reply made in a step: its kind and send state in plain words, never its
+    text or recipient."""
+
+    at: datetime
+    kind: str
+    state: str
+
+    @property
+    def words(self) -> str:
+        return REPLY_KINDS.get(self.kind, "an Agent Reply")
+
+    @property
+    def state_words(self) -> str:
+        return REPLY_STATES.get(self.state, ("state unknown", "sand"))[0]
+
+    @property
+    def tone(self) -> str:
+        return REPLY_STATES.get(self.state, ("", "sand"))[1]
+
+
 @dataclass(frozen=True)
 class TimelineStep:
     node: str
@@ -170,6 +213,7 @@ class TimelineStep:
     knowledge: tuple[KnowledgeUsed, ...] = ()  # entries given to those calls
     events: tuple[RunEvent, ...] = ()  # markers while waiting here
     gap: bool = False  # the step ran (checkpoints) but its step log row is missing
+    replies: tuple[ReplySent, ...] = ()  # Agent Replies made in this step
 
 
 @dataclass(frozen=True)
@@ -574,6 +618,24 @@ def _with_events(steps: list[TimelineStep], events: list[RunEvent]) -> list[Time
     return out
 
 
+def with_replies(steps: Sequence[TimelineStep], replies: Sequence[ReplySent]) -> list:
+    """Each Agent Reply goes on the last step that began before it and is not a waiting
+    step (the step that parked sent it); the timer pass's replies are markers already."""
+    out = list(steps)
+    acting = [i for i, s in enumerate(out) if s.node != "wait"]
+    if not acting:
+        return out
+    for reply in sorted(replies, key=lambda r: r.at):
+        if reply.kind in _TIMER_REPLIES:
+            continue
+        target = acting[0]
+        for i in acting:
+            if out[i].at <= reply.at:
+                target = i
+        out[target] = replace(out[target], replies=(*out[target].replies, reply))
+    return out
+
+
 _REPLY_WORDS = {
     "sending": ("handed over, not confirmed sent", "amber"),
     "unconfirmed": ("handed over, not confirmed sent", "amber"),
@@ -702,6 +764,14 @@ class AgentInspector:
             events = []
         run = build_run(conversation, history, records, self._clock(), events)
         run = replace(run, history_cut=cut)
+        reader = getattr(self._log, "replies", None)
+        if reader is not None:
+            try:
+                run = replace(
+                    run, steps=tuple(with_replies(run.steps, await reader(conversation_id)))
+                )
+            except Exception as exc:  # the replies are optional for this page
+                log.warning("agent_run_replies_unavailable", error=type(exc).__name__)
         return await self._with_usage(run)
 
     async def _with_usage(self, run: AgentRun) -> AgentRun:

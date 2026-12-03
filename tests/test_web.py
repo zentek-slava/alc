@@ -1,3 +1,4 @@
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -439,58 +440,81 @@ def test_architecture_page_shows_all_components(client):
     assert 'hx-trigger="every 5s"' in html
 
 
+def scene_of(html: str) -> dict:
+    """The scene document a page carries in its JSON data block."""
+    return json.loads(re.search(r"data-stepthrough>(.*?)</script>", html, re.S)[1])
+
+
+def scene_update(html: str) -> dict:
+    """The data a live refresh carries for the page's scene."""
+    return json.loads(re.search(r"data-scene-update>(.*?)</script>", html, re.S)[1])
+
+
 def test_architecture_fragment_is_partial(client):
     login(client)
     html = client.get("/architecture/diagram").text
-    assert "<html" not in html
+    assert "<html" not in html and '<svg class="scene"' not in html
     assert "status--" in html
-    assert 'id="graph-nodes"' in html
+    # the scene is refreshed through data; the summary, the list and the strip out of band
+    assert set(scene_update(html)) == {"state", "tiles"}
+    for part in ("graph-summary", "component-list", "scaling"):
+        assert re.search(rf'id="{part}"[^>]*hx-swap-oob="true"', html), part
 
 
-def test_architecture_graph_has_a_node_per_worker_and_labelled_edges(client, env):
+def test_architecture_scene_has_a_block_per_worker_and_what_travels_on_each_line(client, env):
     env.run_two_workers()
     login(client)
     html = client.get("/architecture").text
-    assert 'id="gn-worker-1"' in html and 'id="gn-worker-2"' in html
-    assert ">Worker 1<" in html and ">Worker 2<" in html
+    scene = scene_of(html)
+    state = scene["state"]
+    assert {"w1", "w2"} <= set(state["show"]) and "w3" not in state["show"]
+    assert {c["on"]: c["text"] for c in state["callouts"]}["worker"] == "2 replicas"
     assert "Replicas: " in html and "Worker 2 of 2 ready" in html
-    assert 'id="ge-nats--worker-2"' in html  # an SVG edge per worker
-    assert "<animateMotion" in html and 'href="#ge-poller--nats"' in html
-    assert ">GET inbox messages<" in html
-    assert "internetMessageId: string" in html  # payload shape popover
-    assert 'role="tooltip"' in html and 'aria-describedby="gp-graph--poller"' in html
-    assert html.count(">later<") == 0  # every component is connected
+    edges = {e["id"]: e for e in scene["edges"]}
+    for edge in ("graph>poller", "nats>worker", "scheduler>salesforce", "web>kubernetes"):
+        assert edge in edges, edge
+    assert edges["worker>mynature"]["kind"] == "stub"
+    assert state["edges"]["poller>nats"] == "active"
+    assert any(p["edge"] == "poller>nats" for p in state["packets"])
+    # the component list names each replica; the shapes of what travels are below the scene
+    assert ">Worker 1 <small>Pod " in html and ">Worker 2 <small>Pod " in html
+    assert "Microsoft Graph → Poller" in html and ">GET inbox messages<" in html
+    assert "internetMessageId: string" in html
+    assert "Scheduler → Salesforce" in html and ">Case on Stalled<" in html
     assert ">recorded only<" in html and ">directory refresh<" in html
-    assert ">Case on Stalled<" in html and 'id="ge-scheduler--salesforce"' in html
-    # every copy of a repeated edge has its own focusable label and popover
-    for edge in ("nats--worker-1", "nats--worker-2", "worker-2--openai", "worker-2--postgres"):
-        assert f'id="gl-{edge}"' in html and f'id="gp-{edge}"' in html
-    assert "NATS JetStream → Worker 2: " in html
     assert "What each component does" in html
 
 
-def test_architecture_nodes_and_labels_are_keyboard_reachable(client, env):
+def test_architecture_scene_is_one_image_with_its_content_beside_it(client, env):
     env.run_two_workers()
     login(client)
     html = client.get("/architecture").text
-    nodes = re.findall(r'<div class="gnode[^"]*"[^>]*>', html)
-    assert nodes and all('tabindex="0"' in n for n in nodes)
-    assert '<button type="button" class="glabel__button"' in html
+    assert re.search(r'<svg class="scene" data-role="scene" role="img" aria-label="ALC as', html)
+    # no steps: no Replay and no Zoom, but Pause; the list beside it carries the content
+    assert 'data-role="pause"' in html and 'data-role="replay"' not in html
+    assert '<aside class="content__aside" aria-label="Components">' in html
+    assert html.count('<details class="disclosure">') >= 10  # keyboard-reachable shapes
+    for href in ("/architecture/walkthrough", "/architecture/scaling"):
+        assert f'<a class="segmented__option" href="{href}"' in html
+    assert '<a class="segmented__option" href="/architecture" aria-current="true"' in html
 
 
-def test_architecture_refresh_keeps_the_edge_layer_while_the_layout_is_unchanged(client, env):
+def test_architecture_refresh_sends_data_and_never_the_picture(client, env):
     env.run_two_workers()
     login(client)
     page = client.get("/architecture").text
-    key = re.search(r'id="graph-key" name="layout" value="([0-9a-f]+)"', page)[1]
-    same = client.get(f"/architecture/diagram?layout={key}").text
-    assert 'id="graph-edges"' not in same
-    summary = re.search(r'<p id="graph-summary"[^>]*>', same)[0]
-    assert 'hx-swap-oob="true"' in summary
-    stale = client.get("/architecture/diagram?layout=old").text
-    assert '<div id="graph-edges" class="graph__edges" hx-swap-oob="true">' in stale
-    env.queue = QueueDepth(3, 0)  # mail waiting: the dots speed up, so the layer is re-sent
-    assert 'id="graph-edges"' in client.get(f"/architecture/diagram?layout={key}").text
+    assert 'hx-get="/architecture/diagram" hx-trigger="every 5s"' in page
+    before = scene_update(client.get("/architecture/diagram").text)
+    assert before["state"] == scene_of(page)["state"]
+    assert before["tiles"]["waiting"] == 0
+    env.queue = QueueDepth(3, 0)  # mail waiting: the depth, the queue's places, faster packets
+    after = scene_update(client.get("/architecture/diagram").text)
+    assert after["tiles"]["waiting"] == 3 and after["state"]["slots"]["nats"] == 1
+    gap = {p["edge"]: p["gap"] for p in after["state"]["packets"]}
+    was = {p["edge"]: p["gap"] for p in before["state"]["packets"]}
+    assert gap["nats>worker"] < was["nats>worker"]
+    summary = re.search(r'<p id="graph-summary"[^>]*>', client.get("/architecture/diagram").text)
+    assert 'hx-swap-oob="true"' in summary[0]
 
 
 def test_long_status_details_become_a_headline_and_a_human_second_line(client, env):
@@ -500,11 +524,13 @@ def test_long_status_details_become_a_headline_and_a_human_second_line(client, e
     ]
     login(client)
     html = client.get("/architecture").text
-    node = html[html.index('id="gn-openai"') :]
-    node = node[: node.index("</div>")]
-    assert '<span class="gnode__detail">Last call failed</span>' in node
-    assert '<span class="gnode__note">Could not connect</span>' in node
-    assert "APIConnectionError" not in node
+    row = html[html.index('<span class="complist__name">OpenAI') :]
+    row = row[: row.index("</li>")]
+    assert "<small>Last call failed</small>" in row
+    assert "<small>Could not connect</small>" in row
+    assert "status--offline" in row
+    assert "APIConnectionError" not in html
+    assert scene_of(html)["state"]["status"]["openai"] == "offline"
 
 
 def test_architecture_escapes_status_details(client, env):
@@ -533,14 +559,25 @@ def test_architecture_without_status_shows_empty_state_and_fragment_is_503(clien
 def test_pages_use_no_inline_style_or_script(client, env):
     env.run_two_workers()
     login(client)
-    for path in ("/login", "/inbox", "/architecture", "/architecture/diagram", "/agent"):
+    pages = (
+        "/login",
+        "/inbox",
+        "/architecture",
+        "/architecture/diagram",
+        "/architecture/walkthrough",
+        "/architecture/walkthrough/live",
+        "/architecture/scaling",
+        "/agent",
+    )
+    for path in pages:
         html = client.get(path).text
         assert not re.search(r"\sstyle\s*=", html), path
         assert not re.search(r"<style", html), path
         assert not re.search(r"\son[a-z]+\s*=", html), path
         for script in re.findall(r"<script[^>]*>", html):
-            assert "src=" in script, path
-        assert "nav/counts" in html or path in ("/login", "/architecture/diagram")
+            # the only scripts without a source are JSON data blocks, which never run
+            assert "src=" in script or 'type="application/json"' in script, path
+        assert "nav/counts" in html or path == "/login" or "/" in path[1:]
 
 
 def test_navigation_has_only_built_pages(client):
@@ -558,10 +595,20 @@ def test_navigation_has_only_built_pages(client):
         "/architecture",
     ]
     # every link in the tree leads to a page this app serves
-    pages = ("/inbox", "/outbox", "/knowledge", "/feedback", "/agent", "/architecture")
+    pages = (
+        "/inbox",
+        "/outbox",
+        "/knowledge",
+        "/feedback",
+        "/agent",
+        "/architecture",
+        "/architecture/walkthrough",
+        "/architecture/scaling",
+    )
     hrefs = re.findall(r'href="([^"]+)"', nav)
-    assert len(hrefs) == 26
+    assert len(hrefs) == 28
     assert all(h.split("?")[0].split("#")[0] in pages for h in hrefs), hrefs
+    assert "/architecture/walkthrough" in hrefs and "/architecture/scaling" in hrefs
     for href in hrefs:
         if not href.startswith(("/feedback", "/knowledge")):  # not wired in this environment
             assert client.get(href).status_code == 200, href
@@ -667,12 +714,23 @@ def test_shell_has_a_skip_link_icons_and_one_main_landmark(client):
     assert "<use" not in html and "http" not in nav  # icons are inline, nothing external
 
 
-def test_architecture_legend_and_zone_captions_are_outside_the_refreshed_nodes(client, env):
+def test_the_walkthrough_and_the_scaling_demo_are_step_through_pages(client, env):
     env.run_two_workers()
     login(client)
-    page = client.get("/architecture").text
-    assert 'class="graph__legend gx-' in page
-    assert "External systems" in page and "Interface and background jobs" in page
-    key = re.search(r'id="graph-key" name="layout" value="([0-9a-f]+)"', page)[1]
-    fragment = client.get(f"/architecture/diagram?layout={key}").text
-    assert "graph__legend" not in fragment and "gzone" not in fragment
+    tour = client.get("/architecture/walkthrough")
+    assert tour.status_code == 200
+    scene = scene_of(tour.text)
+    assert [s["short"] for s in scene["steps"]][:4] == ["Mailbox", "Poller", "Queue", "Workers"]
+    assert len(scene["steps"]) == 13
+    assert '<main class="content content--aside content--steps has-stepper"' in tour.text
+    # without JavaScript every step is in the panel, with the status of the moment
+    assert "The Poller reads the mail" in tour.text and "Status now" in tour.text
+    refreshed = scene_update(client.get("/architecture/walkthrough/live").text)
+    assert [s["key"] for s in refreshed["steps"]] == [s["key"] for s in scene["steps"]]
+
+    demo = client.get("/architecture/scaling")
+    assert demo.status_code == 200 and "Recorded sequence" in demo.text
+    assert len(scene_of(demo.text)["steps"]) == 6
+    assert 'id="scaling-data"' in demo.text and "/static/js/scaling-demo.js" in demo.text
+    assert "hx-get" not in demo.text.split("<main", 1)[1]  # a recording does not poll
+    assert client.get("/architecture/scaling/live").status_code == 404

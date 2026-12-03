@@ -119,6 +119,7 @@ class Callout:
     pal: str = "sand"
     below: bool = False
     key: str = ""
+    dy: float = 0  # px; negative lifts the callout (over blocks standing on a pad)
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ class Packet:
     kind: str = "mail"
     shape: str = "envelope"  # envelope | dot
     reverse: bool = False
+    gap: int | None = None  # ms between two crossings; None: the kit's default
 
 
 @dataclass(frozen=True)
@@ -142,6 +144,7 @@ class SceneState:
     status: dict[str, str] = field(default_factory=dict)
     callouts: tuple[Callout, ...] = ()
     packets: tuple[Packet, ...] = ()
+    pal: dict[str, str] = field(default_factory=dict)  # object id -> palette, for now
 
 
 @dataclass(frozen=True)
@@ -157,6 +160,15 @@ class Note:
     label: str
     text: str
     tone: str = "sand"
+    mark: str = "!"  # the one character in the note's badge
+    chip: str = ""  # a state next to the label (e.g. an Agent Reply's send state)
+    simulated: bool = False  # made by a developer tool: carries the "Simulated" chip
+
+
+@dataclass(frozen=True)
+class Link:
+    label: str
+    href: str  # a path the server chose, never a value from a mail
 
 
 @dataclass(frozen=True)
@@ -172,6 +184,11 @@ class Step:
     note: Note | None = None
     state: SceneState = field(default_factory=SceneState)
     tiles: dict[str, float | int | str | None] = field(default_factory=dict)
+    notes: tuple[Note, ...] = ()  # further notes, after `note`
+    changes_label: str = ""  # the caption over `changes` ("What changed")
+    unchanged: str = ""  # said under that caption when nothing changed
+    links: tuple[Link, ...] = ()
+    key: str = ""  # stable across live refreshes (a run's step keeps its place)
 
 
 @dataclass(frozen=True)
@@ -184,6 +201,10 @@ class SceneDocument:
     legend: tuple[LegendItem, ...] = ()
     max_zoom: float = 1.25
     hash_key: str = "step"
+    # A scene without steps (a live view) shows this one state and these tile values.
+    state: SceneState | None = None
+    tile_values: dict[str, float | int | str | None] = field(default_factory=dict)
+    follow_below: float | None = None  # below this scale the camera follows the step
 
     def problems(self) -> list[str]:
         """Why this document would not draw correctly; empty when it is sound."""
@@ -225,9 +246,13 @@ class SceneDocument:
         for item in self.legend:
             if item.swatch not in PALETTES:
                 out.append(f"legend {item.label!r}: unknown swatch {item.swatch!r}")
-        for n, step in enumerate(self.steps, start=1):
-            where = f"step {n}"
-            s = step.state
+        states = [(f"step {n}", step.state) for n, step in enumerate(self.steps, start=1)]
+        if self.state is not None:
+            states.append(("state", self.state))
+            out += [
+                f"tile value for unknown tile {k!r}" for k in self.tile_values if k not in tile_keys
+            ]
+        for where, s in states:
             for name, group in (
                 ("show", s.show),
                 ("ghost", s.ghost),
@@ -265,6 +290,11 @@ class SceneDocument:
                     out.append(f"{where}: packet on unknown edge {p.edge!r}")
                 if p.kind not in PACKET_KINDS:
                     out.append(f"{where}: unknown packet kind {p.kind!r}")
+            for object_id, pal in s.pal.items():
+                if object_id not in objects or pal not in PALETTES:
+                    out.append(f"{where}: palette {pal!r} for {object_id!r}")
+        for n, step in enumerate(self.steps, start=1):
+            where = f"step {n}"
             out += [
                 f"{where}: tile value for unknown tile {k!r}"
                 for k in step.tiles
@@ -277,8 +307,14 @@ class SceneDocument:
             ]
             if step.tone and step.tone not in ("amber", "red"):
                 out.append(f"{where}: unknown rail tone {step.tone!r}")
-            if step.kind_tone not in TONES or (step.note and step.note.tone not in TONES):
+            notes = (*((step.note,) if step.note else ()), *step.notes)
+            if step.kind_tone not in TONES or any(n.tone not in TONES for n in notes):
                 out.append(f"{where}: unknown tone")
+            out += [
+                f"{where}: link {link.href!r} is not a path"
+                for link in step.links
+                if not link.href.startswith("/") or link.href.startswith("//")
+            ]
         return out
 
     def to_dict(self) -> dict[str, Any]:
@@ -318,31 +354,128 @@ class SceneDocument:
             d = asdict(step)
             d["facts"] = [list(f) for f in step.facts]
             d["tiles"] = dict(step.tiles)  # a tile may legitimately be 0
-            state = d.pop("state")
+            d.pop("state")
             item = lean(d)
             item["tiles"] = d["tiles"]
-            item["state"] = {
-                "show": list(state["show"]),
-                "ghost": list(state["ghost"]),
-                "focus": list(state["focus"]),
-                "near": list(state["near"]),
-                "edges": dict(state["edges"]),
-                "slots": dict(state["slots"]),
-                "status": dict(state["status"]),
-                "callouts": [lean(c) for c in state["callouts"]],
-                "packets": [lean(p) for p in state["packets"]],
-            }
+            item["state"] = state_dict(step.state)
             steps.append(item)
+        options: dict[str, Any] = {"maxZoom": self.max_zoom, "hashKey": self.hash_key}
+        if self.follow_below is not None:
+            options["followBelow"] = self.follow_below
+        extra: dict[str, Any] = {}
+        if self.state is not None:
+            extra = {"state": state_dict(self.state), "tileValues": dict(self.tile_values)}
         return {
             "version": VERSION,
             "description": self.description,
-            "options": {"maxZoom": self.max_zoom, "hashKey": self.hash_key},
+            "options": options,
+            **extra,
             "objects": objects,
             "edges": edges,
             "tiles": [lean(asdict(t)) for t in self.tiles],
             "legend": [lean(asdict(i)) for i in self.legend],
             "steps": steps,
         }
+
+
+def _lean(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _lean(v) for k, v in value.items() if v not in (None, "", False, (), [], {})}
+    if isinstance(value, list | tuple):
+        return [_lean(v) for v in value]
+    return value
+
+
+def state_dict(state: SceneState) -> dict[str, Any]:
+    """One state as the scripts read it (also what a live refresh sends)."""
+    return {
+        "show": list(state.show),
+        "ghost": list(state.ghost),
+        "focus": list(state.focus),
+        "near": list(state.near),
+        "edges": dict(state.edges),
+        "slots": dict(state.slots),
+        "status": dict(state.status),
+        "callouts": [_lean(asdict(c)) for c in state.callouts],
+        "packets": [_lean(asdict(p)) for p in state.packets],
+        "pal": dict(state.pal),
+    }
+
+
+# Default half extents per kind (static/js/scene-core.js DEFAULTS; tests keep them equal).
+EXTENTS = {
+    "box": (0.78, 0.78),
+    "external": (0.6, 0.6),
+    "pad": (0.8, 0.8),
+    "cyl": (0.74, 0.74),
+    "queue": (1.25, 0.62),
+    "person": (0.55, 0.55),
+    "screen": (0.85, 0.5),
+    "tile": (0.42, 0.42),
+}
+EXTERNAL_PLATFORM = 0.28  # an external system stands on a platform this much wider
+
+
+def _footprint(o: SceneObject) -> tuple[float, float, float, float]:
+    a, b = EXTENTS[o.kind]
+    a, b = (o.a if o.a is not None else a), (o.b if o.b is not None else b)
+    if o.kind == "external":
+        a, b = a + EXTERNAL_PLATFORM, b + EXTERNAL_PLATFORM
+    return o.x - a, o.y - b, o.x + a, o.y + b
+
+
+def layout_problems(document: SceneDocument, gap: float = 0.3) -> list[str]:
+    """Why a scene would be hard to read, in grid units: two objects on the ground that
+    touch or overlap (closer than `gap`; a lifted tile may stand on a pad), a line that
+    runs through an object it does not start or end at, and two lines that share a
+    stretch although they neither leave the same object nor arrive at the same one.
+    The scene-layout tests assert this is empty for every page's scene."""
+    out: list[str] = []
+    ground = [o for o in document.objects if not o.lift]
+    for i, p in enumerate(ground):
+        for q in ground[i + 1 :]:
+            a, b = _footprint(p), _footprint(q)
+            if a[0] - gap < b[2] and b[0] - gap < a[2] and a[1] - gap < b[3] and b[1] - gap < a[3]:
+                out.append(f"objects {p.id} and {q.id} overlap or touch")
+    lifted = [o for o in document.objects if o.lift]
+    for i, p in enumerate(lifted):
+        for q in lifted[i + 1 :]:
+            a, b = _footprint(p), _footprint(q)
+            if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                out.append(f"tiles {p.id} and {q.id} overlap")
+    objects = {o.id: o for o in document.objects}
+    segments: list[tuple[SceneEdge, tuple[float, float], tuple[float, float]]] = []
+    for e in document.edges:
+        a, b = objects[e.source], objects[e.target]
+        route = [(a.x, a.y), *e.via, (b.x, b.y)]
+        for p, q in pairwise(route):
+            segments.append((e, p, q))
+            for o in ground:
+                if o.id in (e.source, e.target):
+                    continue
+                x0, y0, x1, y1 = _footprint(o)
+                lo_x, hi_x = sorted((p[0], q[0]))
+                lo_y, hi_y = sorted((p[1], q[1]))
+                if lo_x < x1 and hi_x > x0 and lo_y < y1 and hi_y > y0:
+                    out.append(f"edge {e.id} runs through {o.id}")
+    for i, (e, p, q) in enumerate(segments):
+        for f, r, t in segments[i + 1 :]:
+            if e.id == f.id or e.source == f.source or e.target == f.target:
+                continue
+            for axis in (0, 1):
+                other = 1 - axis
+                same_line = (
+                    p[other] == q[other] == r[other] == t[other]
+                    if abs(p[other] - q[other]) < 1e-6 and abs(r[other] - t[other]) < 1e-6
+                    else False
+                )
+                if not same_line:
+                    continue
+                lo = max(min(p[axis], q[axis]), min(r[axis], t[axis]))
+                hi = min(max(p[axis], q[axis]), max(r[axis], t[axis]))
+                if hi - lo > 1e-6:
+                    out.append(f"edges {e.id} and {f.id} share a stretch")
+    return sorted(set(out))
 
 
 def json_island(value: Any) -> Markup:

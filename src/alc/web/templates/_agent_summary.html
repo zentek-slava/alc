@@ -1,4 +1,4 @@
-<p id="agent-summary" class="glass glass--strong diagram__summary" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}>
+<p id="agent-summary" class="summary" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}>
   {%- if available %}
   {%- set counts = activity.counts %}
   <span class="summary__lead"><strong class="tabular">{{ activity.active }}</strong> in progress:</span>

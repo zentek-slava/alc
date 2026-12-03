@@ -331,7 +331,7 @@
     return {
       show: s.show || [], ghost: s.ghost || [], focus: [].concat(s.focus || []), near: [].concat(s.near || []),
       edges: s.edges || {}, slots: s.slots || {}, status: s.status || {}, callouts: s.callouts || [], packets: s.packets || [],
-      fit: s.fit || null
+      pal: s.pal || {}, fit: s.fit || null
     };
   }
   /* What a step's Next button says. */

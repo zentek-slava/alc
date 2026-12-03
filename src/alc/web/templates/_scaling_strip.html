@@ -12,7 +12,7 @@
   </svg>
 </figure>
 {%- endmacro %}
-<section id="scaling" class="glass panel glass--strong scaling" aria-labelledby="scaling-title"{% if oob %} hx-swap-oob="true"{% endif %}>
+<section id="scaling" class="panel scaling" aria-labelledby="scaling-title"{% if oob %} hx-swap-oob="true"{% endif %}>
   <div class="panel__head">
     <h2 id="scaling-title">Worker scaling</h2>
     <p class="muted scaling__intro">KEDA adds Workers while Inbound Mails wait in the queue and removes them again once it has stayed empty for a while.</p>

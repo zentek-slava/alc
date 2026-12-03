@@ -1073,6 +1073,15 @@ class FakeAgentLog:
     async def finished_since(self, since, limit=200):
         return [r for r in self._records() if r.outcome == "done" and r.finished_at > since][:limit]
 
+    async def replies(self, conversation_id):
+        from alc.agent.inspect import ReplySent
+
+        return [
+            ReplySent(r.created_at, str(r.kind), str(r.state))
+            for r in self.store.replies
+            if r.conversation_id == conversation_id
+        ]
+
     async def events(self, conversation_id):
         from alc.agent.inspect import case_event, skip_event
         from alc.domain.orders import OutboundMode, OutboundState

@@ -12,11 +12,9 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -56,13 +54,30 @@ from alc.status.graph import build_graph
 from alc.status.scaling import WINDOW as SCALING_WINDOW
 from alc.status.scaling import ScalingView, scaling_view
 from alc.web import throttle
-from alc.web.agent_layout import AgentPicture, agent_picture
+from alc.web.agent_scene import (
+    AgentMap,
+    agent_map,
+    move_packets,
+    overview_document,
+    overview_state,
+    overview_tiles,
+    run_document,
+)
 from alc.web.feedback import add_feedback_routes
-from alc.web.graph_layout import GraphLayout, layout_graph
+from alc.web.formats import (
+    _days,
+    _duration,
+    _local_time,
+    _local_time_seconds,
+    _percent,
+    _relative_time,
+    _thousands,
+    _usd,
+)
 from alc.web.knowledge import add_knowledge_routes
 from alc.web.nav import REFRESH_SECONDS, STATE_VIEWS, CachedCounts, build_nav, search_entries
 from alc.web.nav import SEARCH_CONVERSATIONS as NAV_SEARCH_LIMIT
-from alc.web.scene import demo_document, json_island
+from alc.web.scene import demo_document, json_island, state_dict
 from alc.web.security import (
     SESSION_LIFETIME_SECONDS,
     CsrfFailed,
@@ -75,12 +90,20 @@ from alc.web.security import (
     sign_in,
 )
 from alc.web.services import WebServices
+from alc.web.system_scene import (
+    component_pairs,
+    live_document,
+    live_update,
+    recorded_series,
+    scaling_document,
+    scaling_phase,
+    walkthrough_document,
+)
 
 log = get_logger(__name__)
 
 HERE = Path(__file__).parent
 mimetypes.add_type("font/woff2", ".woff2")
-BERLIN = ZoneInfo("Europe/Berlin")
 INBOX_LIMIT = 200
 SESSION_MAX_AGE = SESSION_LIFETIME_SECONDS  # cookie lifetime; the hard cap is server-side
 
@@ -89,18 +112,6 @@ CSP = (
     "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
     "form-action 'self'"
 )
-
-
-def _local_time(value: datetime | None) -> str:
-    if value is None:
-        return ""
-    return value.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M")
-
-
-def _local_time_seconds(value: datetime | None) -> str:
-    if value is None:
-        return ""
-    return value.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M:%S")
 
 
 def _outbound_status(o) -> tuple[str, str, str]:
@@ -139,64 +150,11 @@ def _outbound_status(o) -> tuple[str, str, str]:
     return "Recorded", "neutral", "recorded"
 
 
-def _days(value: float) -> str:
-    """'1 day', '3 days', '2.5 days' (whole days without a decimal)."""
-    value = round(float(value), 1)
-    text = str(int(value)) if value.is_integer() else f"{value:.1f}"
-    return f"{text} day" if value == 1 else f"{text} days"
-
-
 def _waited_days(draft) -> float:
     """How long the Order Draft has waited for the Sender, in days (0 if not waiting)."""
     if draft.awaiting_since is None:
         return 0.0
     return max((datetime.now(UTC) - draft.awaiting_since).total_seconds(), 0) / 86400
-
-
-def _duration(value: timedelta | None) -> str:
-    """'0.4 s', '12 s', '3 min', '2 h 13 min', '3 days 4 h'."""
-    if value is None:
-        return ""
-    seconds = max(value.total_seconds(), 0)
-    if seconds < 10:
-        return f"{seconds:.1f} s"
-    if seconds < 60:
-        return f"{seconds:.0f} s"
-    minutes = int(seconds // 60)
-    if minutes < 60:
-        return f"{minutes} min"
-    hours, minutes = divmod(minutes, 60)
-    if hours < 24:
-        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
-    days, hours = divmod(hours, 24)
-    day_word = "day" if days == 1 else "days"
-    return f"{days} {day_word} {hours} h" if hours else f"{days} {day_word}"
-
-
-def _relative_time(value: datetime | None, now: datetime | None = None) -> str:
-    """'4 min ago', 'Yesterday', … for the Inbox; the exact time is always shown with it."""
-    if value is None:
-        return ""
-    now = now or datetime.now(BERLIN)
-    seconds = (now - value).total_seconds()
-    if seconds < 60:
-        return "Just now"
-    if seconds < 3600:
-        return f"{int(seconds // 60)} min ago"
-    if seconds < 86400:
-        return f"{int(seconds // 3600)} h ago"
-    days = (now.astimezone(BERLIN).date() - value.astimezone(BERLIN).date()).days
-    if days <= 1:
-        return "Yesterday"
-    if days < 7:
-        return f"{days} days ago"
-    return value.astimezone(BERLIN).strftime("%d.%m.%Y")
-
-
-def _percent(value: float | None) -> str:
-    if value is None:
-        return ""
-    return f"{round(value * 100)} %"
 
 
 ROLES = [(NAMES[key], DESCRIPTIONS[key]) for key in ORDER]
@@ -243,29 +201,8 @@ def _timeline(view) -> list[TimelineItem]:
     return sorted(items, key=lambda i: i.at)
 
 
-def _usd(value) -> str:
-    """Estimated US dollars: cents from $1 and for whole cents (a limit), else four
-    decimals (a small spend)."""
-    if value is None:
-        return "unknown"
-    amount = Decimal(str(value))
-    if amount == 0:
-        return "$0.00"
-    cents = Decimal("0.01")
-    places = cents if abs(amount) >= 1 or amount == amount.quantize(cents) else Decimal("0.0001")
-    return f"${amount.quantize(places, rounding=ROUND_HALF_UP):,}"
-
-
-def _thousands(value) -> str:
-    return f"{int(value or 0):,}"
-
-
 def _pretty_json(value) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=False, default=str)
-
-
-def _graph(components: list[ComponentView] | None) -> GraphLayout | None:
-    return layout_graph(build_graph(components)) if components else None
 
 
 def _replica_summary(components: list[ComponentView] | None) -> str:
@@ -293,24 +230,15 @@ AGENT_NOTICES = {
     ),
 }
 
-AGENT_MAX_DOTS = 40
-AGENT_DOT_GAP = 0.3  # seconds between dots that start in the same refresh
 
-
-def _agent_picture(settings: Settings) -> AgentPicture:
-    """The Agent page's picture, from the compiled graph (no checkpointer, never run),
-    with the timer pass's days."""
-    return agent_picture(
+def _agent_map(settings: Settings) -> AgentMap:
+    """The Agent pages' map, from the compiled graph (no checkpointer, never run), with
+    the timer pass's days."""
+    return agent_map(
         build_agent_graph(OrderDraftSteps(None), None),
         reminder_days=settings.reminder_after_days,
         stall_days=settings.stall_after_days,
     )
-
-
-def _dots(picture: AgentPicture, moves: list[tuple[str, str]]) -> list[tuple[object, float]]:
-    """Travelling dots for transitions taken since the last refresh, one after another."""
-    edges = [picture.edge(source, target) for source, target in moves[-AGENT_MAX_DOTS:]]
-    return [(e, round(i * AGENT_DOT_GAP, 2)) for i, e in enumerate(x for x in edges if x)]
 
 
 def _since(value: str) -> datetime | None:
@@ -351,8 +279,9 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
     if not secret:
         raise RuntimeError("SESSION_SECRET must be set")
     templates = make_templates()
-    picture = _agent_picture(settings)
-    node_labels = {n.key: n.label for n in picture.nodes}
+    amap = _agent_map(settings)
+    node_labels = {o.id: o.label for o in amap.objects}
+    step_marks = {o.id: o.marks for o in amap.objects}
     hash_slots = asyncio.Semaphore(auth.HASH_SLOTS)
 
     @asynccontextmanager
@@ -831,6 +760,22 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         value = request.query_params.get(name, "")
         return int(value) if value.isdigit() else None
 
+    def _lines(components) -> list[tuple[str, str, str, str]]:
+        """What travels on each line of the map: (from, to, label, shape). Field names
+        and types only, never values."""
+        if not components:
+            return []
+        graph = build_graph(components)
+        names = {v.key: v.name for v in components}
+        out = []
+        for (source, target), group in component_pairs(graph).items():
+            seen = dict.fromkeys((e.label, e.shape) for e in group)
+            out += [(names[source], names[target], label, shape) for label, shape in seen]
+        return out
+
+    def _dev_burst(request: Request) -> bool:
+        return settings.dev_tools_enabled and svc(request).burst is not None
+
     @app.get("/architecture", response_class=HTMLResponse)
     async def architecture(request: Request, user: str = Depends(require_user)) -> Response:
         components = await _components(request)
@@ -839,17 +784,119 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             request,
             "architecture.html",
             components=components,
-            graph=_graph(components),
+            scene=live_document(components, settings.worker_max_replicas).to_dict(),
             replica_summary=_replica_summary(components),
             roles=ROLES,
+            lines=_lines(components),
             scaling=await _scaling(request, components),
-            dev_tools=settings.dev_tools_enabled and svc(request).burst is not None,
+            dev_tools=_dev_burst(request),
             burst_choices=BURST_CHOICES,
             stand_in_note=STAND_IN_NOTE,
             burst_count=burst_count,
+            burst_next="",
             sent=_int_param(request, "sent"),
             removed=_int_param(request, "removed"),
         )
+
+    def _walkthrough(components) -> dict:
+        return walkthrough_document(
+            components,
+            reminder_days=settings.reminder_after_days,
+            stall_days=settings.stall_after_days,
+            floor=settings.worker_min_replicas,
+        ).to_dict()
+
+    @app.get("/architecture/walkthrough", response_class=HTMLResponse)
+    async def architecture_walkthrough(
+        request: Request, user: str = Depends(require_user)
+    ) -> Response:
+        components = await _components(request)
+        return render(
+            request,
+            "architecture_walkthrough.html",
+            components=components,
+            scene=_walkthrough(components),
+        )
+
+    @app.get("/architecture/walkthrough/live", response_class=HTMLResponse)
+    async def architecture_walkthrough_live(
+        request: Request, user: str = Depends(require_user)
+    ) -> Response:
+        components = await _components(request)
+        if components is None:
+            return Response(status_code=503)  # the tour keeps the statuses it has
+        update = {"steps": _walkthrough(components)["steps"]}
+        return render(request, "_scene_update.html", update=update)
+
+    async def _scaling_demo(request: Request, sent: int | None) -> dict:
+        """The Scaling demo's context: the recorded sequence, or after a burst was sent
+        with the developer tool, what is observed now."""
+        dev_tools = _dev_burst(request)
+        floor = settings.worker_min_replicas if settings.worker_min_replicas is not None else 2
+        ceiling = max(settings.worker_max_replicas or 6, floor)
+        observed = None
+        samples: list = []
+        if dev_tools and sent is not None:
+            components = await _components(request)
+            observed = await _scaling(request, components)
+            history = svc(request).scaling_history
+            if observed is not None and history is not None:
+                try:
+                    async with asyncio.timeout(3):
+                        samples = await history(SCALING_WINDOW)
+                except Exception as exc:
+                    log.warning("scaling_history_failed", error=type(exc).__name__)
+        live = observed is not None
+        document = scaling_document(
+            floor, ceiling, live=observed, sent=sent if live else None, can_send=dev_tools
+        ).to_dict()
+        if live:
+            start = samples[0].at if samples else datetime.now(UTC)
+            series = {
+                "depth": [
+                    [round((x.at - start).total_seconds()), x.queue_depth or 0] for x in samples
+                ],
+                "replicas": [[round((x.at - start).total_seconds()), x.workers] for x in samples],
+                "max_depth": max([sent or 0, *(x.queue_depth or 0 for x in samples)]),
+                "max_replicas": ceiling,
+                "floor": floor,
+            }
+            phase = scaling_phase(observed.queue_depth, observed.ready, observed.desired, floor)
+        else:
+            series, phase = recorded_series(floor, ceiling), None
+        return dict(
+            scene=document,
+            series=series,
+            live=live,
+            phase=phase,
+            observed=observed,
+            sent=sent if live else None,
+            dev_tools=dev_tools,
+            burst_choices=BURST_CHOICES,
+            stand_in_note=STAND_IN_NOTE,
+            burst_count=await _burst_count(request),
+            burst_next="scaling",
+        )
+
+    @app.get("/architecture/scaling", response_class=HTMLResponse)
+    async def architecture_scaling(request: Request, user: str = Depends(require_user)) -> Response:
+        context = await _scaling_demo(request, _int_param(request, "sent"))
+        context["removed"] = _int_param(request, "removed")
+        return render(request, "architecture_scaling.html", **context)
+
+    @app.get("/architecture/scaling/live", response_class=HTMLResponse)
+    async def architecture_scaling_live(
+        request: Request, user: str = Depends(require_user)
+    ) -> Response:
+        context = await _scaling_demo(request, _int_param(request, "sent"))
+        if not context["live"]:
+            return Response(status_code=503 if context["dev_tools"] else 404)
+        update = {
+            "steps": context["scene"]["steps"],
+            "series": context["series"],
+            "phase": context["phase"],
+        }
+        return render(request, "_scene_update.html", update=update)
 
     async def _burst_form(request: Request):
         """The form of a burst action, or a 404 page while dev tools are off."""
@@ -890,35 +937,39 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
                     break
                 queued += 1
         log.info("burst_mail_sent", count=len(ids), queued=queued)
+        if form.get("next") == "scaling":  # sent from the Scaling demo: it goes on there
+            return RedirectResponse(
+                f"/architecture/scaling?sent={len(ids)}#step=3", status_code=303
+            )
         return RedirectResponse(f"/architecture?sent={len(ids)}#scaling", status_code=303)
 
     @app.post("/architecture/burst/remove", response_class=HTMLResponse)
     async def remove_burst(request: Request, user: str = Depends(require_user)) -> Response:
-        _, refused = await _burst_form(request)
+        form, refused = await _burst_form(request)
         if refused is not None:
             return refused
         deleted = await svc(request).burst.remove(actor=user)
         log.info("burst_mail_removed", deleted=deleted)
+        if form.get("next") == "scaling":
+            return RedirectResponse(f"/architecture/scaling?removed={deleted}", status_code=303)
         return RedirectResponse(f"/architecture?removed={deleted}#scaling", status_code=303)
 
     @app.get("/architecture/diagram", response_class=HTMLResponse)
-    async def architecture_diagram(
-        request: Request, layout: str = "", user: str = Depends(require_user)
-    ) -> Response:
+    async def architecture_diagram(request: Request, user: str = Depends(require_user)) -> Response:
+        """The Live page's refresh: the scene's new state as data, and out of band the
+        summary, the component list and the scaling strip."""
         components = await _components(request)
         if components is None:
-            # htmx keeps the last diagram and marks it stale (unknown)
+            # htmx keeps the last picture and marks it stale (unknown)
             return Response(status_code=503)
-        graph = _graph(components)
+        state, tiles = live_update(components, settings.worker_max_replicas)
         return render(
             request,
-            "_architecture_diagram.html",
+            "_architecture_live.html",
             components=components,
-            graph=graph,
+            update={"state": state_dict(state), "tiles": tiles},
             replica_summary=_replica_summary(components),
             scaling=await _scaling(request, components),
-            # the edge layer (and its running dots) is only replaced when it would change
-            send_edges=graph is None or layout != graph.key,
         )
 
     # --- the Agent page --------------------------------------------------------
@@ -929,13 +980,13 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         agent = svc(request).agent
         now = datetime.now(UTC)
         context: dict = dict(
-            picture=picture,
             node_labels=node_labels,
             steps=STEPS,
+            marks=step_marks,
             available=agent is not None,
             activity=Activity(),
             run=None,
-            dots=[],
+            once=[],
             recent=[],
             since=now.isoformat(),
             missing=False,
@@ -968,7 +1019,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
                         )
                 if since is not None:
                     moves = await agent.moves(since, context["conversation_id"])
-                    context["dots"] = _dots(picture, moves)
+                    context["once"] = move_packets(amap, moves)
                 if full:
                     context["recent"] = await agent.recent(AGENT_RECENT)
         except Exception as exc:
@@ -999,6 +1050,20 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             log.warning("llm_cost_overview_failed", error=type(exc).__name__)
             return None
 
+    def _run_scene(run) -> dict:
+        return run_document(
+            amap, run, settings.reminder_after_days, settings.stall_after_days
+        ).to_dict()
+
+    def _agent_template(context: dict) -> str:
+        """Puts the page's scene into the context and names its template."""
+        if context["run"] is not None:
+            context["scene"] = _run_scene(context["run"])
+            return "agent_run.html"
+        activity = context["activity"] if context["available"] else None
+        context["scene"] = overview_document(amap, activity).to_dict()
+        return "agent.html"
+
     async def _agent_overview(request: Request, conversation: str | None) -> dict:
         context = await _agent_context(request, conversation, None, full=True)
         context["cost_wired"] = svc(request).costs is not None and context["run"] is None
@@ -1020,7 +1085,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         context = await _agent_overview(request, conversation)
         context["notice"] = AGENT_NOTICES.get(done)
         status_code = 404 if context["missing"] else 200
-        return render(request, "agent.html", status_code=status_code, **context)
+        return render(request, _agent_template(context), status_code=status_code, **context)
 
     @app.post("/agent/budget")
     async def change_budget(request: Request, user: str = Depends(require_user)) -> Response:
@@ -1044,7 +1109,7 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             context["limit_value"] = text
             context["token_cap_value"] = cap_text
             context["notice"] = None
-            return render(request, "agent.html", status_code=400, **context)
+            return render(request, _agent_template(context), status_code=400, **context)
         return RedirectResponse("/agent?done=budget", status_code=303)
 
     @app.get("/agent/live", response_class=HTMLResponse)
@@ -1052,7 +1117,6 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
         request: Request,
         conversation: str | None = None,
         since: str = "",
-        layout: str = "",
         user: str = Depends(require_user),
     ) -> Response:
         context = await _agent_context(request, conversation, _since(since), full=False)
@@ -1060,9 +1124,20 @@ def create_app(settings: Settings | None = None, services: WebServices | None = 
             return Response(status_code=404)  # htmx keeps the last view, marked stale
         if not context["available"]:
             return Response(status_code=503)
-        context["send_edges"] = layout != context["layout_key"]
+        run = context["run"]
+        if run is not None:
+            document = _run_scene(run)
+            update = {"steps": document["steps"]} if document["steps"] else {}
+        else:
+            activity = context["activity"]
+            update = {
+                "state": state_dict(overview_state(amap, activity)),
+                "tiles": overview_tiles(activity),
+                "once": context["once"],
+            }
+        context["update"] = update
         # 286 tells htmx to stop polling: an ended Conversation does not change any more.
-        final = context["run"] is not None and context["run"].final
+        final = run is not None and run.final
         return render(request, "_agent_live.html", status_code=286 if final else 200, **context)
 
     skill_caller = add_knowledge_routes(app, settings=settings, render=render, svc=svc)

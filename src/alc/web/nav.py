@@ -134,7 +134,11 @@ def _groups(dev_tools: bool) -> list[tuple[str, str, str, str, str | None, list[
         )
         for s in DraftState
     ]
-    architecture = [("architecture-live", "Live", "/architecture", None, "green")]
+    architecture = [
+        ("architecture-live", "Live", "/architecture", None, "green"),
+        ("architecture-walkthrough", "Walkthrough", "/architecture/walkthrough", None, None),
+        ("architecture-scaling", "Scaling demo", "/architecture/scaling", None, None),
+    ]
     if dev_tools:
         architecture.append(("dev-scene", "Scene kit demo", "/dev/scene", None, None))
     return [
@@ -272,6 +276,10 @@ def _current(path: str, query: Mapping[str, str]) -> tuple[str, str | None]:
         return "feedback", "feedback-cases" if path == "/feedback" else None
     if path.startswith("/agent"):
         return "agent", None if query.get("conversation") else "agent-overview"
+    if path.startswith("/architecture/walkthrough"):
+        return "architecture", "architecture-walkthrough"
+    if path.startswith("/architecture/scaling"):
+        return "architecture", "architecture-scaling"
     if path.startswith("/architecture"):
         return "architecture", "architecture-live"
     if path.startswith("/dev/scene"):
@@ -323,7 +331,13 @@ PAGES: tuple[tuple[str, str, str], ...] = (
     ("Feedback", "Feedback Cases", "/feedback"),
     ("Benchmark", "Benchmark runs over the Feedback Cases", "/feedback#benchmark"),
     ("Agent", "The Order Draft loop and where each Conversation is", "/agent"),
-    ("Architecture", "Component status, replicas, queue depth", "/architecture"),
+    ("Architecture: live", "Component status, replicas, queue depth", "/architecture"),
+    (
+        "Architecture: walkthrough",
+        "How ALC is built, one component per step",
+        "/architecture/walkthrough",
+    ),
+    ("Scaling demo", "How the Workers scale with the queue, in six steps", "/architecture/scaling"),
 )
 
 

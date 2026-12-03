@@ -81,31 +81,34 @@ def test_graph_tiles_name_starting_and_stopping():
     assert [n.id for n in nodes] == ["worker-1", "worker-2", "worker-3"]
 
 
-def test_queue_to_worker_dots_run_faster_under_a_real_backlog():
+def test_queue_to_worker_packets_run_faster_under_a_real_backlog():
     from alc.status.graph import BUSY, RUSH, RUSH_DEPTH
-    from alc.web.graph_layout import layout_graph
+    from alc.web.system_scene import live_document
     from tests.test_graph import views
 
-    def laid(depth):
-        graph = build_graph(views(queue=QueueDepth(depth, 0)))
-        return {e.edge.id: e for e in layout_graph(graph).edges}
+    def drawn(depth):
+        components = views(queue=QueueDepth(depth, 0))
+        graph = {e.id: e for e in build_graph(components).edges}
+        state = live_document(components, 6).state
+        return graph, {p.edge: p.gap for p in state.packets}
 
-    some, backlog = laid(3), laid(RUSH_DEPTH)
-    assert some["nats--worker-1"].edge.traffic == BUSY
-    assert backlog["nats--worker-1"].edge.traffic == RUSH
-    assert backlog["poller--nats"].edge.traffic == RUSH
-    assert float(backlog["nats--worker-1"].dur[:-1]) < float(some["nats--worker-1"].dur[:-1])
-    assert len(backlog["nats--worker-1"].dots) > len(some["nats--worker-1"].dots)
-    assert backlog["scheduler--postgres"].edge.traffic != RUSH  # heartbeats never run
+    (some, some_gaps), (backlog, backlog_gaps) = drawn(3), drawn(RUSH_DEPTH)
+    assert some["nats--worker-1"].traffic == BUSY
+    assert backlog["nats--worker-1"].traffic == RUSH
+    assert backlog["poller--nats"].traffic == RUSH
+    assert backlog_gaps["nats>worker"] < some_gaps["nats>worker"]
+    assert backlog["scheduler--postgres"].traffic != RUSH  # heartbeats never run
+    assert "scheduler>postgres" not in backlog_gaps
 
 
-def test_layout_has_no_overlap_for_every_worker_count_while_scaling():
+def test_the_scene_has_no_overlap_for_every_worker_count_while_scaling():
     """0 to 6 Workers, with replicas still starting and others stopping."""
     from datetime import timedelta
 
     from alc.db.repositories import StatusRow
     from alc.status.derive import StatusInputs
-    from alc.web.graph_layout import NODE_W, WIDTH, layout_graph
+    from alc.web.scene import layout_problems
+    from alc.web.system_scene import live_document
     from tests.test_graph import NOW, call, hb
 
     for running in range(7):
@@ -135,13 +138,12 @@ def test_layout_has_no_overlap_for_every_worker_count_while_scaling():
                         replicas={"worker": Replicas(running, desired)},
                     )
                 )
-                laid = layout_graph(build_graph(views))
-                tiles = laid.nodes
-                for n in tiles:
-                    assert NODE_W / 2 <= n.x <= WIDTH - NODE_W / 2
-                    assert 0 < n.y < laid.height
-                for a in tiles:
-                    for b in tiles:
-                        if a is not b:
-                            apart = abs(a.x - b.x) >= NODE_W + 20 or abs(a.y - b.y) >= 110
-                            assert apart, (running, starting, stopping, a.node.id, b.node.id)
+                document = live_document(views, 6)
+                assert layout_problems(document) == [], (running, starting, stopping)
+                state = document.to_dict()["state"]
+                worker = next(v for v in views if v.key == "worker")
+                blocks = [i for i in state["show"] if i[0] == "w" and i[1:].isdigit()]
+                assert len(blocks) == min(len(worker.instances), 9), (running, starting, stopping)
+                moving = [i for i in worker.instances if i.label in ("Starting", STOPPING)]
+                tones = [p for p in state["pal"].values() if p in ("amber", "sand")]
+                assert len(tones) == len(moving)

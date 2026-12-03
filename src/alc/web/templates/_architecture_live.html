@@ -1,0 +1,9 @@
+{# Response of GET /architecture/diagram: the scene's new state as data, and out of band
+   the summary, the component list and the scaling strip. The SVG is never replaced. #}
+{% from "components/stage.html" import scene_update %}
+{{ scene_update(update) }}
+{% with oob = True %}
+{% include "_architecture_summary.html" %}
+{% include "_architecture_components.html" %}
+{% include "_scaling_strip.html" %}
+{% endwith %}

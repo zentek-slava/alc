@@ -17,7 +17,7 @@ from alc.web.app import create_app
 from tests.fakes import FakeAgentLog
 from tests.test_agent_loop import CLEAR, Harness
 from tests.test_orders_domain import entry
-from tests.test_web import Env, login
+from tests.test_web import Env, login, scene_of, scene_update
 
 SECRET = "test-session-secret-not-real"
 NOTE = "Schlüssel liegt beim Pförtner, Tor 7"
@@ -81,17 +81,21 @@ async def test_overview_shows_every_step_end_state_and_where_conversations_are(c
     await confirmed(a)
     login(client)
     html = client.get("/agent").text
+    scene = scene_of(html)
+    labels = {o["id"]: o["label"] for o in scene["objects"]}
     for label in ("Read the mail", "Find the Customer", "Wait for the Sender", "Record the order"):
-        assert label in html
+        assert label in labels.values() and label in html
     for end in ("Confirmed", "Declined", "Handed to Human", "Stalled"):
-        assert f'id="an-{end.lower().replace(" ", "-")}"' in html
-    assert 'href="/agent" aria-current="page"' in html  # the nav rail
-    assert "anode--waits" in html and "anode--red" in html
-    assert re.search(r'id="an-wait".*?<strong class="tabular">1</strong> waiting', html, re.S)
-    assert re.search(r'id="an-confirmed".*?<strong class="tabular">1</strong>', html, re.S)
-    assert 'id="agent-edges"' in html and 'id="agent-moves"' in html
+        assert labels[end] == end
+    assert 'href="/agent" aria-current="page"' in html  # the navigation tree
+    callouts = {c["on"]: c for c in scene["state"]["callouts"]}
+    assert callouts["wait"]["text"] == "1 waiting" and callouts["wait"]["pal"] == "amber"
+    assert callouts["Confirmed"]["text"] == "1"
+    assert scene["tileValues"]["waiting"] == 1 and scene["tileValues"]["confirmed"] == 1
+    assert re.search(r'<strong class="tabular">1</strong> waiting for the Sender', html)
+    assert 'hx-get="/agent/live" hx-trigger="every 5s" hx-include="#agent-since"' in html
     assert "Recent Conversations" in html and "/agent?conversation=" in html
-    assert " style=" not in html  # strict CSP: positions come from classes
+    assert " style=" not in html  # strict CSP
 
 
 async def test_a_confirmed_run_shows_its_path_steps_and_changes_but_no_mail_text(client, a):
@@ -99,11 +103,29 @@ async def test_a_confirmed_run_shows_its_path_steps_and_changes_but_no_mail_text
     login(client)
     html = client.get(f"/agent?conversation={conversation.id}").text
     assert conversation.thread_token in html
-    assert "aedge--taken" in html and "anode--current" in html
-    assert 'id="an-confirmed"' in html
+    scene = scene_of(html)
+    steps = scene["steps"]
+    # the rail is the steps this Conversation took, then its end state
+    run = await a.env.services.agent.run(conversation.id)
+    assert [s["title"] for s in steps] == [*(s.label for s in run.steps), "Ended: Confirmed"]
+    last = steps[-1]["state"]
+    assert last["focus"] == ["Confirmed"] and "Confirmed" not in last["ghost"]
+    assert last["edges"]["finalise>Confirmed"] == "active"
+    assert last["edges"]["__start__>extract"] == "past"
+    assert last["edges"]["interpret>Declined"] == "ghost"
+    assert steps[0]["state"]["packets"] == [
+        {"edge": "__start__>extract", "kind": "mail", "shape": "envelope"}
+    ]
+    facts = [dict(map(tuple, s["facts"])) for s in steps]
+    assert facts[0]["Started by"] == "New Inbound Mail"
+    assert any(f.get("Started by") == "Sender reply" for f in facts)
+    assert any("Waited" in f for f in facts)
     for text in ("New Inbound Mail", "Sender reply", "Service point", "900001", "04.12.2026"):
         assert text in html
-    assert "Waited" in html
+    # the Agent Replies of the run: which kind and whether they left, never their text
+    notes = [n for s in steps for n in s.get("notes", []) if n["label"] == "Agent Reply"]
+    assert [n["chip"] for n in notes] == ["sent", "sent"]
+    assert "the summary, asking for a confirmation" in notes[0]["text"]
     assert NOTE not in html and "hidden (" in html
     for mail in a.h.sender.sent:
         assert mail.body not in html and mail.subject not in html
@@ -116,7 +138,11 @@ async def test_a_handed_over_run_says_why_in_plain_words(client, a):
     login(client)
     html = client.get(f"/agent?conversation={conversation.id}").text
     assert "Customer still unclear after one clarification" in html
-    assert 'class="anode anode--end anode--red' in html
+    steps = scene_of(html)["steps"]
+    assert steps[-1]["title"] == "Ended: Handed to Human" and steps[-1]["tone"] == "red"
+    assert steps[-1]["note"]["label"] == "Why a person"
+    assert steps[-2]["kind"] == "Hand-over"
+    assert steps[-2]["notes"][0]["text"] == "Customer still unclear after one clarification"
 
 
 async def test_a_purged_or_unknown_conversation_is_explained(client, a):
@@ -138,26 +164,39 @@ async def test_a_conversation_without_any_history_still_opens(client, a):
     assert "No step history" in html
 
 
-async def test_live_refresh_sends_counts_moves_and_edges_only_when_changed(client, a):
+async def test_live_refresh_sends_counts_and_one_packet_per_move_as_data(client, a):
     await waiting(a)
     login(client)
     since = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
-    html = client.get("/agent/live", params={"since": since, "layout": "overview"}).text
-    assert html.lstrip().startswith('<div id="agent-nodes"')
+    html = client.get("/agent/live", params={"since": since}).text
+    assert "<svg" not in html and "<html" not in html
     assert 'id="agent-summary"' in html and 'hx-swap-oob="true"' in html
-    assert 'id="agent-moves"' in html and "amove" in html and "animateMotion" in html
-    assert 'id="agent-edges"' not in html  # unchanged layout: the edge layer stays
-    fresh = client.get("/agent/live", params={"layout": "stale-key"}).text
-    assert 'id="agent-edges"' in fresh
+    assert re.search(r'<input type="hidden" id="agent-since"[^>]*hx-swap-oob="true"', html)
+    update = scene_update(html)
+    assert set(update) == {"state", "tiles", "once"}
+    assert update["tiles"]["waiting"] == 1
+    assert {"edge": "extract>resolve", "kind": "read", "shape": "dot"} in update["once"]
+    assert update["once"][-1] == {"edge": "confirm>wait", "kind": "read", "shape": "dot"}
     quiet = client.get("/agent/live", params={"since": datetime.now(UTC).isoformat()}).text
-    assert "animateMotion" not in quiet
+    assert scene_update(quiet)["once"] == []
 
 
-async def test_live_refresh_of_a_run_updates_its_timeline(client, a):
+async def test_live_refresh_of_a_run_sends_its_steps_as_data(client, a):
     conversation = await waiting(a)
     login(client)
+    page = client.get("/agent", params={"conversation": str(conversation.id)}).text
+    before = scene_of(page)["steps"]
     html = client.get("/agent/live", params={"conversation": str(conversation.id)}).text
-    assert 'id="agent-run"' in html and "Wait for the Sender" in html
+    assert re.search(r'id="agent-run"[^>]*hx-swap-oob="true"', html)
+    assert [s["key"] for s in scene_update(html)["steps"]] == [s["key"] for s in before]
+    assert before[-1]["title"] == "Wait for the Sender" and before[-1]["kind"] == "Waiting point"
+    # the run goes on: the next refresh brings more steps, the earlier ones keep their keys
+    await a.h.reply(conversation, intent="confirm")
+    grown = scene_update(
+        client.get("/agent/live", params={"conversation": str(conversation.id)}).text
+    )["steps"]
+    assert len(grown) > len(before)
+    assert [s["key"] for s in grown][: len(before)] == [s["key"] for s in before]
     gone = client.get("/agent/live", params={"conversation": str(uuid.uuid4())})
     assert gone.status_code == 404
 
@@ -199,7 +238,13 @@ async def test_a_run_shows_tokens_cost_and_knowledge_per_step_and_a_total(client
     html = client.get(f"/agent?conversation={conversation.id}").text
     assert "1,834 tokens" in html and "$0.0061" in html
     assert "Tor 7 heißt Hof B" in html and "v3" in html
-    assert re.search(r"Language-model cost.*?\$0\.0099.*?2,950 tokens.*?3 calls", html, re.S)
+    assert re.search(r"chip--lilac tabular\">≈ \$0\.0099 · 2,950 tokens · 3 calls", html)
+    steps = scene_of(html)["steps"]
+    first = dict(map(tuple, steps[0]["facts"]))
+    assert first["Model"] == "1,834 tokens · ≈ $0.0061"
+    assert first["Knowledge"] == "Tor 7 heißt Hof B v3"
+    assert steps[0]["tiles"]["tokens"] == 1834 and steps[-1]["tiles"]["tokens"] == 1834
+    assert dict(map(tuple, steps[-1]["facts"]))["Model"].startswith("2,950 tokens")
     assert " style=" not in html
 
 
@@ -232,11 +277,14 @@ async def test_a_stalled_run_shows_the_timer_transition_and_its_markers(client, 
     login(client)
     html = client.get(f"/agent?conversation={conversation.id}").text
     assert "Ended: Stalled" in html
-    assert re.search(
-        r'id="ae-wait--stalled" class="aedge aedge--handover aedge--timer aedge--taken"', html
-    )
-    assert "Timer: the scheduler, no mail needed" in html and "not built yet" not in html
-    assert "no answer for 7 days" in html
+    steps = scene_of(html)["steps"]
+    assert steps[-1]["state"]["edges"]["wait>Stalled"] == "active"
+    because = dict(map(tuple, steps[-1]["facts"]))["Because"]
+    assert because == "no answer for 7 days (the scheduler's timer pass, no mail needed)"
+    wait = steps[-2]
+    assert wait["title"] == "Wait for the Sender"
+    assert "skipped, simulated" in dict(map(tuple, wait["facts"]))["Waited"]
+    assert [n["label"] for n in wait["notes"] if n.get("simulated")] == ["Skip time", "Skip time"]
     for text in (
         "Reminder sent to the Sender",
         "Stalled: the Sender did not answer",
@@ -245,7 +293,7 @@ async def test_a_stalled_run_shows_the_timer_transition_and_its_markers(client, 
         "Skipped 4 days (simulated)",
     ):
         assert text in html, text
-    assert html.count("stimeline__event stimeline__event--amber") >= 3
+    assert html.count('class="note tone-amber"') >= 3
     assert " style=" not in html
 
 

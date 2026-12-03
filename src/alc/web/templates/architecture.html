@@ -1,49 +1,73 @@
+{# Architecture — Live: ALC as one scene with every component's status now, one block per
+   Worker replica, the queue's depth and traffic on the lines. Refreshed through data
+   every 5 seconds (GET /architecture/diagram); the picture is never replaced, so nothing
+   that moves restarts. #}
 {% extends "base.html" %}
 {% from "components/status.html" import status %}
 {% from "components/toast.html" import toast %}
+{% from "components/payload.html" import payload %}
+{% from "components/stage.html" import scene_data, stage_scripts, stage, live_refresh %}
 {% block title %}Architecture{% endblock %}
+{% block scripts %}{{ stage_scripts() }}{% endblock %}
 {% block content %}
 {% if sent is not none %}{{ toast(sent ~ " test mails queued. Watch the Workers scale.", "green") }}{% endif %}
 {% if removed is not none %}{{ toast(removed ~ " burst mails removed.", "green") }}{% endif %}
-<header class="glass panel page-head">
-  <div>
-    <h1>Architecture</h1>
-    <p class="muted">How ALC is built and whether each part is working right now. Updates every 5 seconds.</p>
-  </div>
-</header>
-<div class="diagram" id="architecture-live" data-live
-     hx-get="/architecture/diagram" hx-trigger="every 5s" hx-include="#graph-key"
-     hx-target="#graph-nodes" hx-swap="outerHTML">
-  <div class="stale-note glass glass--strong diagram__summary">{{ status("unknown", "Could not refresh. Showing the last known state; it will retry automatically.") }}</div>
-  {% with oob = False %}{% include "_graph_summary.html" %}{% endwith %}
-  <div class="arch-row{% if dev_tools %} arch-row--tools{% endif %}">
-    {% with oob = False %}{% include "_scaling_strip.html" %}{% endwith %}
-    {% if dev_tools %}{% include "_burst_tool.html" %}{% endif %}
-  </div>
-
-  <section class="glass panel graph" aria-labelledby="graph-title">
-    <div class="panel__head">
-      <h2 id="graph-title">How an Inbound Mail flows through ALC</h2>
-      <p class="muted graph__hint">One tile per running replica. Hover or focus a label to see the shape of what travels along that line.</p>
-    </div>
-    <div class="graph__scroll" tabindex="0" role="group" aria-labelledby="graph-title">
-      <div class="graph__canvas">
-        {% with oob = False %}{% include "_graph_edges.html" %}{% endwith %}
-        {% include "_graph_nodes.html" %}
+<div class="live" id="architecture-live" data-live>
+  <section class="panel lesson" aria-labelledby="page-title">
+    <header class="lesson__head">
+      <div class="lesson__top">
+        <p class="crumbs"><span>Architecture</span><span aria-hidden="true">/</span><span>Live</span></p>
+        {% with mode = "live" %}{% include "_architecture_modes.html" %}{% endwith %}
       </div>
-    </div>
+      <h1 id="page-title">Architecture</h1>
+      <p class="lesson__meta"><span class="muted">How ALC is built and whether each part is working right now. One block per running Worker replica. Updates every 5 seconds.</span></p>
+      <span class="stale-note">{{ status("unknown", "Could not refresh. Showing the last known state; it will retry automatically.") }}</span>
+      {% with oob = False %}{% include "_architecture_summary.html" %}{% endwith %}
+    </header>
+    {{ stage(scene.description, scene.legend, steps=False) }}
   </section>
-
-  <section class="glass panel glass--strong" aria-labelledby="roles-title">
-    <h2 id="roles-title">What each component does</h2>
-    <dl class="roles">
-      {%- for name, description in roles %}
-      <div class="roles__item">
-        <dt>{{ name }}</dt>
-        <dd>{{ description }}</dd>
-      </div>
-      {%- endfor %}
-    </dl>
-  </section>
+  {{ scene_data(scene) }}
+  {{ live_refresh("/architecture/diagram", 5) }}
 </div>
+
+<div class="arch-row{% if dev_tools %} arch-row--tools{% endif %}">
+  {% with oob = False %}{% include "_scaling_strip.html" %}{% endwith %}
+  {% if dev_tools %}{% include "_burst_tool.html" %}{% endif %}
+</div>
+
+{% if lines %}
+<section class="panel" aria-labelledby="lines-title">
+  <div class="panel__head"><h2 id="lines-title">What travels on each line</h2></div>
+  <p class="muted panel__hint">Field names and types only, never values.</p>
+  <ul class="stack">
+    {%- for source, target, label, shape in lines %}
+    <li class="stack__item">
+      <details class="disclosure">
+        <summary><span class="disclosure__title">{{ source }} → {{ target }}</span> <span class="muted">{{ label }}</span></summary>
+        {{ payload(shape) }}
+      </details>
+    </li>
+    {%- endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panel" aria-labelledby="roles-title">
+  <div class="panel__head"><h2 id="roles-title">What each component does</h2></div>
+  <dl class="roles">
+    {%- for name, description in roles %}
+    <div class="roles__item">
+      <dt>{{ name }}</dt>
+      <dd>{{ description }}</dd>
+    </div>
+    {%- endfor %}
+  </dl>
+</section>
+{% endblock %}
+{% block aside_label %}Components{% endblock %}
+{% block aside %}
+<section class="panel" aria-labelledby="components-title">
+  <div class="panel__head"><h2 id="components-title">Components</h2></div>
+  {% with oob = False %}{% include "_architecture_components.html" %}{% endwith %}
+</section>
 {% endblock %}

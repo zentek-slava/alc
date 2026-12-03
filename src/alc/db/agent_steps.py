@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from alc.agent.inspect import (
     ConversationRef,
     KnowledgeUsed,
+    ReplySent,
     RunEvent,
     StepRecord,
     StepUsage,
@@ -19,6 +20,7 @@ from alc.agent.inspect import (
 )
 from alc.db.llm_usage import SqlUsageStore
 from alc.db.models import (
+    AgentReplyRow,
     AgentStepRow,
     AuditLogRow,
     ConversationRow,
@@ -164,6 +166,16 @@ class SqlAgentLog:
                 for c in cases
             ]
             return out
+
+    async def replies(self, conversation_id: uuid.UUID) -> list[ReplySent]:
+        """The Conversation's Agent Replies: when, which kind, the send state. No text."""
+        async with self._sessions() as s:
+            rows = await s.execute(
+                select(AgentReplyRow.created_at, AgentReplyRow.kind, AgentReplyRow.state)
+                .where(AgentReplyRow.conversation_id == conversation_id)
+                .order_by(AgentReplyRow.created_at)
+            )
+            return [ReplySent(at, kind, state) for at, kind, state in rows]
 
     async def end_state_counts(self) -> dict[str, int]:
         async with self._sessions() as s:
