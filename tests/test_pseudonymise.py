@@ -157,14 +157,14 @@ def test_names_equal_to_words_the_agent_needs_are_a_known_limit():
 
 def test_model_spans_are_registered_and_applied_everywhere():
     ps = p()
-    first = ps.run(["Die Firma Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
+    first = ps.run(["Die Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
     assert "Okonomo" in first[0]  # nothing knew it yet
     taken = ps.add_spans(
         [("Okonomo", COMPANY), ("Halde Wiesgrund", "other"), ("not in text", PERSON)],
         "\n".join(first),
     )
     assert taken == 2
-    final = ps.run(["Die Firma Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
+    final = ps.run(["Die Okonomo liefert an Halde Wiesgrund.", "Okonomo ruft an."])
     assert all("Okonomo" not in t and "Wiesgrund" not in t for t in final)
     assert ps.verify(final).ok
 

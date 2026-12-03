@@ -80,6 +80,8 @@ ROWS = [
     Row("number-with-letter-prefix", "Kd K48213 und Vertrag V-99812 bitte prüfen.", ("48213", "99812")),
     Row("zero-width-and-soft-hyphen", "mail hans.mueller\u200b@firma-wendt.example, Herr Brüm\u00admel", ("mueller", "wendt", "Brümmel", "Brüm")),
     Row("model-span-in-other-case", "Die Firma Steinbrecher GmbH ruft an.", ("Steinbrecher",), model={"steinbrecher gmbh": "company"}),
+    Row("unknown-company-legal-form", "Wir, die Zimmerei Petersen GmbH & Co. KG, bestellen eine Mulde.", ("Petersen",), ("bestellen eine Mulde",)),
+    Row("unknown-company-after-firma", "Herr Koch von der Firma Steinbrecher ruft an.", ("Koch", "Steinbrecher")),
     # --- compounds -------------------------------------------------------------------------
     Row("name-in-hyphen-compound", "Bitte Container zur Müller-Entsorgung liefern.", ("Müller",), sender="Hans Müller"),
     Row("known-name-adjective", "Die Mulde steht auf der Schmidtschen Baustelle.", ("Schmidt",), sender="Petra Schmidt"),

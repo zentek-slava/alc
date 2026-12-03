@@ -28,9 +28,10 @@ The layers, in order:
 2. **Patterns.** E-mail addresses, URLs, IBANs, phone numbers, order numbers (EN + 8
    digits), tax ids, postcodes (also "D-12345", with the town after them), street +
    house number, names after Herr/Frau, a greeting or a closing, in quoted-reply
-   headers, a list of large German cities, numbers with a letter prefix ("K48213") and
-   any remaining run of six or more digits. Invisible characters (soft hyphen,
-   zero-width space) that would split a name or an address are removed first.
+   headers, company names after "Firma" or before a legal form, a list of large German
+   cities, numbers with a letter prefix ("K48213") and any remaining run of six or more
+   digits. Invisible characters (soft hyphen, zero-width space) that would split a name
+   or an address are removed first.
    What the agent must read is protected before the number patterns run: dates, times,
    calendar weeks, quantities with a unit, container sizes and waste catalogue (AVV)
    codes ("17 09 04", "AVV 170904", "17 06 05*"), and the case's own `keep` values.
@@ -350,6 +351,12 @@ HEADER_NAME = re.compile(
 WROTE = re.compile(
     rf"\b(?:schrieb|wrote)[ \t]+\"?(?P<after>{_NAME}(?:[ \t,]+{_NAME}){{0,2}})"
     rf"|(?P<before>{_NAME}(?:[ \t]+{_NAME}){{1,2}})[ \t]*(?:<[^>\n]*>)?[ \t]*(?:schrieb|wrote)\b",
+)
+# A company nobody registered: after "Firma", or the capitalised words before a legal form.
+COMPANY_NAME = re.compile(
+    rf"\b(?:Firma|Fa\.)[ \t]+(?P<after>{_NAME}(?:[ \t]*[&+][ \t]*{_NAME}|[ \t]+{_NAME}){{0,2}})"
+    rf"|(?P<before>{_NAME}(?:[ \t]*[&+][ \t]*{_NAME}|[ \t]+{_NAME}){{0,2}})[ \t]+"
+    r"(?:GmbH|AG|KG|UG|OHG|GbR|e\.[ \t]?K\.|mbH)\b"
 )
 # A short registered number is replaced only after one of these labels.
 NUMBER_LABEL = (
@@ -771,6 +778,8 @@ class Pseudonymiser:
             self.person(m["after"] or m["before"])
         for m in HELLO.finditer(s):
             self.person(m["name"])
+        for m in COMPANY_NAME.finditer(s):
+            self.company(m["after"] or m["before"])
         for m in GREETING_FROM.finditer(s):
             self.city(m["city"])
         for m in POSTCODE_CITY.finditer(s):
