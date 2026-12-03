@@ -676,7 +676,7 @@ class OrderDraftSteps:
             if text
             else "unclear"
         )
-        return checked_intent(intent, text, draft.requested_date)
+        return checked_intent(intent, text)
 
     async def interpret(self, state: AgentState) -> dict:
         """Classify the Sender's answer to the summary.
