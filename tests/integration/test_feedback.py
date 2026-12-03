@@ -358,7 +358,7 @@ async def test_benchmark_runs_score_cases_and_guard_marking_addressed(sessions):
         await feedback.mark_addressed_by_run(complaint, final.id, "improvement_skill")
     # addressed cases keep being replayed; dismissed ones are not
     assert {c.id for c in await feedback.benchmark_cases()} == {complaint, inquiry}
-    await feedback.set_status(inquiry, CaseStatus.DISMISSED, "admin", reason="Mistake.")
+    await feedback.set_status(inquiry, CaseStatus.DISMISSED, "admin", reason="not_a_mistake")
     assert {c.id for c in await feedback.benchmark_cases()} == {complaint}
 
 
@@ -530,7 +530,7 @@ def test_feedback_page_case_view_dismiss_and_benchmark_queue(web):
 
     r = client.post(
         f"/feedback/cases/{case_id}/dismiss",
-        data={"csrf_token": token, "reason": "The mail was ambiguous."},
+        data={"csrf_token": token, "reason": "not_a_mistake"},
         follow_redirects=False,
     )
     assert r.status_code == 303

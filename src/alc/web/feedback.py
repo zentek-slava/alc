@@ -26,7 +26,8 @@ from alc.domain import Category
 from alc.domain.feedback import (
     DETAIL_FIELDS,
     DETAIL_NAMES,
-    DISMISS_REASON_MAX,
+    DISMISS_REASON_NAMES,
+    DISMISS_REASONS,
     INTENT_NAMES,
     NONE_OF_THESE,
     NOTE_MAX,
@@ -50,7 +51,7 @@ from alc.domain.feedback import (
     stage_for,
     summarise,
 )
-from alc.domain.knowledge import ProposalStatus, clean_reason, word_diff
+from alc.domain.knowledge import ProposalStatus, word_diff
 from alc.domain.orders import ACTIONS
 from alc.jobs import BENCHMARK_SUBJECT, FEEDBACK_SUBJECT, publish_job
 from alc.llm_usage import berlin_day_start
@@ -647,7 +648,8 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
             latest=latest,
             latest_run=latest_run,
             current_prompts=prompt_version(),
-            reason_max=DISMISS_REASON_MAX,
+            dismiss_reasons=list(DISMISS_REASONS.items()),
+            reason_names=DISMISS_REASON_NAMES,
             detail_names=RESULT_NAMES,
             notice=DONE_MESSAGES.get(request.query_params.get("done", "")),
         )
@@ -658,17 +660,21 @@ def add_feedback_routes(app: FastAPI, *, settings, render, svc, skill_caller) ->
         fb = store(request)
         form = await request.form()
         check_csrf(request, form)
-        reason = clean_reason(form.get("reason"), DISMISS_REASON_MAX)
-        if status is CaseStatus.DISMISSED and not reason:
-            return render(
-                request,
-                "error.html",
-                status_code=400,
-                title="Reason missing",
-                message="Say why the case is dismissed. Go back and fill in the reason.",
-            )
+        reason = None
+        if status is CaseStatus.DISMISSED:
+            reason = str(form.get("reason") or "")
+            if reason not in DISMISS_REASONS:
+                return render(
+                    request,
+                    "error.html",
+                    status_code=400,
+                    title="Reason missing",
+                    message="Choose why the case is dismissed. Go back and pick a reason.",
+                )
+        # Dismissed or addressed only from open: a dismissed case is reopened first.
+        expected = None if status is CaseStatus.OPEN else CaseStatus.OPEN
         try:
-            await fb.set_status(case_id, status, user, reason=reason or None)
+            await fb.set_status(case_id, status, user, reason=reason, expected=expected)
         except NotFound:
             return not_found(
                 request,

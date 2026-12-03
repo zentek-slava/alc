@@ -25,6 +25,8 @@ from alc.db.models import (
     LlmUsageRow,
 )
 from alc.domain.feedback import (
+    DISMISS_REASONS,
+    STATUS_NAMES,
     BenchmarkRun,
     CaseStatus,
     FeedbackCase,
@@ -104,6 +106,13 @@ def _audit(s: AsyncSession, actor: str, action: str, subject_type: str, subject_
         )
     )
 
+
+# A finished in-cluster run of what was in effect (no open proposals): a baseline.
+_IN_EFFECT = (
+    BenchmarkRunRow.state == "finished",
+    BenchmarkRunRow.mode == "in_cluster",
+    func.jsonb_array_length(BenchmarkRunRow.proposal_ids) == 0,
+)
 
 _STATUS_ACTIONS = {
     CaseStatus.OPEN: "feedback_case_reopened",
@@ -215,30 +224,56 @@ class SqlFeedbackStore:
         status: CaseStatus,
         actor: str,
         reason: str | None = None,
+        expected: CaseStatus | None = None,
+    ) -> None:
+        """Change a case's status under its row lock. `reason` is a DISMISS_REASONS code,
+        required to dismiss and refused otherwise (ValueError); with `expected`, the case
+        must still be in that status (NotAllowed otherwise)."""
+        if (status is CaseStatus.DISMISSED) != (reason in DISMISS_REASONS):
+            raise ValueError("A dismissed case needs one of the fixed reasons, nothing else.")
+        async with self._sessions.begin() as s:
+            row = await self._locked_case(s, case_id, expected)
+            self._apply_status(s, row, status, actor, reason=reason)
+
+    @staticmethod
+    async def _locked_case(s: AsyncSession, case_id: uuid.UUID, expected: CaseStatus | None):
+        row = await s.scalar(
+            select(FeedbackCaseRow).where(FeedbackCaseRow.id == case_id).with_for_update()
+        )
+        if row is None:
+            raise NotFound()
+        if expected is not None and row.status != expected.value:
+            raise NotAllowed(
+                f"Only an {STATUS_NAMES[expected].lower()} Feedback Case can be changed this "
+                f"way; it is {STATUS_NAMES[CaseStatus(row.status)].lower()}. Reopen it first."
+            )
+        return row
+
+    @staticmethod
+    def _apply_status(
+        s: AsyncSession,
+        row: FeedbackCaseRow,
+        status: CaseStatus,
+        actor: str,
+        reason: str | None = None,
         run_id: uuid.UUID | None = None,
     ) -> None:
-        async with self._sessions.begin() as s:
-            row = await s.scalar(
-                select(FeedbackCaseRow).where(FeedbackCaseRow.id == case_id).with_for_update()
-            )
-            if row is None:
-                raise NotFound()
-            if status is CaseStatus.ADDRESSED and row.pseudonymisation != "done":
-                raise NotAllowed("This Feedback Case has no pseudonymised content yet.")
-            row.status = status.value
-            row.status_reason = reason or None
-            row.status_changed_by = actor
-            row.status_changed_at = func.now()
-            row.addressed_by_run = run_id if status is CaseStatus.ADDRESSED else None
-            _audit(
-                s,
-                actor,
-                _STATUS_ACTIONS[status],
-                "feedback_case",
-                case_id,
-                run_id=str(run_id) if run_id else None,
-                with_reason=bool(reason) or None,
-            )
+        if status is CaseStatus.ADDRESSED and row.pseudonymisation != "done":
+            raise NotAllowed("This Feedback Case has no pseudonymised content yet.")
+        row.status = status.value
+        row.status_reason = reason
+        row.status_changed_by = actor
+        row.status_changed_at = func.now()
+        row.addressed_by_run = run_id if status is CaseStatus.ADDRESSED else None
+        _audit(
+            s,
+            actor,
+            _STATUS_ACTIONS[status],
+            "feedback_case",
+            row.id,
+            run_id=str(run_id) if run_id else None,
+            reason=reason,
+        )
 
     # --- cases: the worker's side (pseudonymisation) ---------------------------------
 
@@ -713,28 +748,59 @@ class SqlFeedbackStore:
     async def mark_addressed_by_run(
         self, case_id: uuid.UUID, run_id: uuid.UUID, actor: str
     ) -> None:
-        """Only with a finished in-cluster run of what is in effect (no what-if) in which
-        this case passed and nothing regressed."""
-        run = await self.get_run(run_id)
-        if run is None:
-            raise NotAllowed("No such Benchmark run.")
-        if run.state != "finished":
-            raise NotAllowed("The Benchmark run has not finished.")
-        if run.what_if:
-            raise NotAllowed(
-                "A what-if run (open proposals or working-copy prompts) cannot mark a case "
-                "addressed; run the Benchmark again once the change is approved or merged."
+        """Only an open case, and only with the newest finished in-cluster run of what is
+        in effect (no what-if), in which this case passed and no case fails that passed
+        in any earlier such run (a regression is not cleared by running again). Checked
+        and changed in one transaction under the case's row lock."""
+        async with self._sessions.begin() as s:
+            row = await self._locked_case(s, case_id, CaseStatus.OPEN)
+            run_row = await s.get(BenchmarkRunRow, run_id)
+            if run_row is None:
+                raise NotAllowed("No such Benchmark run.")
+            run = _run(run_row)
+            if run.state != "finished":
+                raise NotAllowed("The Benchmark run has not finished.")
+            if run.what_if:
+                raise NotAllowed(
+                    "A what-if run (open proposals or working-copy prompts) cannot mark a case "
+                    "addressed; run the Benchmark again once the change is approved or merged."
+                )
+            newest = await s.scalar(
+                select(BenchmarkRunRow.id)
+                .where(*_IN_EFFECT)
+                .order_by(BenchmarkRunRow.created_at.desc())
+                .limit(1)
             )
-        results = await self.results(run_id)
-        if case_id not in results:
-            raise NotAllowed("The Benchmark run did not replay this case.")
-        if results[case_id][0] is not True:
-            raise NotAllowed("The case did not pass in that Benchmark run.")
-        if await self.regressions(run):
-            raise NotAllowed("That Benchmark run has regressions.")
-        case = await self.get_case(case_id)
-        if case is None:
-            raise NotFound()
-        if case.status is not CaseStatus.OPEN:
-            raise NotAllowed("Only an open Feedback Case can be marked addressed.")
-        await self.set_status(case_id, CaseStatus.ADDRESSED, actor, run_id=run_id)
+            if newest != run_id:
+                raise NotAllowed(
+                    "That is not the newest Benchmark run of what is in effect; use the newest run."
+                )
+            rows = await s.execute(
+                select(BenchmarkResultRow.case_id, BenchmarkResultRow.passed).where(
+                    BenchmarkResultRow.run_id == run_id
+                )
+            )
+            results = {cid: passed for cid, passed in rows}
+            if case_id not in results:
+                raise NotAllowed("The Benchmark run did not replay this case.")
+            if results[case_id] is not True:
+                raise NotAllowed("The case did not pass in that Benchmark run.")
+            failing = [cid for cid, passed in results.items() if passed is False]
+            if failing:
+                passed_before = await s.scalar(
+                    select(func.count())
+                    .select_from(BenchmarkResultRow)
+                    .join(BenchmarkRunRow, BenchmarkRunRow.id == BenchmarkResultRow.run_id)
+                    .where(
+                        *_IN_EFFECT,
+                        BenchmarkRunRow.created_at < run.created_at,
+                        BenchmarkResultRow.case_id.in_(failing),
+                        BenchmarkResultRow.passed.is_(True),
+                    )
+                )
+                if passed_before:
+                    raise NotAllowed(
+                        "That Benchmark run has regressions: a case that passed in an "
+                        "earlier run fails in it."
+                    )
+            self._apply_status(s, row, CaseStatus.ADDRESSED, actor, run_id=run_id)

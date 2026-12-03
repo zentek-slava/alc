@@ -6,7 +6,7 @@
 {% from "components/toast.html" import toast %}
 {% from "components/confirm.html" import confirm_dialog %}
 {% from "components/diff.html" import diff_side %}
-{% from "components/field.html" import textarea_field %}
+{% from "components/field.html" import select_field %}
 {% from "components/icon.html" import icon %}
 {% block title %}Feedback Case{% endblock %}
 {% block content %}
@@ -28,7 +28,7 @@
     {% call confirm_dialog("Dismiss…", "/feedback/cases/" ~ case.id ~ "/dismiss", csrf_token,
          "This dismisses the case: the Benchmark stops replaying it and the improvement skill no longer works on it. It stays listed under Dismissed.",
          "Dismiss case", "danger", id="dismiss", trigger_kind="quiet", icon_name="archive") %}
-      {{ textarea_field("Reason", "reason", rows=2, maxlength=reason_max, required=True, hint="For example: the mail was ambiguous, or the report was a mistake.") }}
+      {{ select_field("Reason", "reason", dismiss_reasons, hint="Only these reasons are kept: the case outlives the mail, so no free text is stored.") }}
     {% endcall %}
     {% if case.pseudonymisation.value == "done" %}
     {{ confirm_dialog("Mark addressed…", "/feedback/cases/" ~ case.id ~ "/addressed", csrf_token,
@@ -44,7 +44,7 @@
 </header>
 
 {% if case.status_reason or (case.status.value != "open" and case.status_changed_by) %}
-<div class="glass panel callout{% if case.status.value == 'dismissed' %} callout--amber{% endif %}" role="status"><span class="callout__icon" aria-hidden="true">{{ icon("check" if case.status.value == "addressed" else "info") }}</span><p>{{ status_names[case.status] }} by {{ case.status_changed_by or "" }}{% if case.status_changed_at %} on <span class="tabular">{{ case.status_changed_at|local_time }}</span>{% endif %}{% if case.addressed_by_run %} with Benchmark run <span class="tabular">{{ (case.addressed_by_run|string)[:8] }}</span>{% endif %}{% if case.status_reason %}: {{ case.status_reason }}{% endif %}</p></div>
+<div class="glass panel callout{% if case.status.value == 'dismissed' %} callout--amber{% endif %}" role="status"><span class="callout__icon" aria-hidden="true">{{ icon("check" if case.status.value == "addressed" else "info") }}</span><p>{{ status_names[case.status] }} by {{ case.status_changed_by or "" }}{% if case.status_changed_at %} on <span class="tabular">{{ case.status_changed_at|local_time }}</span>{% endif %}{% if case.addressed_by_run %} with Benchmark run <span class="tabular">{{ (case.addressed_by_run|string)[:8] }}</span>{% endif %}{% if case.status_reason %}: {{ reason_names.get(case.status_reason, "") }}{% endif %}</p></div>
 {% endif %}
 
 <div id="case-body" class="feedback-case"{% if case.pseudonymisation.value == "pending" %} hx-get="/feedback/cases/{{ case.id }}" hx-trigger="every 3s" hx-select="#case-body" hx-swap="outerHTML"{% endif %}>

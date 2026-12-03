@@ -671,6 +671,11 @@ FEEDBACK_WHAT_CHECK = (
     "what_wrong IN ('category', 'customer_location', 'order_details', 'asking', "
     "'reply_understanding', 'other')"
 )
+# alc.domain.feedback.DISMISS_REASON_NAMES: a fixed code, never free text (migration 0015)
+FEEDBACK_REASON_CHECK = (
+    "status_reason IN ('duplicate', 'not_a_mistake', 'cannot_be_fixed', 'out_of_scope', "
+    "'test_mail', 'other')"
+)
 
 
 class FeedbackCaseRow(Base):
@@ -694,6 +699,7 @@ class FeedbackCaseRow(Base):
             name="ck_feedback_case_pseudonymisation",
         ),
         CheckConstraint("char_length(note) <= 500", name="ck_feedback_case_note_length"),
+        CheckConstraint(FEEDBACK_REASON_CHECK, name="ck_feedback_case_status_reason"),
         Index("ix_feedback_case_status", "status", "created_at"),
         Index("ix_feedback_case_pseudonymisation", "pseudonymisation", "created_at"),
     )
